@@ -132,18 +132,20 @@ func main() {
 			case <-pushCtx.Done():
 				return
 			case <-ticker.C:
-				for i := 0; i < 10; i++ {
-					processed, err := recoveryService.ProcessNext(pushCtx)
-					if err != nil {
-						if pushCtx.Err() == nil {
-							log.Println("Recovery email worker failed; check provider configuration and queue status")
+				safely("recovery email worker", func() {
+					for i := 0; i < 10; i++ {
+						processed, err := recoveryService.ProcessNext(pushCtx)
+						if err != nil {
+							if pushCtx.Err() == nil {
+								log.Println("Recovery email worker failed; check provider configuration and queue status")
+							}
+							break
 						}
-						break
+						if !processed {
+							break
+						}
 					}
-					if !processed {
-						break
-					}
-				}
+				})
 			}
 		}
 	}()
@@ -263,33 +265,41 @@ func main() {
 			}
 			purgedFor = today
 		}
-		scheduleReminders()
-		purgeAccounts()
+		safely("notification scheduler", scheduleReminders)
+		safely("account purge", purgeAccounts)
 		for {
 			select {
 			case <-pushCtx.Done():
 				return
 			case <-ticker.C:
-				if err := pushService.ProcessPending(pushCtx); err != nil && pushCtx.Err() == nil {
-					log.Printf("push worker: %v", err)
-				}
-				if err := notificationService.ProcessPending(pushCtx); err != nil && pushCtx.Err() == nil {
-					log.Printf("notification worker: %v", err)
-				}
+				safely("push worker", func() {
+					if err := pushService.ProcessPending(pushCtx); err != nil && pushCtx.Err() == nil {
+						log.Printf("push worker: %v", err)
+					}
+				})
+				safely("notification worker", func() {
+					if err := notificationService.ProcessPending(pushCtx); err != nil && pushCtx.Err() == nil {
+						log.Printf("notification worker: %v", err)
+					}
+				})
 			case <-reminderTicker.C:
-				scheduleReminders()
-				purgeAccounts()
+				safely("notification scheduler", scheduleReminders)
+				safely("account purge", purgeAccounts)
 			case <-reportTicker.C:
-				if err := reportService.ProcessNotifications(pushCtx); err != nil && pushCtx.Err() == nil {
-					log.Printf("report notifications: %v", err)
-				}
+				safely("report notifications", func() {
+					if err := reportService.ProcessNotifications(pushCtx); err != nil && pushCtx.Err() == nil {
+						log.Printf("report notifications: %v", err)
+					}
+				})
 			case <-pruneTicker.C:
-				if err := pushRepo.Prune(pushCtx); err != nil && pushCtx.Err() == nil {
-					log.Printf("push cleanup: %v", err)
-				}
-				if err := notificationService.Prune(pushCtx); err != nil && pushCtx.Err() == nil {
-					log.Printf("notification cleanup: %v", err)
-				}
+				safely("push cleanup", func() {
+					if err := pushRepo.Prune(pushCtx); err != nil && pushCtx.Err() == nil {
+						log.Printf("push cleanup: %v", err)
+					}
+					if err := notificationService.Prune(pushCtx); err != nil && pushCtx.Err() == nil {
+						log.Printf("notification cleanup: %v", err)
+					}
+				})
 			}
 		}
 	}()
@@ -440,7 +450,7 @@ func main() {
 					log.Printf("temporary crew close: %d pending requests cancelled", n)
 				}
 			}
-			closeEnded()
+			safely("temporary crew close", closeEnded)
 			ticker := time.NewTicker(15 * time.Minute)
 			defer ticker.Stop()
 			for {
@@ -448,7 +458,7 @@ func main() {
 				case <-pushCtx.Done():
 					return
 				case <-ticker.C:
-					closeEnded()
+					safely("temporary crew close", closeEnded)
 				}
 			}
 		}()
