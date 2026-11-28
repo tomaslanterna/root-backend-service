@@ -457,7 +457,7 @@ func (h *UserHandler) UpdateMe(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusConflict)
 			return
 		}
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		respondWithInternalError(w, r, "No se pudo actualizar el perfil", err)
 		return
 	}
 
@@ -480,7 +480,7 @@ func (h *UserHandler) CheckUsername(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// Some other DB error
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		respondWithInternalError(w, r, "No se pudo verificar el usuario", err)
 		return
 	}
 

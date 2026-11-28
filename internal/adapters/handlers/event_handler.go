@@ -471,7 +471,7 @@ func (h *EventHandler) GetUserEvents(w http.ResponseWriter, r *http.Request) {
 
 	events, err := h.eventService.GetUserEvents(r.Context(), username)
 	if err != nil {
-		respondWithError(w, http.StatusInternalServerError, err.Error())
+		respondWithInternalError(w, r, "No se pudieron cargar los eventos", err)
 		return
 	}
 

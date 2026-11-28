@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"strings"
@@ -63,20 +64,25 @@ Texto a corregir:
 	apiURL := "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=" + apiKey
 	resp, err := http.Post(apiURL, "application/json", bytes.NewBuffer(jsonData))
 	if err != nil {
-		fmt.Println("Error HTTP:", err)
+		// El error de net/http incluye la URL, que lleva la API key: no se loguea entero.
+		log.Printf("EnhanceText: no se pudo conectar con Gemini")
 		respondWithError(w, http.StatusInternalServerError, "Error connecting to AI service")
 		return
 	}
+	// Cerrar siempre el body, también cuando Gemini responde error (antes quedaba abierto).
+	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		b, _ := io.ReadAll(resp.Body)
-		fmt.Println("Gemini API Error:", string(b))
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+		log.Printf("EnhanceText: Gemini respondió %d: %s", resp.StatusCode, string(b))
 		respondWithError(w, http.StatusInternalServerError, "Error from AI service")
 		return
 	}
 
-	defer resp.Body.Close()
-
-	bodyBytes, _ := io.ReadAll(resp.Body)
+	bodyBytes, err := io.ReadAll(resp.Body)
+	if err != nil {
+		respondWithInternalError(w, r, "Error reading AI response", err)
+		return
+	}
 	var geminiResp struct {
 		Candidates []struct {
 			Content struct {

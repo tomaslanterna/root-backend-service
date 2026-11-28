@@ -36,7 +36,7 @@ func (h *SurveyHandler) GetPendingSurveys(w http.ResponseWriter, r *http.Request
 
 	events, err := h.eventService.GetPendingSurveys(r.Context(), userID)
 	if err != nil {
-		respondWithError(w, http.StatusInternalServerError, err.Error())
+		respondWithInternalError(w, r, "No se pudieron cargar las encuestas", err)
 		return
 	}
 

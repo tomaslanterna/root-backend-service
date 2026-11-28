@@ -521,7 +521,7 @@ func (h *DanceHandler) GetCrewEvents(w http.ResponseWriter, r *http.Request) {
 	squadID := chi.URLParam(r, "id")
 	events, err := h.danceService.GetCrewEvents(r.Context(), squadID)
 	if err != nil {
-		respondWithError(w, http.StatusInternalServerError, err.Error())
+		respondWithInternalError(w, r, "No se pudieron cargar los eventos de la crew", err)
 		return
 	}
 	if events == nil {
