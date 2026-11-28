@@ -1,6 +1,9 @@
 package domain
 
-import "time"
+import (
+	"errors"
+	"time"
+)
 
 type ChatType string
 
@@ -35,3 +38,6 @@ type ChatParticipant struct {
 	UserID   string    `json:"user_id"`
 	JoinedAt time.Time `json:"joined_at"`
 }
+
+// ErrInvalidDirectChat: el chat directo es con uno mismo o con un id que no es de una persona.
+var ErrInvalidDirectChat = errors.New("invalid direct chat target")

@@ -43,6 +43,8 @@ type ChatRepository interface {
 	AddParticipant(ctx context.Context, participant *domain.ChatParticipant) error
 	GetUserChats(ctx context.Context, userID string) ([]domain.Chat, error)
 	GetDirectChatBetweenUsers(ctx context.Context, user1ID, user2ID string) (*domain.Chat, error)
+	// CreateDirectChat crea el chat directo con los dos participantes de forma atómica, o devuelve el id del existente.
+	CreateDirectChat(ctx context.Context, chat *domain.Chat, userA, userB string) (string, error)
 }
 
 type MessageRepository interface {
