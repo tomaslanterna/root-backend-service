@@ -5,12 +5,18 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"sync"
+
 	"root-backend-service/internal/core/domain"
 	"root-backend-service/internal/core/ports"
 )
 
 type postRepository struct {
 	db *sql.DB
+	// likesTableReady: post_likes se crea la primera vez que alguien da like (no está en ningún InitSchema).
+	// Antes corría CREATE TABLE IF NOT EXISTS en cada like: un viaje extra a la base y DDL en cada pedido.
+	likesTableMu    sync.Mutex
+	likesTableReady bool
 }
 
 func NewPostRepository(db *sql.DB) ports.PostRepository {
@@ -197,15 +203,28 @@ func (r *postRepository) GetPostByID(ctx context.Context, id string, currentUser
 	return &p, nil
 }
 
-func (r *postRepository) ToggleLike(ctx context.Context, postID, userID string) (bool, int, error) {
-	_, _ = r.db.ExecContext(ctx, `
+// ensureLikesTable crea post_likes una sola vez por proceso. Si falla, se reintenta en el próximo like
+// (igual que antes, el error se ignora: si la tabla no existe, la consulta siguiente lo reporta).
+func (r *postRepository) ensureLikesTable(ctx context.Context) {
+	r.likesTableMu.Lock()
+	defer r.likesTableMu.Unlock()
+	if r.likesTableReady {
+		return
+	}
+	if _, err := r.db.ExecContext(ctx, `
 		CREATE TABLE IF NOT EXISTS post_likes (
 			post_id UUID NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
 			user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
 			created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
 			PRIMARY KEY (post_id, user_id)
 		)
-	`)
+	`); err == nil {
+		r.likesTableReady = true
+	}
+}
+
+func (r *postRepository) ToggleLike(ctx context.Context, postID, userID string) (bool, int, error) {
+	r.ensureLikesTable(ctx)
 
 	var exists bool
 	err := r.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM post_likes WHERE post_id = $1 AND user_id = $2)`, postID, userID).Scan(&exists)
