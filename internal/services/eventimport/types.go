@@ -65,11 +65,12 @@ type NewEvent struct {
 
 // Tier mirrors domain.TicketTier without importing core.
 type Tier struct {
-	Name         string  `json:"name"`
-	Price        float64 `json:"price"`
-	Currency     string  `json:"currency"`
-	SoldOut      bool    `json:"soldOut"`
-	FewRemaining bool    `json:"fewRemaining"`
+	Name string `json:"name"`
+	// Price es nil cuando no se conoce (canjes, "precio a confirmar"). Antes se guardaba 0 y el evento salía "Gratis".
+	Price        *float64 `json:"price"`
+	Currency     string   `json:"currency"`
+	SoldOut      bool     `json:"soldOut"`
+	FewRemaining bool     `json:"fewRemaining"`
 }
 
 // Existing is an event already stored, used for deduplication and venue reuse.

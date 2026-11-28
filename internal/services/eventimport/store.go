@@ -116,15 +116,7 @@ func (s *SQLStore) Insert(ctx context.Context, ev NewEvent) (string, error) {
 			return "", err
 		}
 		tiers = string(raw)
-		for _, t := range ev.Tiers {
-			// El precio "desde" no cuenta cortesías ni canjes: no son precios de venta (si no, el evento sale "Gratis").
-			if domain.IsCourtesyTier(t.Name) || domain.IsExchangeTier(t.Name) {
-				continue
-			}
-			if !t.SoldOut && (price == nil || t.Price < price.(float64)) {
-				price = t.Price
-			}
-		}
+		price = fromPrice(ev.Tiers)
 	}
 	var lat, lng, dept, city any
 	if ev.HasPlace {
@@ -203,4 +195,19 @@ func nonNil(s []string) []string {
 		return []string{}
 	}
 	return s
+}
+
+// fromPrice es el precio "desde" de un evento: el lote más barato que está a la venta. No cuenta cortesías,
+// canjes ni lotes sin precio conocido (si no, el evento sale "Gratis"). nil si no hay ninguno.
+func fromPrice(tiers []Tier) any {
+	var price any
+	for _, t := range tiers {
+		if domain.IsCourtesyTier(t.Name) || domain.IsExchangeTier(t.Name) || t.Price == nil {
+			continue
+		}
+		if !t.SoldOut && (price == nil || *t.Price < price.(float64)) {
+			price = *t.Price
+		}
+	}
+	return price
 }
