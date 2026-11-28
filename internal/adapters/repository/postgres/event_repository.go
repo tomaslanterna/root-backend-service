@@ -223,12 +223,12 @@ func (r *EventRepository) GetEvents(ctx context.Context, filter domain.EventFilt
 				COUNT(*) FILTER (WHERE status = 'not_going') AS not_going_count
 			FROM event_rsvps WHERE event_id = e.id
 		) counts ON TRUE
-		LEFT JOIN event_rsvps ur ON ur.event_id = e.id AND ur.user_id::text = $1
+		LEFT JOIN event_rsvps ur ON ur.event_id = e.id AND ur.user_id = $1::uuid
 	` + where + `
 		ORDER BY e.date ASC, e.id ASC
 		LIMIT $%d OFFSET $%d`
 
-	args := append([]interface{}{currentUserID}, filterArgs...)
+	args := append([]interface{}{uuidArg(currentUserID)}, filterArgs...)
 	query = fmt.Sprintf(query, len(args)+1, len(args)+2)
 	args = append(args, filter.Limit, filter.Offset)
 
@@ -253,7 +253,7 @@ func (r *EventRepository) GetEventByID(ctx context.Context, id string, currentUs
 	// Los afters (embed `afters`) van en esta misma consulta, como subconsulta: no repiten la fila del evento.
 	// id puede ser el UUID o el slug (/events/danzeria-presenta-greggio).
 	lookup, lookupValue := eventLookupClause("e", "$2", id)
-	aftersColumn, args := "", []interface{}{currentUserID, lookupValue}
+	aftersColumn, args := "", []interface{}{uuidArg(currentUserID), lookupValue}
 	if r.aftersEmbed {
 		var viewer interface{}
 		if currentUserID != anonymousUserID {
@@ -276,7 +276,7 @@ func (r *EventRepository) GetEventByID(ctx context.Context, id string, currentUs
 				COUNT(*) FILTER (WHERE status = 'not_going') AS not_going_count
 			FROM event_rsvps WHERE event_id = e.id
 		) counts ON TRUE
-		LEFT JOIN event_rsvps ur ON ur.event_id = e.id AND ur.user_id::text = $1
+		LEFT JOIN event_rsvps ur ON ur.event_id = e.id AND ur.user_id = $1::uuid
 		WHERE `+lookup, args...)
 	if err != nil {
 		return nil, fmt.Errorf("querying event by id: %w", err)
@@ -333,7 +333,7 @@ func (r *EventRepository) RSVPEvent(ctx context.Context, userID, eventID, status
 	defer tx.Rollback()
 
 	var eventExists bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM events WHERE id::text = $1)`, eventID).Scan(&eventExists); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM events WHERE id = $1::uuid)`, uuidArg(eventID)).Scan(&eventExists); err != nil {
 		return 0, 0, "", fmt.Errorf("checking event before rsvp: %w", err)
 	}
 	if !eventExists {
@@ -343,9 +343,9 @@ func (r *EventRepository) RSVPEvent(ctx context.Context, userID, eventID, status
 	result, err := tx.ExecContext(ctx, `
 		INSERT INTO event_rsvps (user_id, event_id, status, created_at)
 		SELECT u.id, e.id, $3, NOW() FROM users u, events e
-		WHERE u.id::text = $1 AND e.id::text = $2
+		WHERE u.id = $1::uuid AND e.id = $2::uuid
 		ON CONFLICT (user_id, event_id)
-		DO UPDATE SET status = EXCLUDED.status, created_at = NOW()`, userID, eventID, status)
+		DO UPDATE SET status = EXCLUDED.status, created_at = NOW()`, uuidArg(userID), uuidArg(eventID), status)
 	if err != nil {
 		return 0, 0, "", fmt.Errorf("upserting event rsvp: %w", err)
 	}
@@ -357,7 +357,7 @@ func (r *EventRepository) RSVPEvent(ctx context.Context, userID, eventID, status
 	err = tx.QueryRowContext(ctx, `
 		SELECT COUNT(*) FILTER (WHERE status = 'going'),
 			COUNT(*) FILTER (WHERE status = 'not_going')
-		FROM event_rsvps WHERE event_id::text = $1`, eventID).Scan(&goingCount, &notGoingCount)
+		FROM event_rsvps WHERE event_id = $1::uuid`, uuidArg(eventID)).Scan(&goingCount, &notGoingCount)
 	if err != nil {
 		return 0, 0, "", fmt.Errorf("reading rsvp counts: %w", err)
 	}
@@ -410,19 +410,19 @@ func (r *EventRepository) GetFollowedGoingAttendees(ctx context.Context, eventID
 
 	baseWhere := ` FROM event_rsvps r
 		JOIN users u ON r.user_id = u.id
-		JOIN users viewer ON viewer.id::text = $2
-		WHERE r.event_id::text = $1 AND r.status = 'going'
+		JOIN users viewer ON viewer.id = $2::uuid
+		WHERE r.event_id = $1::uuid AND r.status = 'going'
 		  AND u.id::text = ANY(COALESCE(viewer.following, '{}'::text[]))`
 
 	var total int
-	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*)`+baseWhere, eventID, currentUserID).Scan(&total); err != nil {
+	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*)`+baseWhere, uuidArg(eventID), uuidArg(currentUserID)).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("counting followed event attendees: %w", err)
 	}
 
 	rows, err := r.db.QueryContext(ctx, `
 		SELECT u.id, u.name, u.username, u.avatar_url, COALESCE(u.is_kyc_verified, false)`+
 		baseWhere+`
-		ORDER BY r.created_at DESC, u.id ASC LIMIT $3 OFFSET $4`, eventID, currentUserID, limit, offset)
+		ORDER BY r.created_at DESC, u.id ASC LIMIT $3 OFFSET $4`, uuidArg(eventID), uuidArg(currentUserID), limit, offset)
 	if err != nil {
 		return nil, 0, fmt.Errorf("querying followed event attendees: %w", err)
 	}
@@ -452,8 +452,8 @@ func (r *EventRepository) GetEventComments(ctx context.Context, eventID, viewerI
 	}
 
 	var total int
-	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM comments c WHERE c.target_type = 'event' AND c.target_id::text = $1
-		AND `+notBlockedSQL("c.author_id", "$2"), eventID, viewerID).Scan(&total); err != nil {
+	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM comments c WHERE c.target_type = 'event' AND c.target_id = $1::uuid
+		AND `+notBlockedSQL("c.author_id", "$2"), uuidArg(eventID), viewerID).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("counting event comments: %w", err)
 	}
 
@@ -462,8 +462,8 @@ func (r *EventRepository) GetEventComments(ctx context.Context, eventID, viewerI
 			COALESCE(u.name, 'Usuario'), COALESCE(u.username, 'usuario'),
 			u.avatar_url, c.content, COALESCE(c.timestamp, NOW())
 		FROM comments c LEFT JOIN users u ON c.author_id = u.id
-		WHERE c.target_type = 'event' AND c.target_id::text = $1 AND `+notBlockedSQL("c.author_id", "$4")+`
-		ORDER BY c.timestamp DESC, c.id DESC LIMIT $2 OFFSET $3`, eventID, limit, offset, viewerID)
+		WHERE c.target_type = 'event' AND c.target_id = $1::uuid AND `+notBlockedSQL("c.author_id", "$4")+`
+		ORDER BY c.timestamp DESC, c.id DESC LIMIT $2 OFFSET $3`, uuidArg(eventID), limit, offset, viewerID)
 	if err != nil {
 		return nil, 0, fmt.Errorf("querying event comments: %w", err)
 	}
@@ -517,7 +517,7 @@ func (r *EventRepository) CreateEventComment(ctx context.Context, eventID, autho
 	}
 
 	var avatarURL sql.NullString
-	if err := tx.QueryRowContext(ctx, `SELECT name, username, avatar_url FROM users WHERE id::text = $1`, authorID).Scan(
+	if err := tx.QueryRowContext(ctx, `SELECT name, username, avatar_url FROM users WHERE id = $1::uuid`, uuidArg(authorID)).Scan(
 		&comment.AuthorName, &comment.AuthorUsername, &avatarURL,
 	); err != nil {
 		return nil, fmt.Errorf("reading event comment author: %w", err)
@@ -538,7 +538,7 @@ type queryRower interface {
 
 func ensureEventExists(ctx context.Context, db queryRower, eventID string) error {
 	var exists bool
-	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM events WHERE id::text = $1)`, eventID).Scan(&exists); err != nil {
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM events WHERE id = $1::uuid)`, uuidArg(eventID)).Scan(&exists); err != nil {
 		return fmt.Errorf("checking event existence: %w", err)
 	}
 	if !exists {
@@ -667,9 +667,9 @@ func (r *EventRepository) GetPendingSurveys(ctx context.Context, userID string) 
 			0 AS going_count, 0 AS not_going_count, ur.status,
 			e.ticket_tiers, e.ticket_source, e.ticket_url, e.ticket_info_fetched_at, e.slug
 		FROM events e
-		JOIN event_attendance attendance ON attendance.event_id = e.id AND attendance.user_id::text = $1
+		JOIN event_attendance attendance ON attendance.event_id = e.id AND attendance.user_id = $1::uuid
 		LEFT JOIN event_rsvps ur ON ur.event_id = e.id AND ur.user_id = attendance.user_id
-		WHERE attendance.user_id::text = $1
+		WHERE attendance.user_id = $1::uuid
 		  AND CASE
 		      WHEN current_schema() LIKE 'badges_test_%' THEN e.date < CURRENT_TIMESTAMP
 		      WHEN e.end_date IS NOT NULL AND (e.end_date AT TIME ZONE 'UTC') > e.date THEN (e.end_date AT TIME ZONE 'UTC') <= (NOW() AT TIME ZONE 'America/Montevideo')
@@ -677,10 +677,10 @@ func (r *EventRepository) GetPendingSurveys(ctx context.Context, userID string) 
 		  END
 		  AND NOT EXISTS (
 			  SELECT 1 FROM event_surveys es 
-			  WHERE es.event_id = e.id AND es.user_id::text = $2
+			  WHERE es.event_id = e.id AND es.user_id = $2::uuid
 		  )
 		ORDER BY attendance.confirmed_at DESC, e.id DESC LIMIT 50
-	`, userID, userID)
+	`, uuidArg(userID), uuidArg(userID))
 	if err != nil {
 		return nil, fmt.Errorf("querying pending surveys: %w", err)
 	}
@@ -730,7 +730,7 @@ func (r *EventRepository) GetUserEvents(ctx context.Context, username string) ([
 
 // UpdateEventBanner reemplaza el flyer del evento. banner es una key de S3 (o una URL absoluta).
 func (r *EventRepository) UpdateEventBanner(ctx context.Context, id string, banner string) error {
-	result, err := r.db.ExecContext(ctx, `UPDATE events SET cinematic_banner_url = $1 WHERE id::text = $2`, banner, id)
+	result, err := r.db.ExecContext(ctx, `UPDATE events SET cinematic_banner_url = $1 WHERE id = $2::uuid`, banner, uuidArg(id))
 	if err != nil {
 		return fmt.Errorf("updating event banner: %w", err)
 	}
@@ -761,7 +761,7 @@ const updateTicketInfoSQL = `
 			ELSE COALESCE(NULLIF(ticket_source, ''), $2)
 		END,
 		ticket_info_fetched_at = NOW()
-	WHERE id::text = $3`
+	WHERE id = $3::uuid`
 
 func (r *EventRepository) UpdateEventTicketInfo(ctx context.Context, id string, tiers []domain.TicketTier, source *string) error {
 	// Sin cortesías y con los canjes sin precio. Si solo había cortesías, cuenta como "no encontró lotes".
@@ -775,7 +775,7 @@ func (r *EventRepository) UpdateEventTicketInfo(ctx context.Context, id string, 
 		}
 	}
 
-	result, err := r.db.ExecContext(ctx, updateTicketInfoSQL, string(tiersJSON), source, id)
+	result, err := r.db.ExecContext(ctx, updateTicketInfoSQL, string(tiersJSON), source, uuidArg(id))
 	if err != nil {
 		return fmt.Errorf("updating event ticket info: %w", err)
 	}
@@ -808,7 +808,7 @@ func (r *EventRepository) GetLiveEventStatus(ctx context.Context, userID string,
 			e.geofence_radius_meters, e.slug
 		FROM events e
 		JOIN event_rsvps er ON e.id = er.event_id
-		WHERE er.user_id::text = $1 
+		WHERE er.user_id = $1::uuid
 		  AND er.status = 'going'
 		  AND e.latitude IS NOT NULL 
 		  AND e.longitude IS NOT NULL
@@ -848,7 +848,7 @@ func (r *EventRepository) GetLiveEventStatus(ctx context.Context, userID string,
 		LIMIT 1
 	`
 
-	rows, err := tx.QueryContext(ctx, query, userID, lat, lng)
+	rows, err := tx.QueryContext(ctx, query, uuidArg(userID), lat, lng)
 	if err != nil {
 		return nil, 0, fmt.Errorf("querying live event: %w", err)
 	}
@@ -912,7 +912,7 @@ func (r *EventRepository) GetTodayGoingEvent(ctx context.Context, userID string)
 			e.ticket_tiers, e.ticket_source, e.ticket_url, e.ticket_info_fetched_at, e.slug
 		FROM events e
 		JOIN event_rsvps er ON e.id = er.event_id
-		WHERE er.user_id::text = $1
+		WHERE er.user_id = $1::uuid
 		  AND er.status = 'going'
 		  -- La hora guardada en la DB ya es la hora local del evento: se compara tal cual con la hora local de ahora.
 		  AND (NOW() AT TIME ZONE 'America/Montevideo') <= CASE
@@ -927,7 +927,7 @@ func (r *EventRepository) GetTodayGoingEvent(ctx context.Context, userID string)
 		LIMIT 1
 	`
 
-	rows, err := r.db.QueryContext(ctx, query, userID)
+	rows, err := r.db.QueryContext(ctx, query, uuidArg(userID))
 	if err != nil {
 		return nil, fmt.Errorf("querying today going event: %w", err)
 	}

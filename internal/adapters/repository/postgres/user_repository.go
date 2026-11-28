@@ -177,17 +177,22 @@ func (r *userRepository) ListFollowing(ctx context.Context, userID, viewerID str
 	return r.listFollowColumn(ctx, "following", userID, viewerID, limit, offset)
 }
 
+// followArrayIDSQL convierte un id de users.followers/following (text[]) a UUID para cruzarlo con users por su
+// clave primaria, en lugar de convertir cada fila de users a texto. Un valor que no es UUID queda NULL y no cruza,
+// como antes. La condición va en un CASE para que el cast no se evalúe sobre un valor inválido.
+const followArrayIDSQL = `(CASE WHEN ids.id ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN ids.id::uuid END)`
+
 // listFollowColumn recorre el array de IDs (followers o following) en orden de agregado y lo cruza con users,
 // marcando si quien mira (viewerID, puede ser "") sigue a cada persona. column sale solo de las dos funciones de arriba.
 func (r *userRepository) listFollowColumn(ctx context.Context, column, userID, viewerID string, limit, offset int) ([]domain.FollowListUser, int, error) {
 	ids := `WITH ids AS (
 			SELECT f.id, f.ord
 			FROM users t, unnest(COALESCE(t.` + column + `, '{}'::text[])) WITH ORDINALITY AS f(id, ord)
-			WHERE t.id::text = $1
+			WHERE t.id = $1::uuid
 		)`
 
 	var total int
-	if err := r.db.QueryRowContext(ctx, ids+` SELECT COUNT(*) FROM ids JOIN users u ON u.id::text = ids.id`, userID).Scan(&total); err != nil {
+	if err := r.db.QueryRowContext(ctx, ids+` SELECT COUNT(*) FROM ids JOIN users u ON u.id = `+followArrayIDSQL+``, uuidArg(userID)).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("counting %s: %w", column, err)
 	}
 
@@ -195,10 +200,10 @@ func (r *userRepository) listFollowColumn(ctx context.Context, column, userID, v
 		SELECT u.id, COALESCE(u.name, ''), u.username, u.avatar_url, COALESCE(u.is_kyc_verified, false),
 		       COALESCE(u.id::text = ANY(COALESCE(v.following, '{}'::text[])), false)
 		FROM ids
-		JOIN users u ON u.id::text = ids.id
-		LEFT JOIN users v ON v.id::text = $2
+		JOIN users u ON u.id = `+followArrayIDSQL+`
+		LEFT JOIN users v ON v.id = $2::uuid
 		ORDER BY ids.ord DESC
-		LIMIT $3 OFFSET $4`, userID, viewerID, limit, offset)
+		LIMIT $3 OFFSET $4`, uuidArg(userID), uuidArg(viewerID), limit, offset)
 	if err != nil {
 		return nil, 0, fmt.Errorf("querying %s: %w", column, err)
 	}
@@ -228,8 +233,8 @@ func (r *userRepository) GetInterests(ctx context.Context, userID string) ([]str
 	var answered bool
 	err := r.db.QueryRowContext(ctx, `
 		SELECT COALESCE(favorite_genres, '{}'::text[]), interests_answered_at IS NOT NULL
-		FROM users WHERE id::text = $1
-	`, userID).Scan(pq.Array(&genres), &answered)
+		FROM users WHERE id = $1::uuid
+	`, uuidArg(userID)).Scan(pq.Array(&genres), &answered)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, false, domain.ErrUserNotFound
@@ -246,8 +251,8 @@ func (r *userRepository) GetInterests(ctx context.Context, userID string) ([]str
 func (r *userRepository) SetInterests(ctx context.Context, userID string, genres []string) error {
 	result, err := r.db.ExecContext(ctx, `
 		UPDATE users SET favorite_genres = $2, interests_answered_at = NOW(), updated_at = NOW()
-		WHERE id::text = $1
-	`, userID, pq.Array(genres))
+		WHERE id = $1::uuid
+	`, uuidArg(userID), pq.Array(genres))
 	if err != nil {
 		return err
 	}
@@ -259,7 +264,7 @@ func (r *userRepository) SetInterests(ctx context.Context, userID string, genres
 
 // SetPrivate cambia el perfil entre público y privado.
 func (r *userRepository) SetPrivate(ctx context.Context, userID string, isPrivate bool) error {
-	result, err := r.db.ExecContext(ctx, `UPDATE users SET is_private = $2, updated_at = NOW() WHERE id::text = $1`, userID, isPrivate)
+	result, err := r.db.ExecContext(ctx, `UPDATE users SET is_private = $2, updated_at = NOW() WHERE id = $1::uuid`, uuidArg(userID), isPrivate)
 	if err != nil {
 		return err
 	}
@@ -280,7 +285,7 @@ func (r *userRepository) CreateFollowRequest(ctx context.Context, requesterID, t
 
 // DeleteFollowRequest borra la solicitud; devuelve si existía.
 func (r *userRepository) DeleteFollowRequest(ctx context.Context, requesterID, targetID string) (bool, error) {
-	result, err := r.db.ExecContext(ctx, `DELETE FROM follow_requests WHERE requester_id::text = $1 AND target_id::text = $2`, requesterID, targetID)
+	result, err := r.db.ExecContext(ctx, `DELETE FROM follow_requests WHERE requester_id = $1::uuid AND target_id = $2::uuid`, uuidArg(requesterID), uuidArg(targetID))
 	if err != nil {
 		return false, err
 	}
@@ -292,8 +297,8 @@ func (r *userRepository) DeleteFollowRequest(ctx context.Context, requesterID, t
 func (r *userRepository) HasFollowRequest(ctx context.Context, requesterID, targetID string) (bool, error) {
 	var exists bool
 	err := r.db.QueryRowContext(ctx, `
-		SELECT EXISTS(SELECT 1 FROM follow_requests WHERE requester_id::text = $1 AND target_id::text = $2)
-	`, requesterID, targetID).Scan(&exists)
+		SELECT EXISTS(SELECT 1 FROM follow_requests WHERE requester_id = $1::uuid AND target_id = $2::uuid)
+	`, uuidArg(requesterID), uuidArg(targetID)).Scan(&exists)
 	return exists, err
 }
 
@@ -303,10 +308,10 @@ func (r *userRepository) ListFollowRequests(ctx context.Context, targetID string
 		SELECT u.id, COALESCE(u.name, ''), u.username, u.avatar_url, COALESCE(u.is_kyc_verified, false)
 		FROM follow_requests fr
 		JOIN users u ON u.id = fr.requester_id
-		WHERE fr.target_id::text = $1
+		WHERE fr.target_id = $1::uuid
 		ORDER BY fr.created_at DESC
 		LIMIT 200
-	`, targetID)
+	`, uuidArg(targetID))
 	if err != nil {
 		return nil, fmt.Errorf("listing follow requests: %w", err)
 	}

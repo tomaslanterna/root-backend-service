@@ -69,7 +69,7 @@ func (c *eventTestConn) QueryContext(_ context.Context, query string, _ []driver
 		return newEventTestRows([]string{"count"}, []driver.Value{int64(1)}), nil
 	case strings.HasPrefix(normalized, "SELECT COUNT(*) FROM comments"):
 		return newEventTestRows([]string{"count"}, []driver.Value{int64(1)}), nil
-	case strings.Contains(normalized, "COUNT(*) FILTER (WHERE status = 'going')") && strings.Contains(normalized, "WHERE event_id::text = $1"):
+	case strings.Contains(normalized, "COUNT(*) FILTER (WHERE status = 'going')") && strings.Contains(normalized, "WHERE event_id = $1::uuid"):
 		return newEventTestRows([]string{"going", "not_going"}, []driver.Value{int64(8), int64(3)}), nil
 	case strings.HasPrefix(normalized, "SELECT e.id, e.title") && strings.Contains(normalized, "e.geofence_radius_meters"):
 		return newEventTestRows(

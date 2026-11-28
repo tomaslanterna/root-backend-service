@@ -102,12 +102,12 @@ func (r *postRepository) GetFollowingPosts(ctx context.Context, userID string, l
 			COALESCE(u.name, ''), COALESCE(u.avatar_url, ''), COALESCE(u.is_kyc_verified, false), COALESCE(u.username, '')
 		FROM posts p
 		LEFT JOIN users u ON p.author_id = u.id
-		JOIN users viewer ON viewer.id::text = $1
+		JOIN users viewer ON viewer.id = $1::uuid
 		WHERE p.author_id::text = ANY(COALESCE(viewer.following, '{}'::text[])) AND p.hidden_at IS NULL
 		ORDER BY p.timestamp DESC
 		LIMIT $2 OFFSET $3
 	`
-	rows, err := r.db.QueryContext(ctx, query, userID, limit, offset)
+	rows, err := r.db.QueryContext(ctx, query, uuidArg(userID), limit, offset)
 	if err != nil {
 		return nil, err
 	}
@@ -143,10 +143,10 @@ func (r *postRepository) GetUserPosts(ctx context.Context, authorID string, limi
 			COALESCE(u.name, ''), COALESCE(u.avatar_url, ''), COALESCE(u.is_kyc_verified, false), COALESCE(u.username, '')
 		FROM posts p
 		JOIN users u ON p.author_id = u.id
-		WHERE p.author_id::text = $1 AND p.community_id IS NULL AND p.hidden_at IS NULL
+		WHERE p.author_id = $1::uuid AND p.community_id IS NULL AND p.hidden_at IS NULL
 		ORDER BY p.timestamp DESC
 		LIMIT $2 OFFSET $3
-	`, authorID, limit, offset)
+	`, uuidArg(authorID), limit, offset)
 	if err != nil {
 		return nil, err
 	}
@@ -175,13 +175,13 @@ func (r *postRepository) GetPostByID(ctx context.Context, id string, currentUser
 			p.header_image_url, p.timestamp, p.is_featured,
 			COALESCE(u.name, ''), COALESCE(u.avatar_url, ''), COALESCE(u.is_kyc_verified, false), COALESCE(u.username, ''),
 			COALESCE((SELECT COUNT(*) FROM post_likes WHERE post_id = p.id), 0) AS likes_count,
-			EXISTS(SELECT 1 FROM post_likes WHERE post_id = p.id AND user_id::text = $2) AS is_liked
+			EXISTS(SELECT 1 FROM post_likes WHERE post_id = p.id AND user_id = $3::uuid) AS is_liked
 		FROM posts p
 		LEFT JOIN users u ON p.author_id = u.id
 		WHERE p.id = $1 AND p.hidden_at IS NULL AND ` + notBlockedSQL("p.author_id", "$2") + `
 	`
 	var p domain.Post
-	err := r.db.QueryRowContext(ctx, query, id, currentUserID).Scan(
+	err := r.db.QueryRowContext(ctx, query, id, currentUserID, uuidArg(currentUserID)).Scan(
 		&p.ID, &p.AuthorID, &p.EventID, &p.CommunityID, &p.Title,
 		&p.Content, &p.LongContent, &p.HeaderImageURL, &p.Timestamp, &p.IsFeatured,
 		&p.AuthorName, &p.AuthorAvatar, &p.IsVerified, &p.AuthorUsername,
@@ -239,7 +239,7 @@ func (r *postRepository) ToggleLike(ctx context.Context, postID, userID string) 
 
 func (r *postRepository) GetCommunityPosts(ctx context.Context, communityID string, limit, offset int) ([]domain.Post, int, error) {
 	var total int
-	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM posts WHERE community_id::text = $1 AND hidden_at IS NULL`, communityID).Scan(&total); err != nil {
+	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM posts WHERE community_id = $1::uuid AND hidden_at IS NULL`, uuidArg(communityID)).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("count community announcements: %w", err)
 	}
 
@@ -249,9 +249,9 @@ func (r *postRepository) GetCommunityPosts(ctx context.Context, communityID stri
 			COALESCE(u.name, ''), COALESCE(u.avatar_url, ''), COALESCE(u.is_kyc_verified, false), COALESCE(u.username, '')
 		FROM posts p
 		LEFT JOIN users u ON p.author_id = u.id
-		WHERE p.community_id::text = $1 AND p.hidden_at IS NULL
+		WHERE p.community_id = $1::uuid AND p.hidden_at IS NULL
 		ORDER BY p.is_pinned DESC, p.timestamp DESC, p.id DESC
-		LIMIT $2 OFFSET $3`, communityID, limit, offset)
+		LIMIT $2 OFFSET $3`, uuidArg(communityID), limit, offset)
 	if err != nil {
 		return nil, 0, fmt.Errorf("list community announcements: %w", err)
 	}
@@ -278,8 +278,8 @@ func (r *postRepository) GetCommunityPosts(ctx context.Context, communityID stri
 
 func (r *postRepository) GetPostComments(ctx context.Context, postID, viewerID string, limit, offset int) ([]domain.EventComment, int, error) {
 	var total int
-	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM comments c WHERE c.target_type = 'post' AND c.target_id::text = $1
-		AND `+notBlockedSQL("c.author_id", "$2"), postID, viewerID).Scan(&total); err != nil {
+	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM comments c WHERE c.target_type = 'post' AND c.target_id = $1::uuid
+		AND `+notBlockedSQL("c.author_id", "$2"), uuidArg(postID), viewerID).Scan(&total); err != nil {
 		return nil, 0, err
 	}
 
@@ -288,8 +288,8 @@ func (r *postRepository) GetPostComments(ctx context.Context, postID, viewerID s
 			COALESCE(u.name, 'Usuario'), COALESCE(u.username, 'usuario'),
 			u.avatar_url, c.content, COALESCE(c.timestamp, NOW())
 		FROM comments c LEFT JOIN users u ON c.author_id = u.id
-		WHERE c.target_type = 'post' AND c.target_id::text = $1 AND `+notBlockedSQL("c.author_id", "$4")+`
-		ORDER BY c.timestamp DESC, c.id DESC LIMIT $2 OFFSET $3`, postID, limit, offset, viewerID)
+		WHERE c.target_type = 'post' AND c.target_id = $1::uuid AND `+notBlockedSQL("c.author_id", "$4")+`
+		ORDER BY c.timestamp DESC, c.id DESC LIMIT $2 OFFSET $3`, uuidArg(postID), limit, offset, viewerID)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -330,7 +330,7 @@ func (r *postRepository) CreatePostComment(ctx context.Context, postID, authorID
 	defer tx.Rollback()
 
 	var exists bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM posts WHERE id::text = $1)`, postID).Scan(&exists); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM posts WHERE id = $1::uuid)`, uuidArg(postID)).Scan(&exists); err != nil {
 		return nil, err
 	}
 	if !exists {
@@ -347,7 +347,7 @@ func (r *postRepository) CreatePostComment(ctx context.Context, postID, authorID
 	}
 
 	var avatarURL sql.NullString
-	if err := tx.QueryRowContext(ctx, `SELECT name, username, avatar_url FROM users WHERE id::text = $1`, authorID).Scan(
+	if err := tx.QueryRowContext(ctx, `SELECT name, username, avatar_url FROM users WHERE id = $1::uuid`, uuidArg(authorID)).Scan(
 		&comment.AuthorName, &comment.AuthorUsername, &avatarURL,
 	); err != nil {
 		return nil, err

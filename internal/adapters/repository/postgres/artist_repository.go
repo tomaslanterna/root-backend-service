@@ -61,9 +61,9 @@ func (r *ArtistRepository) GetEventLineup(ctx context.Context, eventID string) (
 			a.id, a.name, a.artist_type, a.genres, COALESCE(a.avatar_url, ''), COALESCE(a.social_links, '{}'::jsonb), a.created_at, a.updated_at
 		FROM event_artists ea
 		JOIN artists a ON ea.artist_id = a.id
-		WHERE ea.event_id::text = $1
+		WHERE ea.event_id = $1::uuid
 		ORDER BY ea.performance_time ASC NULLS LAST,ea.artist_id ASC
-	`, eventID)
+	`, uuidArg(eventID))
 	if err != nil {
 		return nil, fmt.Errorf("querying event lineup: %w", err)
 	}
