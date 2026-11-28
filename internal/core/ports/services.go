@@ -135,6 +135,9 @@ type SyncDanceRequest struct {
 // ErrNotCrewHost: la acción es solo para quien creó la crew.
 var ErrNotCrewHost = errors.New("only the crew host can do this")
 
+// ErrNotCrewMember: la acción es solo para miembros de la crew (sumar amigos, asociar eventos).
+var ErrNotCrewMember = errors.New("only crew members can do this")
+
 type CreateCrewRequest struct {
 	Name      string   `json:"name"`
 	// IsPublic: las públicas aparecen en el listado de Crews y cualquiera se une sin código;
