@@ -206,7 +206,8 @@ func (r *chatRepository) getChatParticipants(ctx context.Context, chatID string)
 		}
 		participants = append(participants, u)
 	}
-	return participants, nil
+	// Con una lista parcial, getAuthorizedChat podía responder 403 a alguien que sí participa.
+	return participants, rows.Err()
 }
 
 // applyCrewChatFields deja crew_type solo para crews permanentes/temporales y los datos del evento solo para las
