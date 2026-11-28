@@ -105,13 +105,13 @@ func (s *transferService) StartDeal(ctx context.Context, transferID, buyerID str
 	}
 
 	if err := s.chatRepo.CreateChat(ctx, chat); err != nil {
-		return err
+		return fmt.Errorf("creating transfer chat: %w", err)
 	}
 	if err := s.chatRepo.AddParticipant(ctx, &domain.ChatParticipant{ChatID: chatID, UserID: transfer.SellerID, JoinedAt: time.Now()}); err != nil {
-		return err
+		return fmt.Errorf("adding seller to transfer chat: %w", err)
 	}
 	if err := s.chatRepo.AddParticipant(ctx, &domain.ChatParticipant{ChatID: chatID, UserID: buyerID, JoinedAt: time.Now()}); err != nil {
-		return err
+		return fmt.Errorf("adding buyer to transfer chat: %w", err)
 	}
 
 	if err := s.transferRepo.UpdateStartDeal(ctx, transferID, buyerID, chatID); err != nil {
@@ -220,10 +220,10 @@ func (s *transferService) CreatePaymentPreference(ctx context.Context, transferI
 		return "", err
 	}
 	if transfer.BuyerID == nil || *transfer.BuyerID != buyerID {
-		return "", errors.New("unauthorized: user is not the buyer of this transfer")
+		return "", fmt.Errorf("%w: user is not the buyer of this transfer", domain.ErrTransferForbidden)
 	}
 	if transfer.Status != domain.TransferStatusNegotiating && transfer.Status != domain.TransferStatusTicketSent {
-		return "", errors.New("transfer is not in a valid status to pay")
+		return "", fmt.Errorf("%w: transfer is not in a valid status to pay", domain.ErrTransferInvalidTransition)
 	}
 
 	accessToken := strings.TrimSpace(os.Getenv("MERCADOPAGO_ACCESS_TOKEN"))
@@ -263,7 +263,7 @@ func (s *transferService) CreatePaymentPreference(ctx context.Context, transferI
 
 	bodyBytes, err := json.Marshal(payload)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("encoding mercadopago preference: %w", err)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, "POST", "https://api.mercadopago.com/checkout/preferences", bytes.NewReader(bodyBytes))
@@ -273,11 +273,9 @@ func (s *transferService) CreatePaymentPreference(ctx context.Context, transferI
 	req.Header.Set("Authorization", "Bearer "+accessToken)
 	req.Header.Set("Content-Type", "application/json")
 
-	fmt.Println("🚀 MERCADOPAGO PAYLOAD:", string(bodyBytes))
-
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("creating mercadopago preference: %w", err)
 	}
 	defer resp.Body.Close()
 
@@ -290,7 +288,7 @@ func (s *transferService) CreatePaymentPreference(ctx context.Context, transferI
 		InitPoint string `json:"init_point"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&mpResp); err != nil {
-		return "", err
+		return "", fmt.Errorf("decoding mercadopago preference: %w", err)
 	}
 
 	return mpResp.InitPoint, nil
