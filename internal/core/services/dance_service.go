@@ -16,6 +16,7 @@ type danceService struct {
 	danceRepo ports.DanceRepository
 	eventRepo ports.EventRepository
 	moderator ports.ContentModerationService
+	ranking   *liveRankingCache
 }
 
 // UseDanceModerator revisa el nombre de las crews permanentes antes de crearlas.
@@ -29,6 +30,7 @@ func NewDanceService(danceRepo ports.DanceRepository, eventRepo ports.EventRepos
 	return &danceService{
 		danceRepo: danceRepo,
 		eventRepo: eventRepo,
+		ranking:   newLiveRankingCache(liveRankingCacheTTL),
 	}
 }
 
@@ -200,5 +202,7 @@ func (s *danceService) GetCrewEvents(ctx context.Context, squadID string) ([]map
 }
 
 func (s *danceService) GetEventLiveRanking(ctx context.Context, eventID string) (map[string]interface{}, error) {
-	return s.danceRepo.GetEventLiveRanking(ctx, eventID)
+	return s.ranking.get(ctx, eventID, func(ctx context.Context) (map[string]interface{}, error) {
+		return s.danceRepo.GetEventLiveRanking(ctx, eventID)
+	})
 }
