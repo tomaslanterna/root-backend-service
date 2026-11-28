@@ -371,3 +371,88 @@ func TestBulkCreateFromCSVErrors(t *testing.T) {
 		t.Fatal("se esperaba el error del repositorio")
 	}
 }
+
+// blockingTicketAI no responde hasta que se cierre release, para simular una búsqueda lenta.
+type blockingTicketAI struct {
+	calls   chan struct{}
+	release chan struct{}
+}
+
+func (b *blockingTicketAI) FetchEventTickets(context.Context, string, string, string, string, string) (*ports.TicketInfoResult, error) {
+	b.calls <- struct{}{}
+	<-b.release
+	return &ports.TicketInfoResult{}, nil
+}
+
+func TestGetEventByIDLaunchesOneTicketLookupAtATimePerEvent(t *testing.T) {
+	ev := newTestEvent()
+	ev.TicketURL = ticketURL("https://t.example")
+	ai := &blockingTicketAI{calls: make(chan struct{}, 10), release: make(chan struct{})}
+	repo := &fakeEventRepo{event: ev, ticketCalls: make(chan ticketUpdate, 10)}
+	svc := NewEventService(repo, &fakeArtistRepo{}, ai, nil)
+
+	for i := 0; i < 5; i++ {
+		if _, err := svc.GetEventByID(context.Background(), "x", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	<-ai.calls
+	select {
+	case <-ai.calls:
+		t.Fatal("cinco visitas seguidas no deberían lanzar más de una búsqueda de entradas")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(ai.release)
+	select {
+	case <-repo.ticketCalls:
+	case <-time.After(2 * time.Second):
+		t.Fatal("no se guardó el resultado")
+	}
+
+	// Terminada la primera, una visita nueva puede volver a buscar (la info sigue vieja en el fake).
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if _, err := svc.GetEventByID(context.Background(), "x", ""); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-ai.calls:
+			return
+		case <-time.After(20 * time.Millisecond):
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("después de terminar la búsqueda debería poder lanzarse otra")
+		}
+	}
+}
+
+func TestGetEventByIDWithoutTicketServiceDoesNotPanic(t *testing.T) {
+	ev := newTestEvent()
+	ev.TicketURL = ticketURL("https://t.example")
+	svc := NewEventService(&fakeEventRepo{event: ev}, &fakeArtistRepo{}, nil, nil)
+	if _, err := svc.GetEventByID(context.Background(), "x", ""); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(50 * time.Millisecond)
+}
+
+func TestBulkCreateFromCSVAcceptsRowsWithoutOptionalColumns(t *testing.T) {
+	csv := strings.Join([]string{
+		"Fecha_Hora,Nombre,Lugar,Latitud,Longitud,descripcion,bannerImage",
+		`2026-12-05 23:00:00,Completa,Club,0,0,Desc,https://img.example/1.jpg`,
+		`2026-12-06 22:00:00,Sin banner,Club,0,0,Solo descripción`,
+		`2026-12-07 21:00:00,Sin opcionales,Club,0,0`,
+		`2026-12-08 21:00:00,Le faltan básicos,Club`,
+	}, "\n")
+	repo := &fakeEventRepo{}
+	n, err := NewEventService(repo, &fakeArtistRepo{}, nil, nil).BulkCreateFromCSV(context.Background(), strings.NewReader(csv))
+	if err != nil {
+		t.Fatalf("filas más cortas que la cabecera no deberían cortar la importación: %v", err)
+	}
+	if n != 3 {
+		t.Fatalf("se esperaban 3 eventos, vinieron %d", n)
+	}
+	if repo.bulk[1].Description != "Solo descripción" || repo.bulk[1].CinematicBannerURL != "" || repo.bulk[2].Description != "" {
+		t.Fatalf("campos opcionales mal leídos: %+v", repo.bulk)
+	}
+}
