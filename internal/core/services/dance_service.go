@@ -78,7 +78,7 @@ func (s *danceService) SyncSteps(ctx context.Context, userID string, req ports.S
 	session := &domain.DanceSession{
 		ID:         uuid.New().String(),
 		UserID:     userID,
-		EventID:    req.EventID,
+		EventID:    event.ID, // el id real: req.EventID puede venir como slug
 		StepsCount: req.StepsCount,
 		// Las horas del cliente no se usan: el repositorio guarda el inicio de la fiesta y NOW().
 		StartTime:   time.Now(),
