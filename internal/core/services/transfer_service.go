@@ -42,6 +42,13 @@ func NewTransferService(
 }
 
 func (s *transferService) CreateTransfer(ctx context.Context, eventID, sellerID string, price float64) (*domain.Transfer, error) {
+	// Sin precio positivo MercadoPago rechaza el pago recién al final; un event_id que no es UUID terminaba en 500.
+	if price <= 0 {
+		return nil, fmt.Errorf("%w: price must be greater than zero", domain.ErrTransferInvalidInput)
+	}
+	if _, err := uuid.Parse(eventID); err != nil {
+		return nil, fmt.Errorf("%w: invalid event_id", domain.ErrTransferInvalidInput)
+	}
 	transfer := &domain.Transfer{
 		ID:          uuid.New().String(),
 		EventID:     eventID,
@@ -61,8 +68,19 @@ func (s *transferService) CreateTransfer(ctx context.Context, eventID, sellerID 
 	return transfer, nil
 }
 
-func (s *transferService) GetTransfers(ctx context.Context, status *string) ([]domain.Transfer, error) {
-	return s.transferRepo.GetTransfers(ctx, status)
+func (s *transferService) GetTransfers(ctx context.Context, status *string, viewerID string) ([]domain.Transfer, error) {
+	transfers, err := s.transferRepo.GetTransfers(ctx, status, viewerID)
+	if err != nil {
+		return nil, err
+	}
+	// El link a la entrada es solo para las partes del trato.
+	for i := range transfers {
+		t := &transfers[i]
+		if t.SellerID != viewerID && (t.BuyerID == nil || *t.BuyerID != viewerID) {
+			t.TicketFileURL = nil
+		}
+	}
+	return transfers, nil
 }
 
 func (s *transferService) StartDeal(ctx context.Context, transferID, buyerID string) error {
@@ -73,6 +91,9 @@ func (s *transferService) StartDeal(ctx context.Context, transferID, buyerID str
 
 	if transfer.Status != domain.TransferStatusAvailable || transfer.BuyerID != nil {
 		return errors.New("transfer is not available")
+	}
+	if transfer.SellerID == buyerID {
+		return fmt.Errorf("%w: cannot buy your own transfer", domain.ErrTransferInvalidInput)
 	}
 
 	chatID := uuid.New().String()
@@ -111,7 +132,7 @@ func (s *transferService) GetTransfer(ctx context.Context, transferID, currentUs
 
 	// Validate user is part of the transfer (either seller or buyer)
 	if transfer.SellerID != currentUserID && (transfer.BuyerID == nil || *transfer.BuyerID != currentUserID) {
-		return nil, errors.New("unauthorized: user is not part of this transfer")
+		return nil, domain.ErrTransferForbidden
 	}
 
 	return transfer, nil
@@ -124,12 +145,26 @@ func (s *transferService) UpdateTransferStatus(ctx context.Context, transferID, 
 	}
 
 	// Validate authorization
-	if transfer.SellerID != currentUserID && (transfer.BuyerID == nil || *transfer.BuyerID != currentUserID) {
-		return errors.New("unauthorized")
+	isSeller := transfer.SellerID == currentUserID
+	if !isSeller && (transfer.BuyerID == nil || *transfer.BuyerID != currentUserID) {
+		return domain.ErrTransferForbidden
+	}
+	// Antes se aceptaba cualquier estado de cualquiera de las partes: el comprador podía marcar PAID sin pagar.
+	if !domain.TransferStatusChangeAllowed(transfer.Status, isSeller, status) {
+		return fmt.Errorf("%w: %s -> %s", domain.ErrTransferInvalidTransition, transfer.Status, status)
+	}
+	// El link a la entrada solo lo carga el vendedor al marcarla como enviada.
+	if !isSeller || status != domain.TransferStatusTicketSent {
+		ticketURL = nil
 	}
 
-	if err := s.transferRepo.UpdateStatus(ctx, transferID, status, ticketURL); err != nil {
+	changed, err := s.transferRepo.UpdateStatus(ctx, transferID, []domain.TransferStatus{transfer.Status}, status, ticketURL)
+	if err != nil {
 		return err
+	}
+	if !changed {
+		// Otro pedido (o el webhook) cambió el estado entre la lectura y el UPDATE.
+		return fmt.Errorf("%w: status changed concurrently", domain.ErrTransferInvalidTransition)
 	}
 
 	// Emitir un mensaje de sistema en el chat basado en el nuevo estado
@@ -266,7 +301,7 @@ func (s *transferService) HandleMercadoPagoWebhook(ctx context.Context, topic, i
 		return nil // Ignore other topics for now
 	}
 
-	accessToken := os.Getenv("MERCADOPAGO_ACCESS_TOKEN")
+	accessToken := strings.TrimSpace(os.Getenv("MERCADOPAGO_ACCESS_TOKEN"))
 	if accessToken == "" {
 		return errors.New("mercadopago integration is not configured")
 	}
@@ -309,13 +344,15 @@ func (s *transferService) HandleMercadoPagoWebhook(ctx context.Context, topic, i
 		return err
 	}
 
-	if transfer.Status == domain.TransferStatusPaid {
-		return nil // Already paid
-	}
-
-	// Update status to PAID
-	if err := s.transferRepo.UpdateStatus(ctx, transferID, domain.TransferStatusPaid, nil); err != nil {
+	// Update status to PAID, solo desde un estado pagable. Si ya estaba PAID o el trato avanzó (COMPLETED,
+	// DISPUTED, CANCELLED), un reintento de MercadoPago no lo hace retroceder ni repite el mensaje.
+	changed, err := s.transferRepo.UpdateStatus(ctx, transferID, domain.PayableTransferStatuses, domain.TransferStatusPaid, nil)
+	if err != nil {
 		return err
+	}
+	if !changed {
+		logUnappliedPayment(id, transfer)
+		return nil
 	}
 
 	// Emit system message for PAID

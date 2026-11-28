@@ -56,9 +56,11 @@ type MessageRepository interface {
 type TransferRepository interface {
 	CreateTransfer(ctx context.Context, transfer *domain.Transfer) error
 	GetTransferByID(ctx context.Context, id string) (*domain.Transfer, error)
-	UpdateStatus(ctx context.Context, transferID string, status domain.TransferStatus, ticketURL *string) error
+	// UpdateStatus cambia el estado solo si la transferencia está en alguno de `from`; false si no cambió nada.
+	UpdateStatus(ctx context.Context, transferID string, from []domain.TransferStatus, status domain.TransferStatus, ticketURL *string) (bool, error)
 	UpdateStartDeal(ctx context.Context, transferID, buyerID, chatID string) error
-	GetTransfers(ctx context.Context, status *string) ([]domain.Transfer, error)
+	// GetTransfers lista las disponibles y las de viewerID (vendedor o comprador).
+	GetTransfers(ctx context.Context, status *string, viewerID string) ([]domain.Transfer, error)
 }
 
 type EventRepository interface {

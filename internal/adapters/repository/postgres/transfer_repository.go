@@ -6,6 +6,8 @@ import (
 	"errors"
 	"root-backend-service/internal/core/domain"
 	"root-backend-service/internal/core/ports"
+
+	"github.com/lib/pq"
 )
 
 type transferRepository struct {
@@ -41,22 +43,35 @@ func (r *transferRepository) GetTransferByID(ctx context.Context, id string) (*d
 		&t.TicketFileURL, &t.Status, &t.PriceAgreed, &t.CreatedAt, &t.UpdatedAt,
 	)
 	if err != nil {
-		if err == sql.ErrNoRows {
-			return nil, errors.New("transfer not found")
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, domain.ErrTransferNotFound
 		}
 		return nil, err
 	}
 	return &t, nil
 }
 
-func (r *transferRepository) UpdateStatus(ctx context.Context, transferID string, status domain.TransferStatus, ticketURL *string) error {
+// UpdateStatus cambia el estado solo si la transferencia sigue en uno de los estados `from` (UPDATE condicional:
+// dos pedidos o dos webhooks a la vez no pueden pisarse). Devuelve false si no cambió ninguna fila.
+func (r *transferRepository) UpdateStatus(ctx context.Context, transferID string, from []domain.TransferStatus, status domain.TransferStatus, ticketURL *string) (bool, error) {
+	allowed := make([]string, len(from))
+	for i, st := range from {
+		allowed[i] = string(st)
+	}
 	query := `
 		UPDATE transfers
 		SET status = $1, ticket_file_url = COALESCE($2, ticket_file_url), updated_at = NOW()
-		WHERE id = $3
+		WHERE id = $3 AND status::text = ANY($4::text[])
 	`
-	_, err := r.db.ExecContext(ctx, query, status, ticketURL, transferID)
-	return err
+	res, err := r.db.ExecContext(ctx, query, status, ticketURL, transferID, pq.Array(allowed))
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
 }
 
 func (r *transferRepository) UpdateStartDeal(ctx context.Context, transferID, buyerID, chatID string) error {
@@ -79,14 +94,17 @@ func (r *transferRepository) UpdateStartDeal(ctx context.Context, transferID, bu
 	return nil
 }
 
-func (r *transferRepository) GetTransfers(ctx context.Context, status *string) ([]domain.Transfer, error) {
+// GetTransfers lista las transferencias disponibles más las de quien consulta (como vendedor o comprador).
+// Las de otras personas que ya están en trato no se muestran: tienen el chat, el comprador y el link a la entrada.
+func (r *transferRepository) GetTransfers(ctx context.Context, status *string, viewerID string) ([]domain.Transfer, error) {
 	query := `
 		SELECT id, event_id, seller_id, buyer_id, chat_id, ticket_file_url, status, price_agreed, created_at, updated_at
 		FROM transfers
+		WHERE (status::text = 'AVAILABLE' OR seller_id::text = $1 OR buyer_id::text = $1)
 	`
-	var args []interface{}
+	args := []interface{}{viewerID}
 	if status != nil {
-		query += ` WHERE status = $1`
+		query += ` AND status = $2`
 		args = append(args, *status)
 	}
 	query += ` ORDER BY created_at DESC LIMIT 50`
@@ -97,7 +115,7 @@ func (r *transferRepository) GetTransfers(ctx context.Context, status *string) (
 	}
 	defer rows.Close()
 
-	var transfers []domain.Transfer
+	transfers := make([]domain.Transfer, 0)
 	for rows.Next() {
 		var t domain.Transfer
 		err := rows.Scan(
@@ -109,6 +127,8 @@ func (r *transferRepository) GetTransfers(ctx context.Context, status *string) (
 		}
 		transfers = append(transfers, t)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 	return transfers, nil
 }
-

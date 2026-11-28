@@ -1,6 +1,9 @@
 package domain
 
-import "time"
+import (
+	"errors"
+	"time"
+)
 
 type TransferStatus string
 
@@ -25,4 +28,41 @@ type Transfer struct {
 	PriceAgreed   float64        `json:"price_agreed"`
 	CreatedAt     time.Time      `json:"created_at"`
 	UpdatedAt     time.Time      `json:"updated_at"`
+}
+
+// Errores de transferencias. Los handlers los usan para elegir el código HTTP.
+var (
+	ErrTransferNotFound          = errors.New("transfer not found")
+	ErrTransferForbidden         = errors.New("unauthorized: user is not part of this transfer")
+	ErrTransferInvalidTransition = errors.New("transfer status change not allowed")
+	ErrTransferInvalidInput      = errors.New("invalid transfer data")
+)
+
+// PayableTransferStatuses son los estados desde los que un pago aprobado de MercadoPago pasa la
+// transferencia a PAID. Se puede pagar con la entrada ya enviada (así lo permite la app); nunca después
+// de cerrada (COMPLETED, DISPUTED, CANCELLED) ni dos veces.
+var PayableTransferStatuses = []TransferStatus{TransferStatusNegotiating, TransferStatusTicketSent}
+
+// TransferStatusChangeAllowed dice si la persona (vendedor o comprador) puede pasar la transferencia al estado
+// pedido desde el estado actual. PAID no se puede pedir a mano: solo lo pone el webhook de MercadoPago.
+//
+//	vendedor:  NEGOTIATING/PAID -> TICKET_SENT; AVAILABLE/NEGOTIATING -> CANCELLED (antes de cobrar)
+//	comprador: TICKET_SENT -> COMPLETED o DISPUTED; NEGOTIATING -> CANCELLED (antes de pagar)
+func TransferStatusChangeAllowed(current TransferStatus, isSeller bool, to TransferStatus) bool {
+	if isSeller {
+		switch to {
+		case TransferStatusTicketSent:
+			return current == TransferStatusNegotiating || current == TransferStatusPaid
+		case TransferStatusCancelled:
+			return current == TransferStatusAvailable || current == TransferStatusNegotiating
+		}
+		return false
+	}
+	switch to {
+	case TransferStatusCompleted, TransferStatusDisputed:
+		return current == TransferStatusTicketSent
+	case TransferStatusCancelled:
+		return current == TransferStatusNegotiating
+	}
+	return false
 }
