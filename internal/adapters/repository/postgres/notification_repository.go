@@ -372,7 +372,7 @@ func (r *NotificationRepository) NotifyCommunityAnnouncement(ctx context.Context
   COALESCE(NULLIF(TRIM(p.title),''),'Hay un nuevo anuncio en la comunidad.'),jsonb_build_object('community_id',c.id::text),
   'community.announcement:'||p.id::text||':'||m.user_id::text,NOW()
  FROM community_members m JOIN communities c ON c.id=m.community_id JOIN posts p ON p.id=$3
- WHERE m.community_id=$2 AND m.user_id<>$1 ON CONFLICT DO NOTHING`, actorID, communityID, postID)
+ WHERE m.community_id=$2 AND m.user_id<>$1 AND NOT m.muted ON CONFLICT DO NOTHING`, actorID, communityID, postID)
 	return err
 }
 

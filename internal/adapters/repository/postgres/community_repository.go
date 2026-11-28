@@ -150,7 +150,7 @@ func communitySelect() string {
 			), FALSE),
 			c.is_active, COALESCE(vm.muted, FALSE),
 			(SELECT COUNT(*)::int FROM posts unread WHERE unread.community_id = c.id
-			 AND vm.user_id IS NOT NULL AND (unread.timestamp, unread.id) >
+			 AND vm.user_id IS NOT NULL AND unread.hidden_at IS NULL AND unread.author_id::text <> vm.user_id::text AND (unread.timestamp, unread.id) >
 			 (COALESCE(vm.last_read_at, vm.joined_at), COALESCE(vm.last_read_post_id, 'ffffffff-ffff-ffff-ffff-ffffffffffff'::uuid))),
 			contact.id, COALESCE(contact.name, ''), COALESCE(contact.username, ''), COALESCE(contact.avatar_url, '')
 		FROM communities c
