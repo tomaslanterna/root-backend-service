@@ -65,6 +65,13 @@ type TransferRepository interface {
 	GetTransfers(ctx context.Context, status *string, viewerID string) ([]domain.Transfer, error)
 }
 
+// EventGeofenceReader es opcional para un EventRepository: lee solo la ubicación y el radio de una fiesta.
+// SyncSteps se llama cada ~5 s por persona que baila; sin esto usa GetEventByID, que además cuenta RSVPs,
+// arma el embed de afters y hace una segunda consulta. Devuelve sql.ErrNoRows si el id no existe.
+type EventGeofenceReader interface {
+	GetEventGeofence(ctx context.Context, eventID string) (*domain.Event, error)
+}
+
 type EventRepository interface {
 	GetFeaturedEvents(ctx context.Context, country string) ([]domain.Event, error)
 	GetEvents(ctx context.Context, filter domain.EventFilter, currentUserID string) ([]domain.Event, int, error)

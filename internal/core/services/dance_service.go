@@ -54,7 +54,7 @@ func (s *danceService) SyncSteps(ctx context.Context, userID string, req ports.S
 		return nil, errors.New("invalid dance synchronization")
 	}
 	// Validate event exists and get its coordinates
-	event, err := s.eventRepo.GetEventByID(ctx, req.EventID, userID)
+	event, err := s.eventGeofence(ctx, req.EventID, userID)
 	if err != nil {
 		return nil, errors.New("event not found")
 	}
@@ -92,6 +92,15 @@ func (s *danceService) SyncSteps(ctx context.Context, userID string, req ports.S
 	}
 
 	return session, nil
+}
+
+// eventGeofence lee la ubicación de la fiesta con la consulta liviana si el repositorio la ofrece
+// (ports.EventGeofenceReader); si no, con el detalle completo.
+func (s *danceService) eventGeofence(ctx context.Context, eventID, userID string) (*domain.Event, error) {
+	if reader, ok := s.eventRepo.(ports.EventGeofenceReader); ok {
+		return reader.GetEventGeofence(ctx, eventID)
+	}
+	return s.eventRepo.GetEventByID(ctx, eventID, userID)
 }
 
 func (s *danceService) CreatePermanentCrew(ctx context.Context, creatorID string, req ports.CreateCrewRequest) (map[string]interface{}, error) {

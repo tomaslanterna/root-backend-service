@@ -297,6 +297,34 @@ func (r *EventRepository) GetEventByID(ctx context.Context, id string, currentUs
 	return &events[0], nil
 }
 
+// GetEventGeofence devuelve solo id, latitud, longitud y radio (ports.EventGeofenceReader). Es una búsqueda por
+// clave primaria: el id tiene que ser un UUID (los pasos se guardan con el UUID, nunca con el slug).
+func (r *EventRepository) GetEventGeofence(ctx context.Context, eventID string) (*domain.Event, error) {
+	parsed, err := uuid.Parse(eventID)
+	if err != nil {
+		return nil, sql.ErrNoRows
+	}
+	event := &domain.Event{}
+	var lat, lng sql.NullFloat64
+	var radius sql.NullInt64
+	if err := r.db.QueryRowContext(ctx,
+		`SELECT id, latitude, longitude, geofence_radius_meters FROM events WHERE id = $1::uuid`, parsed.String(),
+	).Scan(&event.ID, &lat, &lng, &radius); err != nil {
+		return nil, err
+	}
+	if lat.Valid {
+		event.Latitude = &lat.Float64
+	}
+	if lng.Valid {
+		event.Longitude = &lng.Float64
+	}
+	if radius.Valid {
+		value := int(radius.Int64)
+		event.GeofenceRadiusMeters = &value
+	}
+	return event, nil
+}
+
 func (r *EventRepository) RSVPEvent(ctx context.Context, userID, eventID, status string) (int, int, string, error) {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
