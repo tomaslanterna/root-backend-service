@@ -143,7 +143,7 @@ func TestTempCrewPostgresIntegration(t *testing.T) {
 	newEvent := func(title string, hoursFromNow float64) string {
 		t.Helper()
 		id := uuid.NewString()
-		mustExec(`INSERT INTO events(id, title, date) VALUES($1, $2, NOW() + ($3 * INTERVAL '1 hour'))`, id, title, hoursFromNow)
+		mustExec(`INSERT INTO events(id, title, date) VALUES($1, $2, (NOW() AT TIME ZONE 'America/Montevideo') + ($3 * INTERVAL '1 hour'))`, id, title, hoursFromNow)
 		return id
 	}
 	input := func(name string, capacity int) domain.CreateTempCrewInput {
@@ -583,7 +583,9 @@ func TestTempCrewPostgresIntegration(t *testing.T) {
 	overCrew := create(overHost, over, "Hasta el final", 5)
 	pendingBeforeEnd := request(overCrew, overGuest)
 	other2 := request(overCrew, overLate)
-	mustExec(`UPDATE events SET date = NOW() - INTERVAL '30 hours', end_date = NOW() - INTERVAL '1 hour' WHERE id = $1`, over)
+	// Como en producción: date con la hora de Montevideo y end_date con esa hora etiquetada como UTC.
+	mustExec(`UPDATE events SET date = (NOW() AT TIME ZONE 'America/Montevideo') - INTERVAL '30 hours',
+ end_date = ((NOW() AT TIME ZONE 'America/Montevideo') - INTERVAL '1 hour') AT TIME ZONE 'UTC' WHERE id = $1`, over)
 
 	if got, err := r.Summary(ctx, overCrew, overHost); err != nil || !got.EventEnded || got.IsAdmitting {
 		t.Fatalf("ended event: still there, not admitting: %+v %v", got, err)

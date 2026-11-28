@@ -74,7 +74,8 @@ func TestNotificationPostgresIntegration(t *testing.T) {
 		`CREATE TABLE messages(id UUID PRIMARY KEY,chat_id UUID NOT NULL,sender_id UUID NOT NULL,content TEXT,type TEXT)`,
 		`CREATE TABLE chat_participants(chat_id UUID,user_id UUID,PRIMARY KEY(chat_id,user_id))`,
 		`CREATE TABLE message_receipts(message_id UUID,user_id UUID,read_at TIMESTAMPTZ)`,
-		`CREATE TABLE events(id UUID PRIMARY KEY,title TEXT,date TIMESTAMPTZ,end_date TIMESTAMPTZ,location TEXT,producer_id UUID)`,
+		// date como en producción: TIMESTAMP con la hora de Montevideo.
+		`CREATE TABLE events(id UUID PRIMARY KEY,title TEXT,date TIMESTAMP,end_date TIMESTAMPTZ,location TEXT,producer_id UUID)`,
 		`CREATE TABLE event_rsvps(user_id UUID,event_id UUID,status TEXT,PRIMARY KEY(user_id,event_id))`,
 		`CREATE TABLE event_attendance(user_id UUID,event_id UUID,departed_at TIMESTAMPTZ,confirmed_at TIMESTAMPTZ,PRIMARY KEY(user_id,event_id))`,
 		`CREATE TABLE posts(id UUID PRIMARY KEY,author_id UUID,title TEXT)`,
@@ -147,7 +148,7 @@ func TestNotificationPostgresIntegration(t *testing.T) {
 	}
 
 	event := uuid.NewString()
-	if _, err := db.ExecContext(ctx, `INSERT INTO events VALUES($1,'Open Park',NOW()+INTERVAL '2 hours',NULL,'Punta del Este',NULL)`, event); err != nil {
+	if _, err := db.ExecContext(ctx, `INSERT INTO events VALUES($1,'Open Park',(NOW() AT TIME ZONE 'America/Montevideo')+INTERVAL '2 hours',NULL,'Punta del Este',NULL)`, event); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.ExecContext(ctx, `INSERT INTO event_rsvps VALUES($1,$2,'going')`, recipient, event); err != nil {
@@ -163,7 +164,7 @@ func TestNotificationPostgresIntegration(t *testing.T) {
 
 	// Cuenta regresiva: un evento en 3 días (de Montevideo) recibe "Faltan 3 días", una sola vez.
 	later := uuid.NewString()
-	if _, err := db.ExecContext(ctx, `INSERT INTO events VALUES($1,'Aguaverde',((NOW() AT TIME ZONE 'America/Montevideo')::date+3+TIME '23:00') AT TIME ZONE 'America/Montevideo',NULL,'Punta del Este',NULL)`, later); err != nil {
+	if _, err := db.ExecContext(ctx, `INSERT INTO events VALUES($1,'Aguaverde',(NOW() AT TIME ZONE 'America/Montevideo')::date+3+TIME '23:00',NULL,'Punta del Este',NULL)`, later); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.ExecContext(ctx, `INSERT INTO event_rsvps VALUES($1,$2,'going')`, recipient, later); err != nil {

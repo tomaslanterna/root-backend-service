@@ -28,7 +28,9 @@ const (
 
 // El evento terminó al llegar endDate o, si no hay, 12 h después de su inicio. Desde ahí la crew sigue en la app
 // (chat, integrantes y pasos) pero ya no admite a nadie.
-const eventEndedExpr = `(COALESCE(e.end_date, e.date::timestamptz + INTERVAL '12 hours') < NOW())`
+// e.date es la hora de Montevideo sin zona y end_date esa hora etiquetada como UTC: se pasan a instantes sin depender
+// de la zona horaria de la sesión (con e.date::timestamptz y end_date crudo la crew cerraba horas antes).
+const eventEndedExpr = `(COALESCE((e.end_date AT TIME ZONE 'UTC') AT TIME ZONE 'America/Montevideo', (e.date AT TIME ZONE 'America/Montevideo') + INTERVAL '12 hours') < NOW())`
 
 type TempCrewRepository struct{ db *sql.DB }
 
@@ -320,7 +322,7 @@ func (r *TempCrewRepository) ListMine(ctx context.Context, userID string) ([]dom
 func (r *TempCrewRepository) Discover(ctx context.Context, userID string, limit int) ([]domain.TempCrewSummary, error) {
 	rows, err := r.queryCrews(ctx, tempCrewSelect+`
  AND COALESCE(s.is_admitting, TRUE) AND NOT `+eventEndedExpr+` AND mc.n < s.capacity
- AND e.date::timestamptz > NOW()
+ AND (e.date AT TIME ZONE 'America/Montevideo') > NOW()
  AND EXISTS (SELECT 1 FROM event_rsvps rv WHERE rv.user_id = $1::uuid AND rv.event_id = s.event_id AND rv.status = 'going')
  AND vm.user_id IS NULL AND vr.status IS DISTINCT FROM 'pending'
  AND NOT EXISTS (SELECT 1 FROM squad_members x WHERE x.temp_event_id = s.event_id AND x.user_id = $1::uuid)
