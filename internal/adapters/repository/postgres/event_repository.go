@@ -137,7 +137,9 @@ func (r *EventRepository) GetFeaturedEvents(ctx context.Context, country string)
 }
 
 func buildEventWhere(filter domain.EventFilter, startArg int) (string, []interface{}) {
-	clauses := []string{"COALESCE(e.end_date, e.date + INTERVAL '12 hours') >= NOW()"}
+	// events.date es la hora de Montevideo sin zona y end_date la misma hora guardada como UTC (igual que en
+	// live-status). Contra NOW() a secas el evento desaparecía del listado unas 3 horas antes de terminar.
+	clauses := []string{"COALESCE(e.end_date AT TIME ZONE 'UTC', e.date + INTERVAL '12 hours') >= (NOW() AT TIME ZONE 'America/Montevideo')"}
 	args := make([]interface{}, 0, 8)
 	argIdx := startArg
 

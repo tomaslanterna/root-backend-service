@@ -154,7 +154,7 @@ func TestBuildEventWhereCombinesFiltersAndAlwaysExcludesPastEvents(t *testing.T)
 	}, 1)
 
 	for _, expected := range []string{
-		"COALESCE(e.end_date, e.date + INTERVAL '12 hours') >= NOW()", "e.genre ILIKE $1", "e.location ILIKE $2",
+		"COALESCE(e.end_date AT TIME ZONE 'UTC', e.date + INTERVAL '12 hours') >= (NOW() AT TIME ZONE 'America/Montevideo')", "e.genre ILIKE $1", "e.location ILIKE $2",
 		"e.price >= $3", "e.price <= $4", "e.price > 0",
 		"e.date >= $5", "e.date <= $6", "e.title ILIKE $7",
 	} {
