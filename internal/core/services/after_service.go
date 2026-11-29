@@ -135,16 +135,30 @@ func (s *afterService) List(ctx context.Context, filter domain.AfterFilter, view
 	return s.repo.List(ctx, filter, viewerID)
 }
 
-// Detail: hace falta sesión y ser mayor de edad (el host ve siempre su after). La privacidad se aplica acá.
+// Detail: público, como los listados. Sin sesión (viewerID vacío) se ve el after pero nunca la dirección ni el aviso.
+// Con sesión hay que ser mayor de edad (el host ve siempre su after). La privacidad se aplica acá.
 func (s *afterService) Detail(ctx context.Context, afterID, viewerID string) (*domain.AfterDetail, error) {
-	if err := validID(afterID, viewerID); err != nil {
+	if err := validID(afterID); err != nil {
 		return nil, err
+	}
+	anonymous := viewerID == ""
+	if !anonymous {
+		if err := validID(viewerID); err != nil {
+			return nil, err
+		}
 	}
 	row, err := s.repo.Detail(ctx, afterID, viewerID)
 	if err != nil {
 		return nil, err
 	}
-	isHost := row.Detail.Host.UserID == viewerID
+	isHost := !anonymous && row.Detail.Host.UserID == viewerID
+	if anonymous {
+		if row.StoredStatus != domain.AfterStatusActive || row.Archived {
+			return nil, domain.ErrAfterNotFound
+		}
+		detail := row.ForAnonymous()
+		return &detail, nil
+	}
 	if !isHost {
 		if err := s.requireAdult(ctx, viewerID); err != nil {
 			return nil, err
@@ -306,6 +320,10 @@ func (s *afterService) Remove(ctx context.Context, afterID, hostID string) error
 
 func (s *afterService) Join(ctx context.Context, afterID, userID, message string) (*domain.AfterDetail, error) {
 	if err := validID(afterID); err != nil {
+		return nil, err
+	}
+	// Ver es público; unirse (pedir lugar o "Voy") pide la identidad verificada y ser mayor de edad.
+	if err := s.requireKyc(ctx, userID); err != nil {
 		return nil, err
 	}
 	if err := s.requireAdult(ctx, userID); err != nil {

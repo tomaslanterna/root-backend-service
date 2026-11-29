@@ -200,19 +200,74 @@ func TestAfterDetailAgeAndVisibility(t *testing.T) {
 	}
 }
 
-func TestAfterJoinRequiresAdult(t *testing.T) {
+func TestAfterJoinRequiresAdultAndKyc(t *testing.T) {
 	repo := &fakeAfterRepo{row: detailRow(domain.AfterAccessFree, domain.AfterStatusActive, false, ptrTo(domain.AttendeeGoing))}
 	svc, _ := newTestAfterService(repo, fakeAccess{guestUser: {Dob: "2010-01-01", IsKycVerified: true}})
 	if _, err := svc.Join(context.Background(), afterIDTest, guestUser, ""); !errors.Is(err, domain.ErrUnderage) || repo.joined {
 		t.Fatalf("an underage user cannot join: %v joined=%v", err, repo.joined)
 	}
-	svc, _ = newTestAfterService(repo, fakeAccess{guestUser: adultAccess(false)})
+	svc, _ = newTestAfterService(repo, fakeAccess{guestUser: adultAccess(true)})
 	detail, err := svc.Join(context.Background(), afterIDTest, guestUser, "hola")
 	if err != nil || !repo.joined || detail.Address == nil || !detail.AddressVisible {
-		t.Fatalf("joining a free after (no KYC needed) shows the address: %+v %v", detail, err)
+		t.Fatalf("joining a free after shows the address: %+v %v", detail, err)
 	}
 	if _, err := svc.Join(context.Background(), afterIDTest, guestUser, strings.Repeat("x", 281)); err == nil {
 		t.Fatal("message is limited to 280 characters")
+	}
+}
+
+// Ver un after es público, pero unirse (pedir lugar o "Voy") pide la identidad verificada.
+func TestAfterJoinRequiresKyc(t *testing.T) {
+	for name, access := range map[string]fakeAccess{
+		"adulto sin verificar":  {guestUser: adultAccess(false)},
+		"verificado suspendido": {guestUser: {IsKycVerified: true, Dob: "1990-01-01", Unavailable: true}},
+		"no existe":             {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			repo := &fakeAfterRepo{row: detailRow(domain.AfterAccessApproval, domain.AfterStatusActive, false, nil)}
+			svc, _ := newTestAfterService(repo, access)
+			if _, err := svc.Join(context.Background(), afterIDTest, guestUser, ""); !errors.Is(err, domain.ErrKycRequired) || repo.joined {
+				t.Fatalf("want kyc_required without joining, got %v joined=%v", err, repo.joined)
+			}
+		})
+	}
+}
+
+// Sin sesión el detalle se ve como un listado: sin dirección, sin aviso y sin datos de quien mira.
+func TestAfterDetailWithoutSession(t *testing.T) {
+	for _, access := range []string{domain.AfterAccessFree, domain.AfterAccessTicket, domain.AfterAccessApproval} {
+		t.Run(access, func(t *testing.T) {
+			row := detailRow(access, domain.AfterStatusActive, false, nil)
+			row.Notice = ptrTo("Tocá timbre 2")
+			row.Detail.FollowedGoing.Count = 3
+			svc, _ := newTestAfterService(&fakeAfterRepo{row: row}, fakeAccess{})
+			detail, err := svc.Detail(context.Background(), afterIDTest, "")
+			if err != nil {
+				t.Fatalf("an active after is public: %v", err)
+			}
+			if detail.Address != nil || detail.AddressVisible || detail.Notice != nil || detail.NoticeUpdatedAt != nil {
+				t.Fatalf("no address or notice without a session: %+v", detail)
+			}
+			if detail.ViewerStatus != nil || detail.CanEdit || detail.FollowedGoing.Count != 0 || detail.FollowedGoing.Preview == nil {
+				t.Fatalf("no viewer data without a session: %+v", detail)
+			}
+		})
+	}
+	for name, row := range map[string]*domain.AfterDetailRow{
+		"oculto":    detailRow(domain.AfterAccessFree, domain.AfterStatusHidden, false, nil),
+		"archivado": detailRow(domain.AfterAccessFree, domain.AfterStatusActive, true, nil),
+		"eliminado": detailRow(domain.AfterAccessFree, domain.AfterStatusRemoved, false, nil),
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc, _ := newTestAfterService(&fakeAfterRepo{row: row}, fakeAccess{})
+			if _, err := svc.Detail(context.Background(), afterIDTest, ""); !errors.Is(err, domain.ErrAfterNotFound) {
+				t.Fatalf("want not_found, got %v", err)
+			}
+		})
+	}
+	svc, _ := newTestAfterService(&fakeAfterRepo{row: detailRow(domain.AfterAccessFree, domain.AfterStatusActive, false, nil)}, fakeAccess{})
+	if _, err := svc.Detail(context.Background(), "not-a-uuid", ""); !errors.Is(err, domain.ErrInvalidID) {
+		t.Fatalf("invalid id: %v", err)
 	}
 }
 

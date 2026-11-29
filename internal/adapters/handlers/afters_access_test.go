@@ -35,7 +35,19 @@ func (f accessFake) ViewerAccess(_ context.Context, id string) (domain.ViewerAcc
 
 type afterServiceFake struct {
 	ports.AfterService
-	calls int
+	calls        int
+	detailViewer *string
+}
+
+func (f *afterServiceFake) Detail(_ context.Context, _ string, viewerID string) (*domain.AfterDetail, error) {
+	f.calls++
+	f.detailViewer = &viewerID
+	return &domain.AfterDetail{AfterSummary: domain.AfterSummary{ID: someAfter, Genres: []string{}}}, nil
+}
+
+func (f *afterServiceFake) Join(context.Context, string, string, string) (*domain.AfterDetail, error) {
+	f.calls++
+	return &domain.AfterDetail{AfterSummary: domain.AfterSummary{ID: someAfter, Genres: []string{}}}, nil
 }
 
 func (f *afterServiceFake) Create(_ context.Context, hostID string, fields domain.AfterFields) (*domain.AfterDetail, error) {
@@ -156,6 +168,7 @@ func TestKycRequiredOnEveryKycEndpoint(t *testing.T) {
 		{http.MethodPost, "/v1/afters/cover", true},
 		{http.MethodPost, "/v1/afters", false},
 		{http.MethodPatch, "/v1/afters/" + someAfter, false},
+		{http.MethodPost, "/v1/afters/" + someAfter + "/join", false},
 		{http.MethodPost, "/v1/event-submissions/flyer", true},
 		{http.MethodPost, "/v1/event-submissions", false},
 	}
@@ -181,6 +194,23 @@ func TestKycRequiredOnEveryKycEndpoint(t *testing.T) {
 			rec = doRequest(t, router, ep.method, ep.path, verifiedUser, ep.multipart)
 			if rec.Code == http.StatusForbidden || rec.Code == http.StatusUnauthorized {
 				t.Fatalf("verified: must pass the gate, got %d %s", rec.Code, rec.Body.String())
+			}
+		})
+	}
+}
+
+// El detalle de un after es público: sin sesión llega al servicio sin viewer; con sesión, con el id del JWT.
+func TestAfterDetailIsPublic(t *testing.T) {
+	t.Setenv("JWT_SECRET", "afters-test-secret")
+	for name, user := range map[string]string{"sin sesión": "", "con sesión": unverifiedUser} {
+		t.Run(name, func(t *testing.T) {
+			afters := &afterServiceFake{}
+			rec := doRequest(t, newAftersTestRouter(afters, &submissionServiceFake{}), http.MethodGet, "/v1/afters/"+someAfter, user, false)
+			if rec.Code != http.StatusOK || afters.detailViewer == nil || *afters.detailViewer != user {
+				t.Fatalf("want 200 with viewer %q, got %d %s", user, rec.Code, rec.Body.String())
+			}
+			if rec.Header().Get("Cache-Control") != "private, no-store" {
+				t.Fatalf("the detail is never cached by a shared cache: %q", rec.Header().Get("Cache-Control"))
 			}
 		})
 	}

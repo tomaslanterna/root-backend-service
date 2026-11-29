@@ -269,6 +269,17 @@ func (r AfterDetailRow) ForViewer() AfterDetail {
 	return d
 }
 
+// ForAnonymous: el detalle para quien no inició sesión. Como un listado: sin dirección, sin aviso y sin datos de quien mira.
+func (r AfterDetailRow) ForAnonymous() AfterDetail {
+	r.Detail.ViewerStatus = nil
+	r.Detail.FollowedGoing.Count = 0
+	r.Detail.FollowedGoing.Preview = nil
+	d := r.ForViewer()
+	d.AddressVisible, d.Address = false, nil
+	d.CanEdit = false
+	return d
+}
+
 // AftersEventSummary es el embed `afters` de GET /v1/events/:id.
 type AftersEventSummary struct {
 	Total          int            `json:"total"`

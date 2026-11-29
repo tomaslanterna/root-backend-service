@@ -183,17 +183,17 @@ func NewRouter(cfg RouterConfig) http.Handler {
 			r.With(AuthMiddleware).Get("/users/me/temp-crews", cfg.TempCrewHandler.Mine)
 			r.With(AuthMiddleware).Get("/temp-crews/discover", cfg.TempCrewHandler.Discover)
 		}
-		// Afters: [KYC] = solo identidad verificada (RequireKyc). Ver un after o pedir entrar pide sesión y +18 (servicio).
+		// Afters: [KYC] = solo identidad verificada (RequireKyc). Ver un after es público (con sesión, +18); unirse pide KYC y +18.
 		if cfg.AfterHandler != nil {
 			kyc := RequireKyc(cfg.ViewerAccess)
 			r.With(OptionalAuthMiddleware).Get("/events/{id}/afters", cfg.AfterHandler.ListForEvent)
 			r.With(OptionalAuthMiddleware).Get("/afters", cfg.AfterHandler.List)
 			r.With(AuthMiddleware, kyc).Post("/afters/cover", cfg.AfterHandler.UploadCover)
 			r.With(AuthMiddleware, kyc).Post("/afters", cfg.AfterHandler.Create)
-			r.With(AuthMiddleware).Get("/afters/{id}", cfg.AfterHandler.Detail)
+			r.With(OptionalAuthMiddleware).Get("/afters/{id}", cfg.AfterHandler.Detail)
 			r.With(AuthMiddleware, kyc).Patch("/afters/{id}", cfg.AfterHandler.Update)
 			r.With(AuthMiddleware).Delete("/afters/{id}", cfg.AfterHandler.Remove)
-			r.With(AuthMiddleware).Post("/afters/{id}/join", cfg.AfterHandler.Join)
+			r.With(AuthMiddleware, kyc).Post("/afters/{id}/join", cfg.AfterHandler.Join)
 			r.With(AuthMiddleware).Delete("/afters/{id}/join", cfg.AfterHandler.Leave)
 			r.With(AuthMiddleware).Get("/afters/{id}/requests", cfg.AfterHandler.ListRequests)
 			r.With(AuthMiddleware).Post("/afters/{id}/requests/{userId}/accept", cfg.AfterHandler.Accept)
