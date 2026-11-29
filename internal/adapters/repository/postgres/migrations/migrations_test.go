@@ -31,7 +31,7 @@ func testDSN(t *testing.T) string {
 // esquema viviera en el código. Solo tienen las columnas que el baseline necesita.
 var legacyTables = []string{
 	`CREATE TABLE users(id UUID PRIMARY KEY DEFAULT gen_random_uuid(), email TEXT, name TEXT, username TEXT UNIQUE)`,
-	`CREATE TABLE events(id UUID PRIMARY KEY DEFAULT gen_random_uuid(), title TEXT NOT NULL DEFAULT 'x', date TIMESTAMP NOT NULL DEFAULT now())`,
+	`CREATE TABLE events(id UUID PRIMARY KEY DEFAULT gen_random_uuid(), title TEXT NOT NULL DEFAULT 'x', date TIMESTAMP NOT NULL DEFAULT now(), created_at TIMESTAMP DEFAULT now())`,
 	`CREATE TABLE event_rsvps(user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE, event_id UUID NOT NULL REFERENCES events(id) ON DELETE CASCADE,
 	 status VARCHAR, created_at TIMESTAMP DEFAULT now())`,
 	`CREATE TABLE event_swipes(id UUID PRIMARY KEY DEFAULT gen_random_uuid(), event_id UUID REFERENCES events(id), user_id UUID REFERENCES users(id),
@@ -50,7 +50,10 @@ var legacyTables = []string{
 	 country_id TEXT, cover_image_url TEXT, description TEXT, created_at TIMESTAMP DEFAULT now())`,
 	`CREATE TABLE community_members(community_id UUID NOT NULL REFERENCES communities(id) ON DELETE CASCADE, user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
 	 joined_at TIMESTAMP DEFAULT now())`,
-	`CREATE TABLE posts(id UUID PRIMARY KEY DEFAULT gen_random_uuid(), community_id UUID REFERENCES communities(id), timestamp TIMESTAMP DEFAULT now())`,
+	`CREATE TABLE posts(id UUID PRIMARY KEY DEFAULT gen_random_uuid(), author_id UUID REFERENCES users(id), community_id UUID REFERENCES communities(id),
+	 timestamp TIMESTAMP DEFAULT now(), hidden_at TIMESTAMPTZ)`,
+	`CREATE TABLE user_blocks(blocker_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE, blocked_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	 created_at TIMESTAMPTZ NOT NULL DEFAULT now(), PRIMARY KEY(blocker_id, blocked_id))`,
 	`CREATE TABLE dance_sessions(id UUID PRIMARY KEY DEFAULT gen_random_uuid(), user_id UUID NOT NULL REFERENCES users(id), event_id UUID NOT NULL REFERENCES events(id),
 	 steps_count INTEGER NOT NULL DEFAULT 0, is_validated BOOLEAN DEFAULT TRUE, UNIQUE(user_id, event_id))`,
 }
@@ -156,8 +159,25 @@ func latestVersion(t *testing.T, db *sql.DB) int64 {
 	return sources[len(sources)-1].Version
 }
 
+// newSchemaObjects son los objetos que las migraciones posteriores al baseline agregan a una base existente:
+// event_rrpps (00002, nunca se creaba al arrancar) y los índices de rendimiento (00003).
+var newSchemaObjects = []string{
+	"event_rrpps",
+	"dance_sessions_event_idx", "event_attendance_event_idx", "post_comments_target_time_idx",
+	"posts_global_feed_idx", "posts_author_profile_idx", "chat_participants_user_idx", "user_blocks_blocked_idx",
+}
+
+func isNewSchemaObject(line string) bool {
+	for _, name := range newSchemaObjects {
+		if strings.Contains(line, name) {
+			return true
+		}
+	}
+	return false
+}
+
 // Una base como la de producción hoy (con lo que corría el arranque anterior) adopta las
-// migraciones sin cambios de esquema salvo event_rrpps, que nunca se creaba al arrancar.
+// migraciones sin cambios de esquema salvo los de newSchemaObjects.
 func TestBaselineAdoptsExistingDatabase(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
@@ -192,7 +212,7 @@ func TestBaselineAdoptsExistingDatabase(t *testing.T) {
 		t.Fatalf("migrations removed schema objects: %v", beforeLines)
 	}
 	for _, line := range extra {
-		if !strings.Contains(line, "event_rrpps") {
+		if !isNewSchemaObject(line) {
 			t.Errorf("unexpected schema change on an existing database: %s", line)
 		}
 	}

@@ -39,6 +39,8 @@ func baselineSteps(db *sql.DB) []schemaStep {
 		{"communities", postgres.NewCommunityRepository(db).InitSchema},
 		{"dance/crews", postgres.NewDanceRepository(db).InitSchema},
 		{"temporary crews", postgres.NewTempCrewRepository(db).InitSchema},
+		{"afters", postgres.NewAfterRepository(db).InitSchema},
+		{"event submissions", postgres.NewEventSubmissionRepository(db).InitSchema},
 	}
 }
 
