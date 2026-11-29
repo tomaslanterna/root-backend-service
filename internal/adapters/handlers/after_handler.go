@@ -164,12 +164,9 @@ func (h *AfterHandler) List(w http.ResponseWriter, r *http.Request) {
 	h.respondPage(w, r, page)
 }
 
-// GET /v1/afters/{id} — sesión y mayor de 18.
+// GET /v1/afters/{id} — JWT opcional: sin sesión se ve sin dirección ni aviso; con sesión, mayor de 18.
 func (h *AfterHandler) Detail(w http.ResponseWriter, r *http.Request) {
-	userID, ok := apiUser(w, r)
-	if !ok {
-		return
-	}
+	userID, _ := r.Context().Value(UserIDKey).(string)
 	detail, err := h.svc.Detail(r.Context(), chi.URLParam(r, "id"), userID)
 	if err != nil {
 		writeAPIError(w, err)

@@ -20,14 +20,15 @@ Código:
 
 ### Identidad verificada (KYC)
 
-- Solo `users.is_kyc_verified = true` puede crear o editar un after, subir su portada, mandar un evento o subir su flyer.
-- La regla la imponen dos capas: el middleware `RequireKyc` en cada ruta marcada **[KYC]**, y el servicio, que la vuelve a revisar en `Create` y `Update`. Sin repositorio de acceso configurado, el middleware rechaza todo con 503.
+- Solo `users.is_kyc_verified = true` puede crear o editar un after, subir su portada, unirse a un after (pedir lugar o marcar "Voy"), mandar un evento o subir su flyer.
+- La regla la imponen dos capas: el middleware `RequireKyc` en cada ruta marcada **[KYC]**, y el servicio, que la vuelve a revisar en `Create`, `Update` y `Join`. Sin repositorio de acceso configurado, el middleware rechaza todo con 503.
 - Una cuenta eliminada o suspendida (`deleted_at` / `suspended_at`) cuenta como no verificada.
 - Respuesta: `403 {"status":403,"message":"Necesitás verificar tu identidad","code":"kyc_required"}`.
 
 ### Edad
 
-- Ver el detalle de un after, pedir entrar o marcar "Voy" no pide KYC. Sí pide sesión y tener al menos 18 años según `users.dob`.
+- Ver el detalle de un after es público: no pide sesión ni KYC. Sin sesión sale como un listado: `address` y `notice` en `null`, `addressVisible: false`, sin `viewerStatus` ni `followedGoing`; oculto, archivado o eliminado da 404.
+- Con sesión, ver el detalle pide tener al menos 18 años según `users.dob`, y siguen los filtros de bloqueos y cuentas suspendidas. Pedir entrar o marcar "Voy" pide sesión, KYC y +18.
 - **Decisión:** si `dob` está vacío o no tiene el formato `YYYY-MM-DD`, la edad se trata como no verificable y la respuesta es `403 underage` (se falla cerrado). El mensaje pide completar la fecha de nacimiento.
   - Al 27/11/2026, 11 de 37 usuarios de producción tienen `dob` vacío.
 - La edad se calcula con el calendario de Montevideo.
@@ -127,12 +128,12 @@ EventSubmission = { id, name, startsAt, venueName, venueAddress, flyerUrl, ticke
 | `GET /events/:id` | opcional | El evento suma `afters: {total, preview: AfterSummary[] (máx 3), viewerAfterIds}` en la **misma consulta SQL** del detalle (subconsulta), sin otro request y sin N+1 |
 | `GET /events/:id/afters?limit&offset` | opcional | `{data: AfterSummary[], meta:{total,limit,offset,hasMore}}`; 404 `event_not_found` |
 | `GET /afters?from&until&zone&limit&offset` | opcional | Próximos o en curso que se solapan con `[from, until]` (`from` = ahora por defecto), `zone` por substring sin mayúsculas, orden `startsAt` ASC, `limit` 20 por defecto y 50 como máximo |
-| `GET /afters/:id` | sesión, +18 | `AfterDetail`. Archivado u oculto: 404 `not_found` (el host sí lo ve, con su `status`). Eliminado: 404 para todos |
+| `GET /afters/:id` | JWT opcional (con sesión, +18) | `AfterDetail`. Archivado u oculto: 404 `not_found` (el host sí lo ve, con su `status`). Eliminado: 404 para todos |
 | `POST /afters/cover` (multipart `image`) | **[KYC]** | `{key, url}`; ≤ 8 MB; JPG, PNG o WebP detectado por el contenido; clave `afters/<userId>/<ts>.<ext>` |
 | `POST /afters` | **[KYC]** | `201 AfterDetail` |
 | `PATCH /afters/:id` | **[KYC]**, host | `200 AfterDetail`; 403 `not_host`; archivado: 409 `after_ended` |
 | `DELETE /afters/:id` | host | `204`; soft delete (`status = 'removed'`); idempotente |
-| `POST /afters/:id/join` `{message?}` (≤ 280) | sesión, +18 | `200 AfterDetail` actualizado |
+| `POST /afters/:id/join` `{message?}` (≤ 280) | **[KYC]**, +18 | `200 AfterDetail` actualizado |
 | `DELETE /afters/:id/join` | sesión | `204`; cancela el pedido o deja de ir; idempotente |
 | `GET /afters/:id/requests?status=requested` | host | `{data:[{userId,name,username,avatarUrl,message,createdAt,status}]}`; `status` puede ser `requested` (por defecto), `accepted`, `rejected` o `going` |
 | `POST /afters/:id/requests/:userId/accept` y `/reject` | host | `204` |
@@ -166,6 +167,7 @@ EventSubmission = { id, name, startsAt, venueName, venueAddress, flyerUrl, ticke
   - `409 after_full`.
   - `409 already_joined`: ya pidió, ya va, fue rechazado o es el host. **Decisión:** quien fue rechazado no puede volver a pedir.
   - `409 after_ended`.
+  - `403 kyc_required`.
   - `403 underage`.
   - `404 not_found`: oculto, archivado, eliminado o con bloqueo.
 
