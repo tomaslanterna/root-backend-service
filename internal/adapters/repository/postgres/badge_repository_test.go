@@ -71,7 +71,7 @@ func TestBadgesPostgresIntegration(t *testing.T) {
 	 CREATE TABLE events(id UUID PRIMARY KEY,title TEXT,date TIMESTAMPTZ,end_date TIMESTAMPTZ,location TEXT,producer_id UUID,
 	 latitude FLOAT8,longitude FLOAT8,geofence_radius_meters INT,cinematic_banner_url TEXT,description TEXT,
 	 lineup TEXT[],genre TEXT,price NUMERIC,is_featured BOOLEAN,created_at TIMESTAMPTZ DEFAULT NOW(),
-	 ticket_tiers JSONB,ticket_source TEXT,ticket_url TEXT,ticket_info_fetched_at TIMESTAMPTZ);
+	 ticket_tiers JSONB,ticket_source TEXT,ticket_url TEXT,ticket_info_fetched_at TIMESTAMPTZ,slug TEXT);
 	 CREATE TABLE event_rsvps(user_id UUID,event_id UUID,status TEXT,PRIMARY KEY(user_id,event_id));
 	 CREATE TABLE dance_sessions(id UUID PRIMARY KEY,user_id UUID,event_id UUID,steps_count INT,is_validated BOOLEAN);`)
 	if err != nil {
