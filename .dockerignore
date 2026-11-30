@@ -1,0 +1,7 @@
+.git
+.github
+.env
+.env.*
+!.env.recovery.example
+*.md
+postman_collection.json
