@@ -73,7 +73,7 @@ func TestCommunityExperiencePostgresIntegration(t *testing.T) {
 		`CREATE TABLE events(id UUID PRIMARY KEY)`,
 		`CREATE TABLE communities(id UUID PRIMARY KEY,name TEXT,pr_owner_id UUID REFERENCES users(id),country_id TEXT,cover_image_url TEXT,description TEXT,created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`,
 		`CREATE TABLE community_members(community_id UUID REFERENCES communities(id),user_id UUID REFERENCES users(id),joined_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`,
-		`CREATE TABLE posts(id UUID PRIMARY KEY,author_id UUID REFERENCES users(id),community_id UUID REFERENCES communities(id),event_id UUID,title TEXT,content TEXT,long_content TEXT,header_image_url TEXT,timestamp TIMESTAMPTZ NOT NULL,is_featured BOOLEAN NOT NULL DEFAULT FALSE)`,
+		`CREATE TABLE posts(id UUID PRIMARY KEY,author_id UUID REFERENCES users(id),community_id UUID REFERENCES communities(id),event_id UUID,title TEXT,content TEXT,long_content TEXT,header_image_url TEXT,timestamp TIMESTAMPTZ NOT NULL,is_featured BOOLEAN NOT NULL DEFAULT FALSE,hidden_at TIMESTAMPTZ)`,
 		`CREATE TABLE comments(id UUID PRIMARY KEY,target_type TEXT,target_id UUID,author_id UUID,content TEXT,timestamp TIMESTAMPTZ)`,
 	}
 	for _, statement := range ddl {
