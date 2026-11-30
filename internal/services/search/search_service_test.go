@@ -41,6 +41,9 @@ func (m *mockCommunityRepo) GetCommunities(ctx context.Context, filter domain.Co
 func (m *mockCommunityRepo) GetCommunityByIDOrSlug(ctx context.Context, identifier string, currentUserID string) (*domain.Community, error) {
 	return nil, nil
 }
+func (m *mockCommunityRepo) CreateCommunity(ctx context.Context, ownerID string, input domain.CreateCommunityInput) (string, error) {
+	return "", nil
+}
 func (m *mockCommunityRepo) JoinCommunity(ctx context.Context, communityID, userID string) (int, error) {
 	return 0, nil
 }

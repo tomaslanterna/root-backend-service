@@ -183,3 +183,30 @@ func respondWithCommunityError(w http.ResponseWriter, err error) {
 		respondWithError(w, http.StatusInternalServerError, "No se pudo completar la operación")
 	}
 }
+
+// POST /v1/communities  {"name","category","zone","countryId","description"} — la crea un RRPP, que queda como dueño.
+func (h *CommunityHandler) CreateCommunity(w http.ResponseWriter, r *http.Request) {
+	userID, ok := r.Context().Value(UserIDKey).(string)
+	if !ok || userID == "" {
+		respondWithError(w, http.StatusUnauthorized, "Usuario no autenticado")
+		return
+	}
+	var input domain.CreateCommunityInput
+	if !decodeStrictJSON(w, r, 8192, &input) {
+		return
+	}
+	community, err := h.communityService.CreateCommunity(r.Context(), userID, input)
+	switch {
+	case err == nil:
+		respondWithJSON(w, http.StatusCreated, community)
+	case errors.Is(err, domain.ErrContentPolicyViolation):
+		respondWithContentPolicy(w)
+	case errors.Is(err, domain.ErrCommunityForbidden):
+		respondWithError(w, http.StatusForbidden, "Solo los RRPP pueden crear comunidades")
+	case errors.Is(err, domain.ErrCommunityInvalid):
+		respondWithError(w, http.StatusBadRequest, "Revisá los datos: nombre de 3 a 80 caracteres, estilo, país y una descripción de hasta 500")
+	default:
+		log.Printf("create community: %v", err)
+		respondWithError(w, http.StatusInternalServerError, "No pudimos crear la comunidad")
+	}
+}

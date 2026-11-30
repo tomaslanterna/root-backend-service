@@ -38,6 +38,8 @@ type RouterConfig struct {
 	AfterHandler           *AfterHandler
 	EventSubmissionHandler *EventSubmissionHandler
 	ViewerAccess           ports.ViewerAccessRepository
+	// Muro de comunidades. Opcional: sin él no se montan sus rutas.
+	CommunityWallHandler *CommunityWallHandler
 }
 
 func NewRouter(cfg RouterConfig) http.Handler {
@@ -177,9 +179,10 @@ func NewRouter(cfg RouterConfig) http.Handler {
 		r.With(AuthMiddleware).Delete("/events/{id}/rsvp", cfg.EventHandler.ClearRSVP)
 		r.With(AuthMiddleware).Get("/events/{id}/attendees/followed", cfg.EventHandler.GetFollowedGoingAttendees)
 		// Crews temporales: atadas a un evento, se entra con solicitud que aprueba quien la creó.
+		// Crear una o mandar una solicitud pide identidad verificada (RequireKyc).
 		if cfg.TempCrewHandler != nil {
 			r.With(OptionalAuthMiddleware).Get("/events/{id}/temp-crews", cfg.TempCrewHandler.ListForEvent)
-			r.With(AuthMiddleware).Post("/events/{id}/temp-crews", cfg.TempCrewHandler.Create)
+			r.With(AuthMiddleware, RequireKyc(cfg.ViewerAccess)).Post("/events/{id}/temp-crews", cfg.TempCrewHandler.Create)
 			r.With(AuthMiddleware).Get("/users/me/temp-crews", cfg.TempCrewHandler.Mine)
 			r.With(AuthMiddleware).Get("/temp-crews/discover", cfg.TempCrewHandler.Discover)
 		}
@@ -224,6 +227,7 @@ func NewRouter(cfg RouterConfig) http.Handler {
 
 		// 4. Comunidades
 		r.With(OptionalAuthMiddleware).Get("/communities", cfg.CommunityHandler.GetCommunities)
+		r.With(AuthMiddleware).Post("/communities", cfg.CommunityHandler.CreateCommunity)
 		r.With(OptionalAuthMiddleware).Get("/communities/{id}", cfg.CommunityHandler.GetCommunity)
 		r.With(AuthMiddleware).Post("/communities/{id}/join", cfg.CommunityHandler.JoinCommunity)
 		r.With(AuthMiddleware).Delete("/communities/{id}/membership", cfg.CommunityHandler.LeaveCommunity)
@@ -235,6 +239,16 @@ func NewRouter(cfg RouterConfig) http.Handler {
 		r.With(AuthMiddleware).Post("/communities/{id}/reports", cfg.CommunityHandler.CreateReport)
 		r.With(AuthMiddleware).Get("/communities/{id}/reports", cfg.CommunityHandler.GetReports)
 		r.With(AuthMiddleware).Patch("/communities/{id}/reports/{reportID}", cfg.CommunityHandler.ReviewReport)
+
+		// Muro: publicaciones de texto de los miembros, me gusta, reacciones con emoji y comentarios (moderados).
+		if cfg.CommunityWallHandler != nil {
+			r.With(AuthMiddleware).Get("/communities/{id}/wall", cfg.CommunityWallHandler.ListWall)
+			r.With(AuthMiddleware).Post("/communities/{id}/wall", cfg.CommunityWallHandler.CreateWallPost)
+			r.With(AuthMiddleware).Post("/communities/{id}/wall/{postID}/like", cfg.CommunityWallHandler.ToggleLike)
+			r.With(AuthMiddleware).Post("/communities/{id}/wall/{postID}/reactions", cfg.CommunityWallHandler.ToggleReaction)
+			r.With(AuthMiddleware).Get("/communities/{id}/wall/{postID}/comments", cfg.CommunityWallHandler.ListComments)
+			r.With(AuthMiddleware).Post("/communities/{id}/wall/{postID}/comments", cfg.CommunityWallHandler.CreateComment)
+		}
 
 		// Canal de Difusión & Configuración
 		r.With(OptionalAuthMiddleware).Get("/communities/{id}/chat-settings", cfg.CommunityHandler.GetChatSettings)
@@ -324,7 +338,7 @@ func NewRouter(cfg RouterConfig) http.Handler {
 			r.With(OptionalAuthMiddleware).Get("/{id}/events", cfg.DanceHandler.GetCrewEvents)
 			r.With(AuthMiddleware).Post("/{id}/events", cfg.DanceHandler.AddCrewEvent)
 			if cfg.TempCrewHandler != nil {
-				r.With(AuthMiddleware).Post("/{id}/join-requests", cfg.TempCrewHandler.RequestJoin)
+				r.With(AuthMiddleware, RequireKyc(cfg.ViewerAccess)).Post("/{id}/join-requests", cfg.TempCrewHandler.RequestJoin)
 				r.With(AuthMiddleware).Delete("/{id}/join-requests/me", cfg.TempCrewHandler.CancelMine)
 				r.With(AuthMiddleware).Get("/{id}/join-requests", cfg.TempCrewHandler.ListRequests)
 				r.With(AuthMiddleware).Post("/{id}/join-requests/{requestId}/accept", cfg.TempCrewHandler.Accept)
