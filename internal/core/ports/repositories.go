@@ -98,8 +98,8 @@ type ArtistRepository interface {
 }
 
 type PostRepository interface {
-	GetGlobalPosts(ctx context.Context, limit, offset int) ([]domain.Post, error)
-	GetFeaturedPosts(ctx context.Context, limit, offset int) ([]domain.Post, error)
+	GetGlobalPosts(ctx context.Context, viewerID string, limit, offset int) ([]domain.Post, error)
+	GetFeaturedPosts(ctx context.Context, viewerID string, limit, offset int) ([]domain.Post, error)
 	GetFollowingPosts(ctx context.Context, userID string, limit, offset int) ([]domain.Post, error)
 	GetUserPosts(ctx context.Context, authorID string, limit, offset int) ([]domain.Post, error)
 	GetPostByID(ctx context.Context, id string, currentUserID string) (*domain.Post, error)

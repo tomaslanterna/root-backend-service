@@ -35,6 +35,25 @@ func (s *postService) moderate(ctx context.Context, parts ...string) error {
 	return s.moderator.ValidateContent(ctx, text)
 }
 
+// ErrInvalidPostImage: la imagen del post no es una que subió su autor con POST /v1/posts/image.
+var ErrInvalidPostImage = errors.New("invalid post image")
+
+// validPostImage acepta como imagen solo una key propia de S3 (posts/<autor>/...) o una URL https. Antes se aceptaba
+// cualquier key del bucket y la API la devolvía firmada (por ejemplo kyc/<sesión>/face.jpg, avatares o flyers ajenos).
+func validPostImage(image *string, authorID string) error {
+	if image == nil || *image == "" {
+		return nil
+	}
+	value := *image
+	if strings.HasPrefix(value, "https://") {
+		return nil
+	}
+	if authorID != "" && strings.HasPrefix(value, "posts/"+authorID+"/") && !strings.Contains(value, "..") {
+		return nil
+	}
+	return ErrInvalidPostImage
+}
+
 func titleText(title *string) string {
 	if title == nil {
 		return ""
@@ -89,9 +108,9 @@ func (s *postService) GetFeeds(ctx context.Context, userID string, includeFeeds 
 
 			switch feedType {
 			case "global":
-				posts, err = s.postRepo.GetGlobalPosts(ctx, fetchLimit, offset)
+				posts, err = s.postRepo.GetGlobalPosts(ctx, userID, fetchLimit, offset)
 			case "featured":
-				posts, err = s.postRepo.GetFeaturedPosts(ctx, fetchLimit, offset)
+				posts, err = s.postRepo.GetFeaturedPosts(ctx, userID, fetchLimit, offset)
 			case "following":
 				if userID == "" {
 					// Graceful fallback
@@ -205,7 +224,11 @@ func (s *postService) CreatePost(ctx context.Context, post *domain.Post) error {
 	if !hasTitle && !hasContent && !hasImage {
 		return errors.New("post must have a title, content or image")
 	}
-	if err := s.moderate(ctx, titleText(post.Title), post.Content); err != nil {
+	if err := validPostImage(post.HeaderImageURL, post.AuthorID); err != nil {
+		return err
+	}
+	// longContent también se muestra (detalle del post): antes no pasaba por el filtro y servía para saltearlo.
+	if err := s.moderate(ctx, titleText(post.Title), post.Content, deref(post.LongContent)); err != nil {
 		return err
 	}
 	return s.postRepo.CreatePost(ctx, post)
@@ -269,7 +292,10 @@ func (s *postService) CreateCommunityAnnouncement(ctx context.Context, community
 	if len([]rune(post.Content)) > 2000 {
 		return nil, errors.New("announcement content cannot exceed 2000 characters")
 	}
-	if err := s.moderate(ctx, titleText(post.Title), post.Content); err != nil {
+	if err := validPostImage(post.HeaderImageURL, authorID); err != nil {
+		return nil, err
+	}
+	if err := s.moderate(ctx, titleText(post.Title), post.Content, deref(post.LongContent)); err != nil {
 		return nil, err
 	}
 	if err := s.postRepo.CreatePost(ctx, post); err != nil {
