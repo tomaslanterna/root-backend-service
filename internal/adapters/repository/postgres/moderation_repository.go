@@ -108,10 +108,18 @@ var reportTargetQueries = map[domain.ReportTargetType]string{
 		trim(concat_ws(' ', NULLIF(trim(p.title), ''), NULLIF(trim(p.content), ''), CASE WHEN p.header_image_url IS NOT NULL THEN '[imagen: ' || p.header_image_url || ']' END))
 		FROM posts p WHERE p.id = $1 AND p.hidden_at IS NULL AND $2::text IS NOT NULL`,
 	domain.ReportTargetComment: `SELECT c.author_id::text, COALESCE(c.content, '') FROM comments c WHERE c.id = $1 AND $2::text IS NOT NULL`,
+	// Un mensaje es de un chat (lo denuncia un participante) o del canal de una comunidad (lo denuncia un miembro,
+	// el dueño o un manager). Antes los mensajes del canal no se podían denunciar.
 	domain.ReportTargetMessage: `SELECT m.sender_id::text,
 		CASE WHEN m.type = 'image' THEN '[imagen: ' || COALESCE(m.content, '') || ']' ELSE COALESCE(m.content, '') END
 		FROM messages m JOIN chat_participants cp ON cp.chat_id = m.chat_id AND cp.user_id = $2
-		WHERE m.id = $1`,
+		WHERE m.id = $1
+		UNION ALL
+		SELECT cm.sender_id::text, cm.content FROM community_messages cm JOIN communities c ON c.id = cm.community_id
+		WHERE cm.id::text = $1::text AND (c.pr_owner_id::text = $2::text
+			OR EXISTS (SELECT 1 FROM community_members mb WHERE mb.community_id = cm.community_id AND mb.user_id::text = $2::text)
+			OR EXISTS (SELECT 1 FROM community_managers mg WHERE mg.community_id = cm.community_id AND mg.user_id::text = $2::text))
+		LIMIT 1`,
 	domain.ReportTargetUser: `SELECT u.id::text, COALESCE(u.name, '') || ' (@' || u.username || ')'
 		FROM users u WHERE u.id = $1 AND u.deleted_at IS NULL AND $2::text IS NOT NULL`,
 }
@@ -251,6 +259,9 @@ func (r *ModerationRepository) RemoveReportedContent(ctx context.Context, report
 		_, err = r.db.ExecContext(ctx, `UPDATE comments SET content = $2 WHERE id = $1`, report.TargetID, removedContentText)
 	case domain.ReportTargetMessage:
 		_, err = r.db.ExecContext(ctx, `UPDATE messages SET content = $2, type = 'text', metadata = NULL WHERE id = $1`, report.TargetID, removedContentText)
+		if err == nil {
+			_, err = r.db.ExecContext(ctx, `UPDATE community_messages SET content = $2 WHERE id::text = $1`, report.TargetID, removedContentText)
+		}
 	default:
 		return fmt.Errorf("a %s report has no content to remove; suspend the user instead", report.TargetType)
 	}
