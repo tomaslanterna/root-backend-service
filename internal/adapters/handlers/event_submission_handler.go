@@ -64,7 +64,7 @@ func (h *EventSubmissionHandler) Similar(w http.ResponseWriter, r *http.Request)
 		writeAPIError(w, err)
 		return
 	}
-	resolveEventImages(r.Context(), h.storage, events)
+	decorateEvents(r.Context(), h.storage, events)
 	respondWithJSON(w, http.StatusOK, map[string]interface{}{"data": events})
 }
 

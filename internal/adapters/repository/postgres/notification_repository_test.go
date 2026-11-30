@@ -74,7 +74,8 @@ func TestNotificationPostgresIntegration(t *testing.T) {
 		`CREATE TABLE messages(id UUID PRIMARY KEY,chat_id UUID NOT NULL,sender_id UUID NOT NULL,content TEXT,type TEXT)`,
 		`CREATE TABLE chat_participants(chat_id UUID,user_id UUID,PRIMARY KEY(chat_id,user_id))`,
 		`CREATE TABLE message_receipts(message_id UUID,user_id UUID,read_at TIMESTAMPTZ)`,
-		`CREATE TABLE events(id UUID PRIMARY KEY,title TEXT,date TIMESTAMPTZ,end_date TIMESTAMPTZ,location TEXT,producer_id UUID)`,
+		// Como en producción: date es la hora local sin zona; end_date, la hora local guardada como UTC.
+		`CREATE TABLE events(id UUID PRIMARY KEY,title TEXT,date TIMESTAMP,end_date TIMESTAMPTZ,location TEXT,producer_id UUID)`,
 		`CREATE TABLE event_rsvps(user_id UUID,event_id UUID,status TEXT,PRIMARY KEY(user_id,event_id))`,
 		`CREATE TABLE event_attendance(user_id UUID,event_id UUID,departed_at TIMESTAMPTZ,confirmed_at TIMESTAMPTZ,PRIMARY KEY(user_id,event_id))`,
 		`CREATE TABLE posts(id UUID PRIMARY KEY,author_id UUID,title TEXT)`,
@@ -147,7 +148,7 @@ func TestNotificationPostgresIntegration(t *testing.T) {
 	}
 
 	event := uuid.NewString()
-	if _, err := db.ExecContext(ctx, `INSERT INTO events VALUES($1,'Open Park',NOW()+INTERVAL '2 hours',NULL,'Punta del Este',NULL)`, event); err != nil {
+	if _, err := db.ExecContext(ctx, `INSERT INTO events VALUES($1,'Open Park',date_trunc('minute',NOW() AT TIME ZONE 'America/Montevideo')+INTERVAL '2 hours',NULL,'Punta del Este',NULL)`, event); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.ExecContext(ctx, `INSERT INTO event_rsvps VALUES($1,$2,'going')`, recipient, event); err != nil {
@@ -160,10 +161,55 @@ func TestNotificationPostgresIntegration(t *testing.T) {
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM notifications WHERE user_id=$1 AND type='event.starting_soon'`, recipient).Scan(&reminders); err != nil || reminders != 1 {
 		t.Fatalf("event reminder missing: count=%d err=%v", reminders, err)
 	}
+	// La hora del aviso es la hora local del evento, tal cual está cargada (no corrida 3 horas).
+	var soonBody, wantHour string
+	if err := db.QueryRowContext(ctx, `SELECT n.body,to_char(e.date,'HH24:MI') FROM notifications n JOIN events e ON e.id=$2
+		WHERE n.user_id=$1 AND n.type='event.starting_soon'`, recipient, event).Scan(&soonBody, &wantHour); err != nil ||
+		soonBody != "Open Park empieza a las "+wantHour+" en Punta del Este" {
+		t.Fatalf("starting soon body = %q, want hour %s (err %v)", soonBody, wantHour, err)
+	}
+	// Un evento que arranca en 5 horas (hora local) todavía no avisa "empieza pronto".
+	farther := uuid.NewString()
+	if _, err := db.ExecContext(ctx, `INSERT INTO events VALUES($1,'Más tarde',(NOW() AT TIME ZONE 'America/Montevideo')+INTERVAL '5 hours',NULL,'Montevideo',NULL)`, farther); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO event_rsvps VALUES($1,$2,'going')`, recipient, farther); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.ScheduleEventReminders(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM notifications WHERE user_id=$1 AND type='event.starting_soon' AND data->>'event_id'=$2`, recipient, farther).Scan(&reminders); err != nil || reminders != 0 {
+		t.Fatalf("an event 5 hours away must not be 'starting soon': count=%d err=%v", reminders, err)
+	}
+
+	// Encuesta: nunca con el evento en curso; terminado, sale 10 h después del fin.
+	ongoing, ended := uuid.NewString(), uuid.NewString()
+	if _, err := db.ExecContext(ctx, `INSERT INTO events VALUES
+		($1,'En curso',(NOW() AT TIME ZONE 'America/Montevideo')-INTERVAL '2 hours',((NOW() AT TIME ZONE 'America/Montevideo')+INTERVAL '4 hours') AT TIME ZONE 'UTC','Montevideo',NULL),
+		($2,'Terminado',(NOW() AT TIME ZONE 'America/Montevideo')-INTERVAL '8 hours',date_trunc('minute',(NOW() AT TIME ZONE 'America/Montevideo')-INTERVAL '1 hour') AT TIME ZONE 'UTC','Montevideo',NULL)`, ongoing, ended); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO event_attendance(user_id,event_id,departed_at) VALUES($1,$2,NOW()-INTERVAL '3 hours'),($1,$3,NOW()-INTERVAL '3 hours')`, recipient, ongoing, ended); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.ScheduleEventReminders(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var reviews int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM notifications WHERE user_id=$1 AND type='event.review' AND data->>'event_id'=$2`, recipient, ongoing).Scan(&reviews); err != nil || reviews != 0 {
+		t.Fatalf("no survey while the event is still on: count=%d err=%v", reviews, err)
+	}
+	var reviewAt, wantReviewAt time.Time
+	if err := db.QueryRowContext(ctx, `SELECT n.scheduled_at,((e.end_date AT TIME ZONE 'UTC') AT TIME ZONE 'America/Montevideo')+INTERVAL '10 hours'
+		FROM notifications n JOIN events e ON e.id::text=$2 WHERE n.user_id=$1 AND n.type='event.review' AND n.data->>'event_id'=$2`, recipient, ended).Scan(&reviewAt, &wantReviewAt); err != nil ||
+		!reviewAt.Equal(wantReviewAt) || reviewAt.Before(time.Now().Add(8*time.Hour)) {
+		t.Fatalf("survey scheduled at %v, want %v (10 h after the end) err=%v", reviewAt, wantReviewAt, err)
+	}
 
 	// Cuenta regresiva: un evento en 3 días (de Montevideo) recibe "Faltan 3 días", una sola vez.
 	later := uuid.NewString()
-	if _, err := db.ExecContext(ctx, `INSERT INTO events VALUES($1,'Aguaverde',((NOW() AT TIME ZONE 'America/Montevideo')::date+3+TIME '23:00') AT TIME ZONE 'America/Montevideo',NULL,'Punta del Este',NULL)`, later); err != nil {
+	if _, err := db.ExecContext(ctx, `INSERT INTO events VALUES($1,'Aguaverde',(NOW() AT TIME ZONE 'America/Montevideo')::date+3+TIME '23:00',NULL,'Punta del Este',NULL)`, later); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.ExecContext(ctx, `INSERT INTO event_rsvps VALUES($1,$2,'going')`, recipient, later); err != nil {

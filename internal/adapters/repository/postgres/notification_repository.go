@@ -227,6 +227,19 @@ func (r *NotificationRepository) FinishDelivery(ctx context.Context, job domain.
 	return err
 }
 
+// Horas de los eventos. events.date es TIMESTAMP sin zona con la hora local del evento (Montevideo) tal cual se
+// cargó: para mostrarla se formatea directo (to_char(e.date,...)) y para compararla con NOW() se pasa a instante con
+// AT TIME ZONE 'America/Montevideo'. events.end_date es TIMESTAMPTZ pero guarda la hora local como si fuera UTC
+// (23:00 -> 06:00+00 es "termina a las 6"), igual que lo leen el front y /events/live-status. Sin fin válido, se
+// toma el inicio + 12 h. Antes se hacía al revés (date AT TIME ZONE para mostrar y date crudo para comparar) y con la
+// sesión de Postgres en GMT una fiesta de las 23:30 decía "empieza a las 02:30".
+const (
+	eventStartsAt  = `(e.date AT TIME ZONE 'America/Montevideo')`
+	eventEndsLocal = `(CASE WHEN e.end_date IS NOT NULL AND (e.end_date AT TIME ZONE 'UTC') > e.date THEN (e.end_date AT TIME ZONE 'UTC') ELSE e.date + INTERVAL '12 hours' END)`
+	eventEndsAt    = `(` + eventEndsLocal + ` AT TIME ZONE 'America/Montevideo')`
+	montevideoDay  = `(NOW() AT TIME ZONE 'America/Montevideo')::date`
+)
+
 func (r *NotificationRepository) ScheduleEventReminders(ctx context.Context) error {
 	statements := []string{
 		// Cuenta regresiva para quien marcó "voy": a 7, 3 y 1 día del evento (en días de Montevideo), al mediodía.
@@ -234,31 +247,33 @@ func (r *NotificationRepository) ScheduleEventReminders(ctx context.Context) err
 		`INSERT INTO notifications(id,user_id,type,category,title,body,data,dedupe_key,scheduled_at)
  SELECT gen_random_uuid(),r.user_id,'event.countdown','events',
   CASE d.n WHEN 1 THEN 'Mañana salís a bailar' ELSE 'Faltan '||d.n||' días' END,
-  e.title||' · '||to_char(e.date AT TIME ZONE 'America/Montevideo','DD/MM HH24:MI')||' en '||e.location,
+  e.title||' · '||to_char(e.date,'DD/MM HH24:MI')||' en '||e.location,
   jsonb_build_object('event_id',e.id::text,'days_left',d.n::text),'event.countdown:'||d.n||':'||e.id::text,
-  GREATEST(NOW(),((NOW() AT TIME ZONE 'America/Montevideo')::date+TIME '12:00') AT TIME ZONE 'America/Montevideo')
+  GREATEST(NOW(),(` + montevideoDay + `+TIME '12:00') AT TIME ZONE 'America/Montevideo')
  FROM event_rsvps r JOIN events e ON e.id=r.event_id CROSS JOIN (VALUES (7),(3),(1)) AS d(n)
- WHERE r.status='going' AND e.date>NOW()
- AND (e.date AT TIME ZONE 'America/Montevideo')::date-(NOW() AT TIME ZONE 'America/Montevideo')::date=d.n ON CONFLICT DO NOTHING`,
+ WHERE r.status='going' AND ` + eventStartsAt + `>NOW()
+ AND e.date::date-` + montevideoDay + `=d.n ON CONFLICT DO NOTHING`,
 		`INSERT INTO notifications(id,user_id,type,category,title,body,data,dedupe_key,scheduled_at)
  SELECT gen_random_uuid(),r.user_id,'event.today','events','Hoy salís a bailar',
-  e.title||' es hoy · '||to_char(e.date AT TIME ZONE 'America/Montevideo','HH24:MI'),
-  jsonb_build_object('event_id',e.id::text),'event.today:'||e.id::text||':'||to_char(e.date AT TIME ZONE 'America/Montevideo','YYYY-MM-DD'),
-  GREATEST(NOW(),LEAST(e.date-INTERVAL '6 hours',
-   ((e.date AT TIME ZONE 'America/Montevideo')::date+TIME '10:00') AT TIME ZONE 'America/Montevideo'))
- FROM event_rsvps r JOIN events e ON e.id=r.event_id WHERE r.status='going' AND e.date>NOW()
- AND (e.date AT TIME ZONE 'America/Montevideo')::date=(NOW() AT TIME ZONE 'America/Montevideo')::date ON CONFLICT DO NOTHING`,
+  e.title||' es hoy · '||to_char(e.date,'HH24:MI'),
+  jsonb_build_object('event_id',e.id::text),'event.today:'||e.id::text||':'||to_char(e.date,'YYYY-MM-DD'),
+  GREATEST(NOW(),LEAST(` + eventStartsAt + `-INTERVAL '6 hours',
+   (e.date::date+TIME '10:00') AT TIME ZONE 'America/Montevideo'))
+ FROM event_rsvps r JOIN events e ON e.id=r.event_id WHERE r.status='going' AND ` + eventStartsAt + `>NOW()
+ AND e.date::date=` + montevideoDay + ` ON CONFLICT DO NOTHING`,
 		`INSERT INTO notifications(id,user_id,type,category,title,body,data,dedupe_key,scheduled_at)
  SELECT gen_random_uuid(),r.user_id,'event.starting_soon','events','Tu evento empieza pronto',
-  e.title||' empieza a las '||to_char(e.date AT TIME ZONE 'America/Montevideo','HH24:MI')||' en '||e.location,
+  e.title||' empieza a las '||to_char(e.date,'HH24:MI')||' en '||e.location,
   jsonb_build_object('event_id',e.id::text),'event.soon:'||e.id::text,NOW()
- FROM event_rsvps r JOIN events e ON e.id=r.event_id WHERE r.status='going' AND e.date>NOW() AND e.date<=NOW()+INTERVAL '3 hours' ON CONFLICT DO NOTHING`,
+ FROM event_rsvps r JOIN events e ON e.id=r.event_id
+ WHERE r.status='going' AND ` + eventStartsAt + `>NOW() AND ` + eventStartsAt + `<=NOW()+INTERVAL '3 hours' ON CONFLICT DO NOTHING`,
+		// Encuesta para quien estuvo: 10 h después de que terminó el evento (nunca mientras está en curso).
 		`INSERT INTO notifications(id,user_id,type,category,title,body,data,dedupe_key,scheduled_at)
  SELECT gen_random_uuid(),a.user_id,'event.review','events','¿Cómo estuvo esa noche?',
   'Completá tu reseña de '||e.title||' y desbloqueá tu insignia.',jsonb_build_object('event_id',e.id::text),
-  'event.review:'||e.id::text,COALESCE(a.departed_at,e.end_date,e.date)+INTERVAL '2 hours'
+  'event.review:'||e.id::text,` + eventEndsAt + `+INTERVAL '10 hours'
  FROM event_attendance a JOIN events e ON e.id=a.event_id
- WHERE COALESCE(a.departed_at,e.end_date,e.date)<=NOW() AND COALESCE(a.departed_at,e.end_date,e.date)>NOW()-INTERVAL '48 hours' ON CONFLICT DO NOTHING`,
+ WHERE ` + eventEndsAt + `<=NOW() AND ` + eventEndsAt + `>NOW()-INTERVAL '48 hours' ON CONFLICT DO NOTHING`,
 	}
 	for _, statement := range statements {
 		if _, err := r.db.ExecContext(ctx, statement); err != nil {
