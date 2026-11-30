@@ -21,6 +21,10 @@ func (r *registerTestRepo) GetUserByEmail(context.Context, string) (*domain.User
 	return nil, errors.New("not found")
 }
 
+func (r *registerTestRepo) GetUserByUsername(context.Context, string) (*domain.User, error) {
+	return nil, domain.ErrUserNotFound
+}
+
 func (r *registerTestRepo) CreateUser(_ context.Context, user *domain.User) error {
 	r.created = user
 	return nil
@@ -38,6 +42,12 @@ func TestRegisterAlwaysCreatesUsersWithTerms(t *testing.T) {
 	}
 	if _, err := svc.Register(context.Background(), "Ana Paz", "ana", "ana@example.com", "Password123", "", nil, nil, nil); !errors.Is(err, domain.ErrTermsNotAccepted) {
 		t.Fatalf("register without terms err = %v", err)
+	}
+	if _, err := svc.Register(context.Background(), "Ana Paz", "me", "ana@example.com", "Password123", domain.CurrentTermsVersion, nil, nil, nil); !errors.Is(err, domain.ErrInvalidUsername) {
+		t.Fatalf("register with reserved username err = %v", err)
+	}
+	if _, err := svc.Register(context.Background(), "Ana Paz", "ana", "sin-arroba", "Password123", domain.CurrentTermsVersion, nil, nil, nil); !errors.Is(err, domain.ErrInvalidEmail) {
+		t.Fatalf("register with invalid email err = %v", err)
 	}
 }
 

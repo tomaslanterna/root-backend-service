@@ -1,6 +1,9 @@
 package user
 
 import (
+	"time"
+	"fmt"
+	"database/sql"
 	"context"
 	"errors"
 	"strings"
@@ -286,6 +289,12 @@ func (s *userService) UpdateAvatar(ctx context.Context, userID, avatar string) (
 	return user, nil
 }
 
+// lockedChange indica si el pedido cambia un dato ya cargado por otro distinto.
+func lockedChange(current *string, requested string) bool {
+	requested = strings.TrimSpace(requested)
+	return requested != "" && current != nil && strings.TrimSpace(*current) != "" && !strings.EqualFold(strings.TrimSpace(*current), requested)
+}
+
 func (s *userService) UpdateUser(ctx context.Context, userID, name, newUsername, dob, documentID, country string) (*domain.User, error) {
 	// 1. Get current user
 	user, err := s.userRepo.GetUserByID(ctx, userID)
@@ -295,14 +304,35 @@ func (s *userService) UpdateUser(ctx context.Context, userID, name, newUsername,
 
 	// 2. Check if new username is taken by someone else
 	if newUsername != "" {
-		newUsername = strings.ToLower(newUsername)
+		newUsername = domain.NormalizeUsername(newUsername)
 	}
 	if newUsername != "" && newUsername != user.Username {
+		// Antes no se validaba el formato (con "me" el perfil quedaba inaccesible) y un error de la base se tomaba
+		// como "libre".
+		if !domain.ValidUsername(newUsername) {
+			return nil, domain.ErrInvalidUsername
+		}
 		existingUser, err := s.userRepo.GetUserByUsername(ctx, newUsername)
-		if err == nil && existingUser != nil {
-			return nil, errors.New("username is already taken")
+		switch {
+		case err == nil && existingUser != nil:
+			return nil, domain.ErrUsernameTaken
+		case err != nil && !errors.Is(err, domain.ErrUserNotFound) && !errors.Is(err, sql.ErrNoRows) && err.Error() != "user not found":
+			return nil, fmt.Errorf("checking username: %w", err)
 		}
 		user.Username = newUsername
+	}
+
+	// Con la identidad verificada, la fecha de nacimiento (control +18 de los afters), el documento y el país (los
+	// que comparó el KYC) solo se pueden completar si estaban vacíos, no cambiar.
+	if user.IsKycVerified {
+		if lockedChange(user.Dob, dob) || lockedChange(user.DocumentID, documentID) || lockedChange(user.Country, country) {
+			return nil, domain.ErrIdentityLocked
+		}
+	}
+	// Solo se valida una fecha nueva: users.dob es texto libre y hay fechas viejas en otros formatos que la app
+	// reenvía tal cual al guardar el perfil.
+	if dob != "" && (user.Dob == nil || *user.Dob != dob) && !domain.ValidDob(dob, time.Now()) {
+		return nil, domain.ErrInvalidDob
 	}
 
 	// 3. Update fields

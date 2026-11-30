@@ -102,11 +102,25 @@ func (s *authService) Register(ctx context.Context, name, username, email, passw
 	if !domain.IsFullName(name) {
 		return nil, domain.ErrInvalidFullName
 	}
-	username = strings.ToLower(username)
+	username = domain.NormalizeUsername(username)
+	if !domain.ValidUsername(username) {
+		return nil, domain.ErrInvalidUsername
+	}
+	email = strings.TrimSpace(email)
+	if len(email) > 254 || !strings.Contains(email, "@") || strings.ContainsAny(email, " \t\r\n") {
+		return nil, domain.ErrInvalidEmail
+	}
+	if dob != nil && strings.TrimSpace(*dob) != "" && !domain.ValidDob(*dob, time.Now()) {
+		return nil, domain.ErrInvalidDob
+	}
 	// 1. Validate if user already exists
 	_, err := s.userRepo.GetUserByEmail(ctx, email)
 	if err == nil {
 		return nil, errors.New("user already exists with this email")
+	}
+	// Antes un alias repetido chocaba con el UNIQUE de la base y respondía 500.
+	if existing, err := s.userRepo.GetUserByUsername(ctx, username); err == nil && existing != nil {
+		return nil, domain.ErrUsernameTaken
 	}
 
 	// 2. Rol: siempre USER. Los roles ADMIN y RRPP se asignan a mano, nunca desde el registro.
@@ -148,11 +162,24 @@ func (s *authService) Register(ctx context.Context, name, username, email, passw
 }
 
 func (s *authService) GoogleLogin(ctx context.Context, idToken string) (string, *domain.User, error) {
-	clientID := os.Getenv("GOOGLE_CLIENT_ID")
-
-	// 1. Verify the token with Google
-	payload, err := idtoken.Validate(ctx, idToken, clientID)
-	if err != nil {
+	// 1. Verify the token with Google. Con GOOGLE_CLIENT_ID vacío, idtoken.Validate NO revisa la audiencia y aceptaba
+	// un token emitido para cualquier otra app: sin audiencias configuradas no se acepta ninguno.
+	audiences := googleAudiences()
+	if len(audiences) == 0 {
+		return "", nil, errors.New("invalid google token")
+	}
+	var payload *idtoken.Payload
+	var err error
+	for _, audience := range audiences {
+		if payload, err = idtoken.Validate(ctx, idToken, audience); err == nil {
+			break
+		}
+	}
+	if err != nil || payload == nil {
+		return "", nil, errors.New("invalid google token")
+	}
+	// Solo emails que Google verificó: con uno sin verificar se podía entrar a la cuenta root de ese email.
+	if verified, _ := payload.Claims["email_verified"].(bool); !verified {
 		return "", nil, errors.New("invalid google token")
 	}
 
@@ -168,6 +195,18 @@ func (s *authService) GoogleLogin(ctx context.Context, idToken string) (string, 
 		return "", nil, err
 	}
 	return tokenString, user, nil
+}
+
+// googleAudiences son los client IDs de Google aceptados: GOOGLE_CLIENT_ID y, opcionalmente, otros separados por
+// coma en GOOGLE_CLIENT_IDS (por ejemplo, el client de iOS si algún día el token llega con esa audiencia).
+func googleAudiences() []string {
+	var audiences []string
+	for _, raw := range append([]string{os.Getenv("GOOGLE_CLIENT_ID")}, strings.Split(os.Getenv("GOOGLE_CLIENT_IDS"), ",")...) {
+		if audience := strings.TrimSpace(raw); audience != "" {
+			audiences = append(audiences, audience)
+		}
+	}
+	return audiences
 }
 
 // issueSession firma el JWT de root para la cuenta (login con Google o Apple), con su versión de sesión vigente.

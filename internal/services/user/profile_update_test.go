@@ -224,3 +224,28 @@ func TestFollowRequestsAcceptAndRejectRequireAPendingRequest(t *testing.T) {
 		t.Fatalf("aceptar convierte la solicitud en seguimiento: %v", ana.Followers)
 	}
 }
+
+func TestUpdateUserLocksVerifiedIdentity(t *testing.T) {
+	dob, doc, country := "2000-01-01", "12345678", "UY"
+	ana := &domain.User{ID: "ana", Username: "ana", Name: "Ana Pérez", IsKycVerified: true, Dob: &dob, DocumentID: &doc, Country: &country}
+	repo := newProfileUsers(ana)
+	svc := NewUserService(repo)
+	for _, c := range [][3]string{{"1990-01-01", "", ""}, {"", "87654321", ""}, {"", "", "AR"}} {
+		if _, err := svc.UpdateUser(context.Background(), "ana", "", "", c[0], c[1], c[2]); !errors.Is(err, domain.ErrIdentityLocked) {
+			t.Fatalf("change %v: expected ErrIdentityLocked, got %v", c, err)
+		}
+	}
+	// Mandar los mismos datos (la app reenvía el formulario completo) no es un cambio.
+	if _, err := svc.UpdateUser(context.Background(), "ana", "", "", dob, doc, "uy"); err != nil {
+		t.Fatalf("same data should pass: %v", err)
+	}
+	// Sin KYC se puede cambiar, pero la fecha tiene que ser válida.
+	bruno := &domain.User{ID: "bruno", Username: "bruno", Name: "Bruno Díaz"}
+	svc = NewUserService(newProfileUsers(bruno))
+	if _, err := svc.UpdateUser(context.Background(), "bruno", "", "", "17/05/2000", "", ""); !errors.Is(err, domain.ErrInvalidDob) {
+		t.Fatalf("expected ErrInvalidDob, got %v", err)
+	}
+	if _, err := svc.UpdateUser(context.Background(), "bruno", "", "me", "", "", ""); !errors.Is(err, domain.ErrInvalidUsername) {
+		t.Fatalf("expected ErrInvalidUsername, got %v", err)
+	}
+}
