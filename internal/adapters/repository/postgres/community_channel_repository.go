@@ -100,7 +100,7 @@ func (r *communityRepository) GetCommunityMessages(ctx context.Context, communit
 		SELECT m.id, m.community_id, m.sender_id,
 			COALESCE(u.name, 'Usuario'), COALESCE(u.username, ''), COALESCE(u.avatar_url, ''),
 			CASE
-				WHEN UPPER(u.role) = 'RRPP' OR c.pr_owner_id = u.id OR cmgr.user_id IS NOT NULL THEN 'RRPP'
+				WHEN c.pr_owner_id = u.id OR cmgr.user_id IS NOT NULL THEN 'RRPP'
 				WHEN UPPER(u.role) = 'ADMIN' THEN 'ADMIN'
 				ELSE 'MEMBER'
 			END AS sender_role,
@@ -215,7 +215,7 @@ func (r *communityRepository) ToggleMessageReaction(ctx context.Context, communi
 	var senderRole string
 	err := r.db.QueryRowContext(ctx, `
 		SELECT CASE
-			WHEN UPPER(u.role) = 'RRPP' OR c.pr_owner_id = m.sender_id OR cmgr.user_id IS NOT NULL THEN 'RRPP'
+			WHEN c.pr_owner_id = m.sender_id OR cmgr.user_id IS NOT NULL THEN 'RRPP'
 			WHEN UPPER(u.role) = 'ADMIN' THEN 'ADMIN'
 			ELSE 'MEMBER'
 		END AS sender_role
@@ -314,7 +314,7 @@ func (r *communityRepository) GetCommunityMembers(ctx context.Context, community
 		listQuery = `
 			SELECT u.id, u.name, u.username, COALESCE(u.avatar_url, ''),
 				CASE
-					WHEN UPPER(u.role) = 'RRPP' OR c.pr_owner_id = u.id OR cmgr.user_id IS NOT NULL THEN 'RRPP'
+					WHEN c.pr_owner_id = u.id OR cmgr.user_id IS NOT NULL THEN 'RRPP'
 					WHEN UPPER(u.role) = 'ADMIN' THEN 'ADMIN'
 					ELSE 'MEMBER'
 				END AS role,
@@ -342,7 +342,7 @@ func (r *communityRepository) GetCommunityMembers(ctx context.Context, community
 		listQuery = `
 			SELECT u.id, u.name, u.username, COALESCE(u.avatar_url, ''),
 				CASE
-					WHEN UPPER(u.role) = 'RRPP' OR c.pr_owner_id = u.id OR cmgr.user_id IS NOT NULL THEN 'RRPP'
+					WHEN c.pr_owner_id = u.id OR cmgr.user_id IS NOT NULL THEN 'RRPP'
 					WHEN UPPER(u.role) = 'ADMIN' THEN 'ADMIN'
 					ELSE 'MEMBER'
 				END AS role,
@@ -429,7 +429,7 @@ func (r *communityRepository) GetPromotedEvents(ctx context.Context, communityID
 			COALESCE(e.lineup, '{}'), e.genre, e.price,
 			COALESCE(e.is_featured, false), COALESCE(e.created_at, NOW()),
 			COALESCE(counts.going_count, 0), COALESCE(counts.not_going_count, 0), NULL AS status,
-			e.ticket_tiers, e.ticket_source, e.ticket_url, e.ticket_info_fetched_at
+			e.ticket_tiers, e.ticket_source, e.ticket_url, e.ticket_info_fetched_at, e.slug
 		FROM community_promoted_events cpe
 		JOIN events e ON e.id = cpe.event_id
 		LEFT JOIN LATERAL (

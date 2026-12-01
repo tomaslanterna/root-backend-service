@@ -108,6 +108,7 @@ type CommunityService interface {
 	ReviewReport(ctx context.Context, communityID, userID, reportID, status string) error
 	GetCommunities(ctx context.Context, filter domain.CommunityFilter, currentUserID string) ([]domain.Community, int, error)
 	GetCommunity(ctx context.Context, identifier string, currentUserID string) (*domain.Community, error)
+	CreateCommunity(ctx context.Context, ownerID string, input domain.CreateCommunityInput) (*domain.Community, error)
 	JoinCommunity(ctx context.Context, communityID, userID string) (membersCount int, err error)
 	LeaveCommunity(ctx context.Context, communityID, userID string) (membersCount int, err error)
 	GetUserCommunities(ctx context.Context, username, currentUserID string) ([]domain.Community, error)
@@ -192,4 +193,14 @@ type AiTicketService interface {
 
 type ContentModerationService interface {
 	ValidateContent(ctx context.Context, content string) error
+}
+
+// CommunityWallService: el muro solo lo ven y usan los miembros de la comunidad y su equipo (RRPP).
+type CommunityWallService interface {
+	ListWall(ctx context.Context, communityID, viewerID string, limit, offset int) ([]domain.WallPost, int, error)
+	CreateWallPost(ctx context.Context, communityID, authorID, content string) (*domain.WallPost, error)
+	ToggleLike(ctx context.Context, communityID, postID, userID string) (liked bool, count int, err error)
+	ToggleReaction(ctx context.Context, communityID, postID, userID, emoji string) ([]domain.WallReaction, error)
+	ListComments(ctx context.Context, communityID, postID, viewerID string, limit, offset int) ([]domain.EventComment, int, error)
+	CreateComment(ctx context.Context, communityID, postID, authorID, content string) (*domain.EventComment, error)
 }

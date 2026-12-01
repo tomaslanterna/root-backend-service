@@ -33,6 +33,12 @@ type RouterConfig struct {
 	PasswordRecovery    *PasswordRecoveryHandler
 	Moderation          *ModerationHandler
 	ValidateSession     ports.SessionValidator
+	// Afters y "Mandanos tu evento". ViewerAccess alimenta RequireKyc/RequireAdmin; sin él esos endpoints responden 503.
+	AfterHandler           *AfterHandler
+	EventSubmissionHandler *EventSubmissionHandler
+	ViewerAccess           ports.ViewerAccessRepository
+	// Muro de comunidades. Opcional: sin él no se montan sus rutas.
+	CommunityWallHandler *CommunityWallHandler
 }
 
 func NewRouter(cfg RouterConfig) http.Handler {
@@ -173,11 +179,45 @@ func NewRouter(cfg RouterConfig) http.Handler {
 		r.With(AuthMiddleware).Delete("/events/{id}/rsvp", cfg.EventHandler.ClearRSVP)
 		r.With(AuthMiddleware).Get("/events/{id}/attendees/followed", cfg.EventHandler.GetFollowedGoingAttendees)
 		// Crews temporales: atadas a un evento, se entra con solicitud que aprueba quien la creó.
+		// Crear una o mandar una solicitud pide identidad verificada (RequireKyc).
 		if cfg.TempCrewHandler != nil {
 			r.With(OptionalAuthMiddleware).Get("/events/{id}/temp-crews", cfg.TempCrewHandler.ListForEvent)
-			r.With(AuthMiddleware).Post("/events/{id}/temp-crews", cfg.TempCrewHandler.Create)
+			r.With(AuthMiddleware, RequireKyc(cfg.ViewerAccess)).Post("/events/{id}/temp-crews", cfg.TempCrewHandler.Create)
 			r.With(AuthMiddleware).Get("/users/me/temp-crews", cfg.TempCrewHandler.Mine)
 			r.With(AuthMiddleware).Get("/temp-crews/discover", cfg.TempCrewHandler.Discover)
+		}
+		// Afters: [KYC] = solo identidad verificada (RequireKyc). Ver un after es público (con sesión, +18); unirse pide KYC y +18.
+		if cfg.AfterHandler != nil {
+			kyc := RequireKyc(cfg.ViewerAccess)
+			r.With(OptionalAuthMiddleware).Get("/events/{id}/afters", cfg.AfterHandler.ListForEvent)
+			r.With(OptionalAuthMiddleware).Get("/afters", cfg.AfterHandler.List)
+			r.With(AuthMiddleware, kyc).Post("/afters/cover", cfg.AfterHandler.UploadCover)
+			r.With(AuthMiddleware, kyc).Post("/afters", cfg.AfterHandler.Create)
+			r.With(OptionalAuthMiddleware).Get("/afters/{id}", cfg.AfterHandler.Detail)
+			r.With(AuthMiddleware, kyc).Patch("/afters/{id}", cfg.AfterHandler.Update)
+			r.With(AuthMiddleware).Delete("/afters/{id}", cfg.AfterHandler.Remove)
+			r.With(AuthMiddleware, kyc).Post("/afters/{id}/join", cfg.AfterHandler.Join)
+			r.With(AuthMiddleware).Delete("/afters/{id}/join", cfg.AfterHandler.Leave)
+			r.With(AuthMiddleware).Get("/afters/{id}/requests", cfg.AfterHandler.ListRequests)
+			r.With(AuthMiddleware).Post("/afters/{id}/requests/{userId}/accept", cfg.AfterHandler.Accept)
+			r.With(AuthMiddleware).Post("/afters/{id}/requests/{userId}/reject", cfg.AfterHandler.Reject)
+			r.With(AuthMiddleware).Post("/afters/{id}/report", cfg.AfterHandler.Report)
+			admin := r.With(AuthMiddleware, RequireAdmin(cfg.ViewerAccess))
+			admin.Get("/admin/afters", cfg.AfterHandler.AdminList)
+			admin.Post("/admin/afters/{id}/restore", cfg.AfterHandler.AdminRestore)
+			admin.Post("/admin/afters/{id}/remove", cfg.AfterHandler.AdminRemove)
+		}
+		// Mandanos tu evento.
+		if cfg.EventSubmissionHandler != nil {
+			kyc := RequireKyc(cfg.ViewerAccess)
+			r.With(OptionalAuthMiddleware).Get("/events/similar", cfg.EventSubmissionHandler.Similar)
+			r.With(AuthMiddleware, kyc).Post("/event-submissions/flyer", cfg.EventSubmissionHandler.UploadFlyer)
+			r.With(AuthMiddleware, kyc).Post("/event-submissions", cfg.EventSubmissionHandler.Create)
+			r.With(AuthMiddleware).Get("/users/me/event-submissions", cfg.EventSubmissionHandler.Mine)
+			admin := r.With(AuthMiddleware, RequireAdmin(cfg.ViewerAccess))
+			admin.Get("/admin/event-submissions", cfg.EventSubmissionHandler.AdminList)
+			admin.Post("/admin/event-submissions/{id}/publish", cfg.EventSubmissionHandler.Publish)
+			admin.Post("/admin/event-submissions/{id}/reject", cfg.EventSubmissionHandler.Reject)
 		}
 		r.Route("/events/{id}/comments", func(r chi.Router) {
 			r.With(OptionalAuthMiddleware).Get("/", cfg.EventHandler.GetEventComments)
@@ -187,6 +227,7 @@ func NewRouter(cfg RouterConfig) http.Handler {
 
 		// 4. Comunidades
 		r.With(OptionalAuthMiddleware).Get("/communities", cfg.CommunityHandler.GetCommunities)
+		r.With(AuthMiddleware).Post("/communities", cfg.CommunityHandler.CreateCommunity)
 		r.With(OptionalAuthMiddleware).Get("/communities/{id}", cfg.CommunityHandler.GetCommunity)
 		r.With(AuthMiddleware).Post("/communities/{id}/join", cfg.CommunityHandler.JoinCommunity)
 		r.With(AuthMiddleware).Delete("/communities/{id}/membership", cfg.CommunityHandler.LeaveCommunity)
@@ -198,6 +239,16 @@ func NewRouter(cfg RouterConfig) http.Handler {
 		r.With(AuthMiddleware).Post("/communities/{id}/reports", cfg.CommunityHandler.CreateReport)
 		r.With(AuthMiddleware).Get("/communities/{id}/reports", cfg.CommunityHandler.GetReports)
 		r.With(AuthMiddleware).Patch("/communities/{id}/reports/{reportID}", cfg.CommunityHandler.ReviewReport)
+
+		// Muro: publicaciones de texto de los miembros, me gusta, reacciones con emoji y comentarios (moderados).
+		if cfg.CommunityWallHandler != nil {
+			r.With(AuthMiddleware).Get("/communities/{id}/wall", cfg.CommunityWallHandler.ListWall)
+			r.With(AuthMiddleware).Post("/communities/{id}/wall", cfg.CommunityWallHandler.CreateWallPost)
+			r.With(AuthMiddleware).Post("/communities/{id}/wall/{postID}/like", cfg.CommunityWallHandler.ToggleLike)
+			r.With(AuthMiddleware).Post("/communities/{id}/wall/{postID}/reactions", cfg.CommunityWallHandler.ToggleReaction)
+			r.With(AuthMiddleware).Get("/communities/{id}/wall/{postID}/comments", cfg.CommunityWallHandler.ListComments)
+			r.With(AuthMiddleware).Post("/communities/{id}/wall/{postID}/comments", cfg.CommunityWallHandler.CreateComment)
+		}
 
 		// Canal de Difusión & Configuración
 		r.With(OptionalAuthMiddleware).Get("/communities/{id}/chat-settings", cfg.CommunityHandler.GetChatSettings)
@@ -285,7 +336,7 @@ func NewRouter(cfg RouterConfig) http.Handler {
 			r.With(OptionalAuthMiddleware).Get("/{id}/events", cfg.DanceHandler.GetCrewEvents)
 			r.With(AuthMiddleware).Post("/{id}/events", cfg.DanceHandler.AddCrewEvent)
 			if cfg.TempCrewHandler != nil {
-				r.With(AuthMiddleware).Post("/{id}/join-requests", cfg.TempCrewHandler.RequestJoin)
+				r.With(AuthMiddleware, RequireKyc(cfg.ViewerAccess)).Post("/{id}/join-requests", cfg.TempCrewHandler.RequestJoin)
 				r.With(AuthMiddleware).Delete("/{id}/join-requests/me", cfg.TempCrewHandler.CancelMine)
 				r.With(AuthMiddleware).Get("/{id}/join-requests", cfg.TempCrewHandler.ListRequests)
 				r.With(AuthMiddleware).Post("/{id}/join-requests/{requestId}/accept", cfg.TempCrewHandler.Accept)

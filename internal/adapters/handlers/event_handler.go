@@ -19,6 +19,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 )
 
 const (
@@ -224,18 +225,25 @@ func (h *EventHandler) GetEventByID(w http.ResponseWriter, r *http.Request) {
 	crewsCtx, cancelCrews := context.WithCancel(r.Context())
 	defer cancelCrews()
 	var crewsDone chan *domain.TempCrewsEventSummary
-	if h.tempCrews != nil {
+	startCrews := func(id string) {
+		if h.tempCrews == nil {
+			return
+		}
 		crewsDone = make(chan *domain.TempCrewsEventSummary, 1)
 		go func() {
-			summary, err := h.tempCrews.EventSummary(crewsCtx, eventID, currentUserID)
+			summary, err := h.tempCrews.EventSummary(crewsCtx, id, currentUserID)
 			if err != nil {
 				if crewsCtx.Err() == nil {
-					log.Printf("event %s: temporary crews summary unavailable: %v", eventID, err)
+					log.Printf("event %s: temporary crews summary unavailable: %v", id, err)
 				}
 				summary = nil
 			}
 			crewsDone <- summary
 		}()
+	}
+	// La URL puede traer el UUID o el slug. Con el UUID las crews arrancan ya; con el slug, apenas se sabe el id.
+	if _, err := uuid.Parse(eventID); err == nil {
+		startCrews(eventID)
 	}
 	waitCrews := func() *domain.TempCrewsEventSummary {
 		if crewsDone == nil {
@@ -257,6 +265,9 @@ func (h *EventHandler) GetEventByID(w http.ResponseWriter, r *http.Request) {
 		respondWithError(w, http.StatusInternalServerError, "Error obteniendo el evento")
 		return
 	}
+	if crewsDone == nil {
+		startCrews(event.ID)
+	}
 	// RRPPs: consulta aparte (como el lineup), con el id canónico que devolvió el repositorio.
 	rrpps := []domain.EventRRPP{}
 	if h.rrpps != nil {
@@ -274,6 +285,9 @@ func (h *EventHandler) GetEventByID(w http.ResponseWriter, r *http.Request) {
 	}
 	h.enrichEventImage(r.Context(), event)
 	h.resolveRRPPAvatars(r.Context(), rrpps)
+	if event.Afters != nil {
+		signAfterSummaries(r.Context(), h.s3Service, event.Afters.Preview)
+	}
 	response := eventDetailResponse{Event: event, TempCrews: waitCrews(), RRPPs: rrpps}
 	if response.TempCrews != nil {
 		for i := range response.TempCrews.Preview {
@@ -757,29 +771,37 @@ func (h *EventHandler) UpdateEventImage(w http.ResponseWriter, r *http.Request) 
 }
 
 func (h *EventHandler) enrichEventImages(ctx context.Context, events []domain.Event) {
-	resolveEventImages(ctx, h.s3Service, events)
+	decorateEvents(ctx, h.s3Service, events)
 }
 
-// resolveEventImages replaces the S3 keys stored for banners and artist avatars
-// with URLs a client can load. Every endpoint that returns events must apply it:
-// the web app only draws images whose URL starts with http.
-func resolveEventImages(ctx context.Context, storage s3.S3Service, events []domain.Event) {
+// decorateEvents prepara los eventos para el cliente: el nombre siempre en mayúsculas y las claves de S3 de banners y
+// avatares de artistas cambiadas por URLs cargables (la web solo dibuja imágenes cuya URL empieza con http).
+// Todo endpoint que devuelve eventos tiene que pasarlos por acá: búsqueda, swimlanes, grilla, detalle.
+func decorateEvents(ctx context.Context, storage s3.S3Service, events []domain.Event) {
+	for i := range events {
+		decorateEvent(ctx, storage, &events[i])
+	}
+}
+
+func decorateEvent(ctx context.Context, storage s3.S3Service, event *domain.Event) {
+	if event == nil {
+		return
+	}
+	event.Title = strings.ToUpper(event.Title)
 	if storage == nil {
 		return
 	}
-	for i := range events {
-		if events[i].CinematicBannerURL != "" && !strings.HasPrefix(events[i].CinematicBannerURL, "http") {
-			if url, err := storage.GenerateViewUrl(ctx, events[i].CinematicBannerURL, 7*24*time.Hour); err == nil {
-				events[i].CinematicBannerURL = url
-			}
+	if event.CinematicBannerURL != "" && !strings.HasPrefix(event.CinematicBannerURL, "http") {
+		if url, err := storage.GenerateViewUrl(ctx, event.CinematicBannerURL, 7*24*time.Hour); err == nil {
+			event.CinematicBannerURL = url
 		}
-		for j := range events[i].Artists {
-			if events[i].Artists[j].Artist != nil && events[i].Artists[j].Artist.AvatarURL != nil {
-				raw := *events[i].Artists[j].Artist.AvatarURL
-				if raw != "" && !strings.HasPrefix(raw, "http") {
-					if url, err := storage.GenerateViewUrl(ctx, raw, 7*24*time.Hour); err == nil {
-						events[i].Artists[j].Artist.AvatarURL = &url
-					}
+	}
+	for j := range event.Artists {
+		if event.Artists[j].Artist != nil && event.Artists[j].Artist.AvatarURL != nil {
+			raw := *event.Artists[j].Artist.AvatarURL
+			if raw != "" && !strings.HasPrefix(raw, "http") {
+				if url, err := storage.GenerateViewUrl(ctx, raw, 7*24*time.Hour); err == nil {
+					event.Artists[j].Artist.AvatarURL = &url
 				}
 			}
 		}
@@ -806,22 +828,5 @@ func (h *EventHandler) resolveRRPPAvatars(ctx context.Context, rrpps []domain.Ev
 }
 
 func (h *EventHandler) enrichEventImage(ctx context.Context, event *domain.Event) {
-	if h.s3Service == nil || event == nil {
-		return
-	}
-	if event.CinematicBannerURL != "" && !strings.HasPrefix(event.CinematicBannerURL, "http") {
-		if url, err := h.s3Service.GenerateViewUrl(ctx, event.CinematicBannerURL, 7*24*time.Hour); err == nil {
-			event.CinematicBannerURL = url
-		}
-	}
-	for j := range event.Artists {
-		if event.Artists[j].Artist != nil && event.Artists[j].Artist.AvatarURL != nil {
-			raw := *event.Artists[j].Artist.AvatarURL
-			if raw != "" && !strings.HasPrefix(raw, "http") {
-				if url, err := h.s3Service.GenerateViewUrl(ctx, raw, 7*24*time.Hour); err == nil {
-					event.Artists[j].Artist.AvatarURL = &url
-				}
-			}
-		}
-	}
+	decorateEvent(ctx, h.s3Service, event)
 }

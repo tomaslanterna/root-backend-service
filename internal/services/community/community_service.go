@@ -9,11 +9,41 @@ import (
 )
 
 type communityService struct {
-	repo ports.CommunityRepository
+	repo      ports.CommunityRepository
+	moderator ports.ContentModerationService
 }
 
 func NewCommunityService(repo ports.CommunityRepository) ports.CommunityService {
 	return &communityService{repo: repo}
+}
+
+// UseModerator hace que el nombre y la descripción de las comunidades nuevas pasen por la moderación de contenido.
+func UseModerator(service ports.CommunityService, moderator ports.ContentModerationService) {
+	if s, ok := service.(*communityService); ok {
+		s.moderator = moderator
+	}
+}
+
+// CreateCommunity: un RRPP (o ADMIN) crea una comunidad y queda como su dueño y primer miembro.
+func (s *communityService) CreateCommunity(ctx context.Context, ownerID string, input domain.CreateCommunityInput) (*domain.Community, error) {
+	if ownerID == "" {
+		return nil, domain.ErrCommunityForbidden
+	}
+	normalized, err := input.Normalize()
+	if err != nil {
+		return nil, err
+	}
+	if s.moderator != nil {
+		text := strings.TrimSpace(normalized.Name + "\n" + normalized.Zone + "\n" + normalized.Description)
+		if err := s.moderator.ValidateContent(ctx, text); err != nil {
+			return nil, err
+		}
+	}
+	communityID, err := s.repo.CreateCommunity(ctx, ownerID, normalized)
+	if err != nil {
+		return nil, err
+	}
+	return s.repo.GetCommunityByIDOrSlug(ctx, communityID, ownerID)
 }
 
 func (s *communityService) GetCommunities(ctx context.Context, filter domain.CommunityFilter, currentUserID string) ([]domain.Community, int, error) {
