@@ -100,7 +100,7 @@ func (r *communityRepository) GetCommunityMessages(ctx context.Context, communit
 		SELECT m.id, m.community_id, m.sender_id,
 			COALESCE(u.name, 'Usuario'), COALESCE(u.username, ''), COALESCE(u.avatar_url, ''),
 			CASE
-				WHEN UPPER(u.role) = 'RRPP' OR c.pr_owner_id = u.id OR cmgr.user_id IS NOT NULL THEN 'RRPP'
+				WHEN c.pr_owner_id = u.id OR cmgr.user_id IS NOT NULL THEN 'RRPP'
 				WHEN UPPER(u.role) = 'ADMIN' THEN 'ADMIN'
 				ELSE 'MEMBER'
 			END AS sender_role,
@@ -215,7 +215,7 @@ func (r *communityRepository) ToggleMessageReaction(ctx context.Context, communi
 	var senderRole string
 	err := r.db.QueryRowContext(ctx, `
 		SELECT CASE
-			WHEN UPPER(u.role) = 'RRPP' OR c.pr_owner_id = m.sender_id OR cmgr.user_id IS NOT NULL THEN 'RRPP'
+			WHEN c.pr_owner_id = m.sender_id OR cmgr.user_id IS NOT NULL THEN 'RRPP'
 			WHEN UPPER(u.role) = 'ADMIN' THEN 'ADMIN'
 			ELSE 'MEMBER'
 		END AS sender_role
@@ -314,7 +314,7 @@ func (r *communityRepository) GetCommunityMembers(ctx context.Context, community
 		listQuery = `
 			SELECT u.id, u.name, u.username, COALESCE(u.avatar_url, ''),
 				CASE
-					WHEN UPPER(u.role) = 'RRPP' OR c.pr_owner_id = u.id OR cmgr.user_id IS NOT NULL THEN 'RRPP'
+					WHEN c.pr_owner_id = u.id OR cmgr.user_id IS NOT NULL THEN 'RRPP'
 					WHEN UPPER(u.role) = 'ADMIN' THEN 'ADMIN'
 					ELSE 'MEMBER'
 				END AS role,
@@ -342,7 +342,7 @@ func (r *communityRepository) GetCommunityMembers(ctx context.Context, community
 		listQuery = `
 			SELECT u.id, u.name, u.username, COALESCE(u.avatar_url, ''),
 				CASE
-					WHEN UPPER(u.role) = 'RRPP' OR c.pr_owner_id = u.id OR cmgr.user_id IS NOT NULL THEN 'RRPP'
+					WHEN c.pr_owner_id = u.id OR cmgr.user_id IS NOT NULL THEN 'RRPP'
 					WHEN UPPER(u.role) = 'ADMIN' THEN 'ADMIN'
 					ELSE 'MEMBER'
 				END AS role,

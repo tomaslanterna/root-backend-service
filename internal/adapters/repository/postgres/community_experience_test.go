@@ -89,8 +89,8 @@ func TestCommunityExperiencePostgresIntegration(t *testing.T) {
 		t.Fatalf("idempotent schema: %v", err)
 	}
 	service := communityService.NewCommunityService(repo)
-	member, owner, outsider := uuid.NewString(), uuid.NewString(), uuid.NewString()
-	for _, u := range []struct{ id, role string }{{member, "USER"}, {owner, "RRPP"}, {outsider, "USER"}} {
+	member, owner, outsider, otherRRPP := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
+	for _, u := range []struct{ id, role string }{{member, "USER"}, {owner, "RRPP"}, {outsider, "USER"}, {otherRRPP, "RRPP"}} {
 		if _, err := db.ExecContext(ctx, `INSERT INTO users(id,name,username,role) VALUES($1,'Fixture','fixture',$2)`, u.id, u.role); err != nil {
 			t.Fatal(err)
 		}
@@ -103,6 +103,22 @@ func TestCommunityExperiencePostgresIntegration(t *testing.T) {
 	}
 	if _, err := service.JoinCommunity(ctx, id, member); err != nil {
 		t.Fatal(err)
+	}
+	// Solo el dueño gestiona su comunidad: otro RRPP (aunque sea miembro) no.
+	if _, err := service.JoinCommunity(ctx, id, otherRRPP); err != nil {
+		t.Fatal(err)
+	}
+	for _, check := range []struct {
+		user string
+		want bool
+	}{{owner, true}, {otherRRPP, false}, {member, false}} {
+		c, err := service.GetCommunity(ctx, id, check.user)
+		if err != nil || c.CanPublish != check.want {
+			t.Fatalf("canPublish for %s: got %+v %v, want %v", check.user, c, err, check.want)
+		}
+		if _, allowed, err := repo.CanPublish(ctx, id, check.user); err != nil || allowed != check.want {
+			t.Fatalf("repo.CanPublish for %s: %v %v, want %v", check.user, allowed, err, check.want)
+		}
 	}
 	if _, err := db.ExecContext(ctx, `UPDATE community_members SET joined_at=NOW()-INTERVAL '2 days' WHERE user_id=$1`, member); err != nil {
 		t.Fatal(err)
@@ -215,5 +231,25 @@ func TestCommunityExperiencePostgresIntegration(t *testing.T) {
 	_, total, err = service.GetCommunities(ctx, domain.CommunityFilter{Scope: "mine", Limit: 12}, member)
 	if err != nil || total != 0 {
 		t.Fatalf("leave/mine: %d %v", total, err)
+	}
+
+	// Crear: el RRPP queda como dueño y primer miembro; el slug repetido ("fixture" ya existe) no choca.
+	newCommunity := domain.CreateCommunityInput{Name: "Fixture", Category: "general", CountryID: "UY", Description: "Nueva"}
+	created, err := service.CreateCommunity(ctx, owner, newCommunity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created.Slug != "fixture-2" || created.PROwnerID == nil || *created.PROwnerID != owner || !created.CanPublish || !created.IsMember || created.MembersCount != 1 || created.Zone != "" {
+		t.Fatalf("created community: %+v", created)
+	}
+	again, err := service.CreateCommunity(ctx, owner, newCommunity)
+	if err != nil || again.Slug != "fixture-3" {
+		t.Fatalf("second community with the same name: %+v %v", again, err)
+	}
+	if _, err := service.CreateCommunity(ctx, member, newCommunity); !errors.Is(err, domain.ErrCommunityForbidden) {
+		t.Fatalf("a USER must not create communities: %v", err)
+	}
+	if c, err := service.GetCommunity(ctx, created.Slug, otherRRPP); err != nil || c.CanPublish {
+		t.Fatalf("another RRPP must not manage it: %+v %v", c, err)
 	}
 }
