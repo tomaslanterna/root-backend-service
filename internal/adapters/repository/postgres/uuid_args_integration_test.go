@@ -106,7 +106,7 @@ func TestUUIDComparisonsPostgresIntegration(t *testing.T) {
 		 start_time TIMESTAMPTZ, end_time TIMESTAMPTZ, is_validated BOOLEAN, created_at TIMESTAMPTZ, UNIQUE(user_id, event_id))`,
 		`CREATE TABLE posts(id UUID PRIMARY KEY, author_id UUID, community_id UUID, event_id UUID, title TEXT, content TEXT, long_content TEXT,
 		 header_image_url TEXT, timestamp TIMESTAMPTZ NOT NULL DEFAULT now(), is_featured BOOLEAN NOT NULL DEFAULT FALSE,
-		 is_pinned BOOLEAN NOT NULL DEFAULT FALSE, hidden_at TIMESTAMPTZ)`,
+		 is_pinned BOOLEAN NOT NULL DEFAULT FALSE, hidden_at TIMESTAMPTZ, is_wall_post BOOLEAN NOT NULL DEFAULT FALSE)`,
 		`CREATE TABLE post_likes(post_id UUID NOT NULL, user_id UUID NOT NULL, created_at TIMESTAMPTZ DEFAULT now(), PRIMARY KEY(post_id, user_id))`,
 	} {
 		mustExec(ddl)
