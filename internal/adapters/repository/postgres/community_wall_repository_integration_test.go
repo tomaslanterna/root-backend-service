@@ -74,7 +74,7 @@ func TestCommunityWallPostgresIntegration(t *testing.T) {
 	for _, statement := range []string{
 		`CREATE TABLE users(id UUID PRIMARY KEY, name TEXT NOT NULL DEFAULT '', username TEXT UNIQUE NOT NULL, avatar_url TEXT,
  is_kyc_verified BOOLEAN DEFAULT FALSE, role VARCHAR NOT NULL DEFAULT 'USER', is_private BOOLEAN DEFAULT FALSE,
- followers TEXT[] DEFAULT '{}', following TEXT[] DEFAULT '{}')`,
+ followers TEXT[] DEFAULT '{}', following TEXT[] DEFAULT '{}', suspended_at TIMESTAMPTZ)`,
 		`CREATE TABLE user_blocks(blocker_id UUID NOT NULL, blocked_id UUID NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now(), PRIMARY KEY(blocker_id, blocked_id))`,
 		`CREATE TABLE events(id UUID PRIMARY KEY DEFAULT gen_random_uuid(), title VARCHAR NOT NULL, date TIMESTAMP NOT NULL)`,
 		`CREATE TABLE communities(id UUID PRIMARY KEY DEFAULT gen_random_uuid(), name VARCHAR NOT NULL, pr_owner_id UUID, cover_image_url TEXT,
