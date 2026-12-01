@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"strings"
 	"time"
@@ -162,12 +163,9 @@ func (s *authService) Register(ctx context.Context, name, username, email, passw
 }
 
 func (s *authService) GoogleLogin(ctx context.Context, idToken string) (string, *domain.User, error) {
-	// 1. Verify the token with Google. Con GOOGLE_CLIENT_ID vacío, idtoken.Validate NO revisa la audiencia y aceptaba
-	// un token emitido para cualquier otra app: sin audiencias configuradas no se acepta ninguno.
+	// 1. Verify the token with Google. Con una audiencia vacía, idtoken.Validate NO la revisa y aceptaba un token
+	// emitido para cualquier otra app: siempre se valida contra al menos un client ID (ver googleAudiences).
 	audiences := googleAudiences()
-	if len(audiences) == 0 {
-		return "", nil, errors.New("invalid google token")
-	}
 	var payload *idtoken.Payload
 	var err error
 	for _, audience := range audiences {
@@ -197,16 +195,34 @@ func (s *authService) GoogleLogin(ctx context.Context, idToken string) (string, 
 	return tokenString, user, nil
 }
 
-// googleAudiences son los client IDs de Google aceptados: GOOGLE_CLIENT_ID y, opcionalmente, otros separados por
-// coma en GOOGLE_CLIENT_IDS (por ejemplo, el client de iOS si algún día el token llega con esa audiencia).
+// DefaultGoogleClientID es el client ID web de Google de root (el mismo que usan la web, iOS y Android como
+// serverClientId: los tokens llegan con esta audiencia). No es secreto: está en el código de la web. Se usa si
+// GOOGLE_CLIENT_ID no está configurado, para que el login con Google siga andando y revise la audiencia igual.
+const DefaultGoogleClientID = "964994558509-vbrduu76ftkdq80ms9f464ol3cujbgp3.apps.googleusercontent.com"
+
+// googleAudiences son los client IDs de Google aceptados: GOOGLE_CLIENT_ID (o DefaultGoogleClientID si falta) y,
+// opcionalmente, otros separados por coma en GOOGLE_CLIENT_IDS (por ejemplo, el client de iOS si algún día el
+// token llega con esa audiencia).
 func googleAudiences() []string {
-	var audiences []string
-	for _, raw := range append([]string{os.Getenv("GOOGLE_CLIENT_ID")}, strings.Split(os.Getenv("GOOGLE_CLIENT_IDS"), ",")...) {
-		if audience := strings.TrimSpace(raw); audience != "" {
+	primary := strings.TrimSpace(os.Getenv("GOOGLE_CLIENT_ID"))
+	if primary == "" {
+		primary = DefaultGoogleClientID
+	}
+	audiences := []string{primary}
+	for _, raw := range strings.Split(os.Getenv("GOOGLE_CLIENT_IDS"), ",") {
+		if audience := strings.TrimSpace(raw); audience != "" && audience != primary {
 			audiences = append(audiences, audience)
 		}
 	}
 	return audiences
+}
+
+// LogGoogleLoginConfig deja en el log de arranque con qué client IDs se valida el login con Google.
+func LogGoogleLoginConfig() {
+	if strings.TrimSpace(os.Getenv("GOOGLE_CLIENT_ID")) == "" {
+		log.Printf("ℹ️ GOOGLE_CLIENT_ID no está configurado: el login con Google valida contra el client ID web por defecto (%s)", DefaultGoogleClientID)
+	}
+	log.Printf("Login con Google: audiencias aceptadas %v", googleAudiences())
 }
 
 // issueSession firma el JWT de root para la cuenta (login con Google o Apple), con su versión de sesión vigente.

@@ -14,7 +14,17 @@ func TestGoogleAudiences(t *testing.T) {
 	}
 }
 
-// Sin client ID configurado, idtoken.Validate no revisa la audiencia: el login tiene que rechazar todo.
+// Sin GOOGLE_CLIENT_ID se valida contra el client ID web de root (nunca contra una audiencia vacía, que
+// idtoken.Validate no revisa).
+func TestGoogleAudiencesDefault(t *testing.T) {
+	t.Setenv("GOOGLE_CLIENT_ID", "")
+	t.Setenv("GOOGLE_CLIENT_IDS", DefaultGoogleClientID+",ios.apps")
+	if got := googleAudiences(); !reflect.DeepEqual(got, []string{DefaultGoogleClientID, "ios.apps"}) {
+		t.Fatalf("googleAudiences() = %v", got)
+	}
+}
+
+// Un token que no es de Google se rechaza igual sin GOOGLE_CLIENT_ID.
 func TestGoogleLoginWithoutClientIDRejects(t *testing.T) {
 	t.Setenv("GOOGLE_CLIENT_ID", "")
 	t.Setenv("GOOGLE_CLIENT_IDS", "")
