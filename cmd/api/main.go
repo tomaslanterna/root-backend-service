@@ -308,6 +308,7 @@ func main() {
 
 	// 3. Inicialización de Servicios
 	authService := auth.NewAuthService(userRepo, sessionCache)
+	authService.SetEmailVerifier(recoveryRepo)
 	auth.LogGoogleLoginConfig()
 	// Sign in with Apple: APPLE_CLIENT_IDS (bundle id y, si hay login web, el Services ID), APPLE_TEAM_ID,
 	// APPLE_KEY_ID y la clave .p8 (APPLE_PRIVATE_KEY_PATH o APPLE_PRIVATE_KEY), para revocar el acceso al borrar la cuenta.
