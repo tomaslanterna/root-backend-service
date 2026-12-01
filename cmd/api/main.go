@@ -333,6 +333,8 @@ func main() {
 	transferService := coreServices.NewTransferService(transferRepo, chatRepo, messageRepo, notificationService)
 	surveyService := survey.NewSurveyService(surveyRepo)
 	communityService := community.NewCommunityService(communityRepo)
+	community.UseModerator(communityService, contentModerator)
+	communityWallService := coreServices.NewCommunityWallService(postgres.NewCommunityWallRepository(db), communityRepo, contentModerator, notificationService)
 	matchService := coreServices.NewMatchService(matchRepo, notificationService)
 	danceService := coreServices.NewDanceService(danceRepo, eventRepo)
 	tempCrewService := coreServices.NewTempCrewService(tempCrewRepo)
@@ -442,7 +444,9 @@ func main() {
 		// Afters y "Mandanos tu evento" (AFTERS.md).
 		AfterHandler:           handlers.NewAfterHandler(afterService, s3Service),
 		EventSubmissionHandler: handlers.NewEventSubmissionHandler(eventSubmissionService, s3Service),
-		ViewerAccess:           viewerAccessRepo,
+		// Muro de comunidades.
+		CommunityWallHandler: handlers.NewCommunityWallHandler(communityWallService, s3Service),
+		ViewerAccess:         viewerAccessRepo,
 	})
 
 	// 6. Configuración y Arranque del Servidor HTTP

@@ -239,3 +239,48 @@ func TestTempCrewEventListIsPublicButPersonalizedWithJWT(t *testing.T) {
 		t.Fatalf("viewer comes from the JWT: %q", svc.userID)
 	}
 }
+
+// Crear una crew temporal o pedir entrar a una pide identidad verificada: sin verificar, 403 kyc_required y no se
+// llega al servicio. Las demás acciones (cancelar mi solicitud, aceptar/rechazar como host) no cambian.
+func TestTempCrewCreateAndJoinRequireKyc(t *testing.T) {
+	t.Setenv("JWT_SECRET", "afters-test-secret")
+	newRouter := func(svc *fakeTempCrewService) http.Handler {
+		return NewRouter(RouterConfig{
+			TempCrewHandler: NewTempCrewHandler(svc),
+			ViewerAccess: accessFake{
+				unverifiedUser: {IsKycVerified: false, Dob: "1990-01-01", Role: "USER"},
+				verifiedUser:   {IsKycVerified: true, Dob: "1990-01-01", Role: "USER"},
+			},
+		})
+	}
+	for _, ep := range []struct{ path, body string }{
+		{"/v1/events/ev/temp-crews", `{"name":"Los del fondo","capacity":5,"plan":"Previa"}`},
+		{"/v1/crews/c/join-requests", `{"message":"Voy solo"}`},
+	} {
+		t.Run(ep.path, func(t *testing.T) {
+			send := func(svc *fakeTempCrewService, user string) *httptest.ResponseRecorder {
+				req := httptest.NewRequest(http.MethodPost, ep.path, strings.NewReader(ep.body))
+				req.Header.Set("Content-Type", "application/json")
+				if user != "" {
+					req.Header.Set("Authorization", "Bearer "+testJWT(t, user))
+				}
+				rec := httptest.NewRecorder()
+				newRouter(svc).ServeHTTP(rec, req)
+				return rec
+			}
+
+			svc := &fakeTempCrewService{}
+			rec := send(svc, unverifiedUser)
+			if rec.Code != http.StatusForbidden || decodeAPIError(t, rec).Code != "kyc_required" || svc.userID != "" {
+				t.Fatalf("unverified: want 403 kyc_required without reaching the service, got %d %s (service user %q)", rec.Code, rec.Body.String(), svc.userID)
+			}
+			if rec := send(&fakeTempCrewService{}, ""); rec.Code != http.StatusUnauthorized {
+				t.Fatalf("anonymous: want 401, got %d", rec.Code)
+			}
+			svc = &fakeTempCrewService{}
+			if rec := send(svc, verifiedUser); rec.Code >= 300 || svc.userID != verifiedUser {
+				t.Fatalf("verified: want it to reach the service, got %d %s", rec.Code, rec.Body.String())
+			}
+		})
+	}
+}

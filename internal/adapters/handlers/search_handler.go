@@ -42,8 +42,8 @@ func (h *SearchHandler) Search(w http.ResponseWriter, r *http.Request) {
 
 	switch res := results.(type) {
 	case []domain.Event:
-		// Event banners are stored as S3 keys; clients need loadable URLs.
-		resolveEventImages(r.Context(), h.s3Service, res)
+		// Nombre en mayúsculas y banners como URLs cargables, igual que el resto de los endpoints de eventos.
+		decorateEvents(r.Context(), h.s3Service, res)
 	case []domain.User:
 		// Search is public: never expose email, dob, document, role or follower ID lists.
 		results = domain.PublicUsers(res)

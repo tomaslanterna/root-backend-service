@@ -181,6 +181,8 @@ func (h *CommunityHandler) GetPromotedEvents(w http.ResponseWriter, r *http.Requ
 	if events == nil {
 		events = []domain.Event{}
 	}
+	// Mismo formato que el resto de los eventos (nombre en mayúsculas). Este handler no firma imágenes.
+	decorateEvents(r.Context(), nil, events)
 	respondWithJSON(w, http.StatusOK, map[string]interface{}{
 		"data": events,
 	})
@@ -207,6 +209,8 @@ func (h *CommunityHandler) UpdatePromotedEvents(w http.ResponseWriter, r *http.R
 	if events == nil {
 		events = []domain.Event{}
 	}
+	// Mismo formato que el resto de los eventos (nombre en mayúsculas). Este handler no firma imágenes.
+	decorateEvents(r.Context(), nil, events)
 	respondWithJSON(w, http.StatusOK, map[string]interface{}{
 		"data": events,
 	})

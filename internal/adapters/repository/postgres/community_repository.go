@@ -8,6 +8,8 @@ import (
 	"root-backend-service/internal/core/domain"
 	"root-backend-service/internal/core/ports"
 	"strings"
+
+	"github.com/google/uuid"
 )
 
 type communityRepository struct {
@@ -105,6 +107,8 @@ func (r *communityRepository) InitSchema(ctx context.Context) error {
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_community_promoted_events_comm ON community_promoted_events (community_id, display_order ASC, added_at DESC)`,
 	}
+	// Muro: publicaciones de los miembros, reacciones con emoji y orden de comentarios.
+	statements = append(statements, communityWallSchema()...)
 	for _, statement := range statements {
 		if _, err := tx.ExecContext(ctx, statement); err != nil {
 			return fmt.Errorf("initialize community schema: %w", err)
@@ -116,9 +120,8 @@ func (r *communityRepository) InitSchema(ctx context.Context) error {
 			id, name, slug, category, zone, pr_owner_id, country_id,
 			cover_image_url, description, created_at, is_active
 		) VALUES
-			(gen_random_uuid(), 'Electrónica', 'electronica', 'electrónica', NULL, NULL, 'UY', '', 'Para quienes viven la electrónica, sus fechas, artistas y novedades.', NOW(), TRUE),
-			(gen_random_uuid(), 'Cachengue', 'cachengue', 'cachengue', NULL, NULL, 'UY', '', 'La comunidad para descubrir fiestas, fechas y novedades de cachengue.', NOW(), TRUE),
-			(gen_random_uuid(), 'Reggaetón', 'reggaeton', 'reggaetón', NULL, NULL, 'UY', '', 'Fechas, anuncios y novedades para quienes disfrutan del reggaetón.', NOW(), TRUE)
+			-- Cachengue y Reggaetón se sacaron (2026-11-30): no volver a sembrarlas.
+			(gen_random_uuid(), 'Electrónica', 'electronica', 'electrónica', NULL, NULL, 'UY', '', 'Para quienes viven la electrónica, sus fechas, artistas y novedades.', NOW(), TRUE)
 		ON CONFLICT (LOWER(slug)) DO UPDATE SET
 			is_active = TRUE,
 			zone = CASE WHEN communities.zone = 'Uruguay' THEN NULL ELSE communities.zone END
@@ -140,7 +143,9 @@ func communitySelect() string {
 			c.created_at, COALESCE(mc.members_count, 0),
 			(vm.user_id IS NOT NULL),
 			COALESCE((
-				EXISTS (SELECT 1 FROM users viewer WHERE viewer.id::text = $1 AND (UPPER(viewer.role) = 'ADMIN' OR UPPER(viewer.role) = 'RRPP'))
+				-- Gestiona la comunidad su dueño, sus managers o un ADMIN de la plataforma. El rol RRPP global no alcanza:
+				-- un RRPP solo gestiona las comunidades que son suyas.
+				EXISTS (SELECT 1 FROM users viewer WHERE viewer.id::text = $1 AND UPPER(viewer.role) = 'ADMIN')
 				OR EXISTS (
 					SELECT 1 FROM users owner_user
 					WHERE owner_user.id = c.pr_owner_id AND owner_user.id::text = $1
@@ -151,8 +156,8 @@ func communitySelect() string {
 				)
 			), FALSE),
 			c.is_active, COALESCE(vm.muted, FALSE),
-			(SELECT COUNT(*)::int FROM posts unread WHERE unread.community_id = c.id
-			 AND vm.user_id IS NOT NULL AND (unread.timestamp, unread.id) >
+			(SELECT COUNT(*)::int FROM posts unread WHERE unread.community_id = c.id AND NOT unread.is_wall_post
+			 AND unread.hidden_at IS NULL AND vm.user_id IS NOT NULL AND (unread.timestamp, unread.id) >
 			 (COALESCE(vm.last_read_at, vm.joined_at), COALESCE(vm.last_read_post_id, 'ffffffff-ffff-ffff-ffff-ffffffffffff'::uuid))),
 			contact.id, COALESCE(contact.name, ''), COALESCE(contact.username, ''), COALESCE(contact.avatar_url, '')
 		FROM communities c
@@ -353,7 +358,8 @@ func (r *communityRepository) CanPublish(ctx context.Context, communityID, userI
 	var exists, allowed bool
 	err := r.db.QueryRowContext(ctx, `
 		SELECT TRUE, COALESCE((
-			EXISTS (SELECT 1 FROM users u WHERE u.id::text = $2 AND (UPPER(u.role) = 'ADMIN' OR UPPER(u.role) = 'RRPP'))
+			-- Mismo criterio que communitySelect: dueño, managers o ADMIN (no cualquier RRPP).
+			EXISTS (SELECT 1 FROM users u WHERE u.id::text = $2 AND UPPER(u.role) = 'ADMIN')
 			OR EXISTS (
 				SELECT 1 FROM users owner_user
 				WHERE owner_user.id = c.pr_owner_id AND owner_user.id::text = $2
@@ -372,4 +378,64 @@ func (r *communityRepository) CanPublish(ctx context.Context, communityID, userI
 		return false, false, fmt.Errorf("check community publish permission: %w", err)
 	}
 	return exists, allowed, nil
+}
+
+// slugAttempts: cuántas variantes del slug (nombre, nombre-2, …) se prueban antes de agregarle un sufijo al azar.
+const slugAttempts = 20
+
+func (r *communityRepository) CreateCommunity(ctx context.Context, ownerID string, input domain.CreateCommunityInput) (string, error) {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", fmt.Errorf("begin create community transaction: %w", err)
+	}
+	defer tx.Rollback()
+
+	// Crear comunidades es de los RRPP (y ADMIN): quien la crea queda como su dueño y es quien la gestiona.
+	var role string
+	err = tx.QueryRowContext(ctx, `SELECT UPPER(COALESCE(role, '')) FROM users WHERE id::text = $1`, ownerID).Scan(&role)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", domain.ErrCommunityForbidden
+	}
+	if err != nil {
+		return "", fmt.Errorf("check community creator role: %w", err)
+	}
+	if role != "RRPP" && role != "ADMIN" {
+		return "", domain.ErrCommunityForbidden
+	}
+
+	base := domain.CommunitySlug(input.Name)
+	if base == "" {
+		return "", domain.ErrCommunityInvalid
+	}
+	var communityID string
+	for attempt := 1; attempt <= slugAttempts+1 && communityID == ""; attempt++ {
+		slug := base
+		switch {
+		case attempt > slugAttempts:
+			slug = base + "-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:6]
+		case attempt > 1:
+			slug = fmt.Sprintf("%s-%d", base, attempt)
+		}
+		// Si el slug ya existe no inserta nada (y no aborta la transacción): se prueba el siguiente.
+		err = tx.QueryRowContext(ctx, `
+			INSERT INTO communities (id, name, slug, category, zone, pr_owner_id, country_id, cover_image_url, description, created_at, is_active)
+			VALUES (gen_random_uuid(), $1, $2, $3, NULLIF($4, ''), $5::uuid, $6, '', $7, NOW(), TRUE)
+			ON CONFLICT DO NOTHING
+			RETURNING id::text`,
+			input.Name, slug, input.Category, input.Zone, ownerID, input.CountryID, input.Description,
+		).Scan(&communityID)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return "", fmt.Errorf("insert community: %w", err)
+		}
+	}
+	if communityID == "" {
+		return "", fmt.Errorf("insert community: no free slug for %q", base)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO community_members (community_id, user_id, joined_at) VALUES ($1::uuid, $2::uuid, NOW()) ON CONFLICT (community_id, user_id) DO NOTHING`, communityID, ownerID); err != nil {
+		return "", fmt.Errorf("add community owner as member: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return "", fmt.Errorf("commit create community: %w", err)
+	}
+	return communityID, nil
 }
