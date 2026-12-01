@@ -115,6 +115,8 @@ type CommunityRepository interface {
 	InitSchema(ctx context.Context) error
 	GetCommunities(ctx context.Context, filter domain.CommunityFilter, currentUserID string) ([]domain.Community, int, error)
 	GetCommunityByIDOrSlug(ctx context.Context, identifier string, currentUserID string) (*domain.Community, error)
+	// CreateCommunity crea la comunidad con ownerID como dueño y primer miembro. Solo RRPP o ADMIN (si no, ErrCommunityForbidden).
+	CreateCommunity(ctx context.Context, ownerID string, input domain.CreateCommunityInput) (communityID string, err error)
 	JoinCommunity(ctx context.Context, communityID, userID string) (membersCount int, err error)
 	LeaveCommunity(ctx context.Context, communityID, userID string) (membersCount int, err error)
 	GetUserCommunities(ctx context.Context, username, currentUserID string) ([]domain.Community, error)
@@ -154,3 +156,17 @@ type DanceRepository interface {
 	GetEventLiveRanking(ctx context.Context, eventID string) (map[string]interface{}, error)
 }
 
+// CommunityWallRepository guarda el muro de las comunidades (ver domain/community_wall.go).
+// Los métodos sobre una publicación devuelven domain.ErrCommunityTargetNotFound si no es de esa comunidad,
+// está oculta o hay un bloqueo entre quien mira y quien la escribió.
+type CommunityWallRepository interface {
+	ListWallPosts(ctx context.Context, communityID, viewerID string, limit, offset int) ([]domain.WallPost, int, error)
+	GetWallPost(ctx context.Context, communityID, postID, viewerID string) (*domain.WallPost, error)
+	// CreateWallPost guarda el texto como anuncio (announcement=true) o como publicación de un miembro y devuelve su id.
+	CreateWallPost(ctx context.Context, communityID, authorID, content string, announcement bool) (string, error)
+	ToggleWallLike(ctx context.Context, communityID, postID, userID string) (liked bool, count int, err error)
+	ToggleWallReaction(ctx context.Context, communityID, postID, userID, emoji string) ([]domain.WallReaction, error)
+	// ListWallComments devuelve los comentarios del más viejo al más nuevo, sin los de personas bloqueadas.
+	ListWallComments(ctx context.Context, communityID, postID, viewerID string, limit, offset int) ([]domain.EventComment, int, error)
+	CreateWallComment(ctx context.Context, communityID, postID, authorID, content string) (*domain.EventComment, error)
+}

@@ -103,7 +103,7 @@ func (r *postRepository) GetFollowingPosts(ctx context.Context, userID string, l
 		FROM posts p
 		LEFT JOIN users u ON p.author_id = u.id
 		JOIN users viewer ON viewer.id::text = $1
-		WHERE p.author_id::text = ANY(COALESCE(viewer.following, '{}'::text[])) AND p.hidden_at IS NULL
+		WHERE p.author_id::text = ANY(COALESCE(viewer.following, '{}'::text[])) AND p.hidden_at IS NULL AND NOT p.is_wall_post
 		ORDER BY p.timestamp DESC
 		LIMIT $2 OFFSET $3
 	`
@@ -239,7 +239,7 @@ func (r *postRepository) ToggleLike(ctx context.Context, postID, userID string) 
 
 func (r *postRepository) GetCommunityPosts(ctx context.Context, communityID string, limit, offset int) ([]domain.Post, int, error) {
 	var total int
-	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM posts WHERE community_id::text = $1 AND hidden_at IS NULL`, communityID).Scan(&total); err != nil {
+	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM posts WHERE community_id::text = $1 AND hidden_at IS NULL AND NOT is_wall_post`, communityID).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("count community announcements: %w", err)
 	}
 
@@ -249,7 +249,8 @@ func (r *postRepository) GetCommunityPosts(ctx context.Context, communityID stri
 			COALESCE(u.name, ''), COALESCE(u.avatar_url, ''), COALESCE(u.is_kyc_verified, false), COALESCE(u.username, '')
 		FROM posts p
 		LEFT JOIN users u ON p.author_id = u.id
-		WHERE p.community_id::text = $1 AND p.hidden_at IS NULL
+		-- Solo anuncios: las publicaciones de los miembros en el muro salen por /communities/{id}/wall.
+		WHERE p.community_id::text = $1 AND p.hidden_at IS NULL AND NOT p.is_wall_post
 		ORDER BY p.is_pinned DESC, p.timestamp DESC, p.id DESC
 		LIMIT $2 OFFSET $3`, communityID, limit, offset)
 	if err != nil {
