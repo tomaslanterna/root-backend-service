@@ -53,6 +53,7 @@ func TestPostVisibilityPostgres(t *testing.T) {
 		`CREATE TABLE posts(id UUID PRIMARY KEY, author_id UUID REFERENCES users(id), event_id UUID, community_id UUID, title TEXT,
 			content TEXT, long_content TEXT, header_image_url TEXT, timestamp TIMESTAMPTZ DEFAULT NOW(), is_featured BOOLEAN DEFAULT FALSE, hidden_at TIMESTAMPTZ)`,
 		`CREATE TABLE user_blocks(blocker_id UUID, blocked_id UUID, PRIMARY KEY(blocker_id, blocked_id))`,
+		`CREATE TABLE post_likes(post_id UUID NOT NULL, user_id UUID NOT NULL, created_at TIMESTAMPTZ DEFAULT now(), PRIMARY KEY(post_id, user_id))`,
 		`CREATE TABLE comments(id UUID PRIMARY KEY, target_type TEXT, target_id UUID, author_id UUID REFERENCES users(id), content TEXT, timestamp TIMESTAMPTZ)`,
 	} {
 		if _, err := db.ExecContext(ctx, stmt); err != nil {
