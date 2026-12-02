@@ -13,7 +13,16 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
+
+// MaxPrivateURLExpiry es lo máximo que dura una URL firmada de un archivo privado (KYC).
+const MaxPrivateURLExpiry = 15 * time.Minute
+
+// IsPrivateKey indica si la key es de un archivo que nunca debe ser público (documentos y selfies de KYC).
+func IsPrivateKey(key string) bool {
+	return strings.HasPrefix(strings.TrimLeft(key, "/"), "kyc/")
+}
 
 type S3Service interface {
 	UploadToS3(ctx context.Context, file io.Reader, key string, contentType string) (string, error)
@@ -87,11 +96,15 @@ func (s *s3ServiceImpl) UploadToS3(ctx context.Context, file io.Reader, key stri
 		ContentType: aws.String(contentType),
 	}
 
-	// Asignar Cache-Control inmutable (1 año) para imágenes y assets estáticos públicos
-	if strings.HasPrefix(contentType, "image/") ||
+	if IsPrivateKey(key) {
+		// Documentos y selfies de KYC: cifrados en reposo y sin caché en navegadores ni CDN.
+		input.CacheControl = aws.String("private, no-store")
+		input.ServerSideEncryption = types.ServerSideEncryptionAes256
+	} else if strings.HasPrefix(contentType, "image/") ||
 		strings.HasPrefix(key, "events/") ||
 		strings.HasPrefix(key, "posts/") ||
 		strings.HasPrefix(key, "avatars/") {
+		// Cache-Control inmutable (1 año) para imágenes y assets estáticos públicos
 		input.CacheControl = aws.String("public, max-age=31536000, immutable")
 	}
 
@@ -107,6 +120,21 @@ func (s *s3ServiceImpl) UploadToS3(ctx context.Context, file io.Reader, key stri
 func (s *s3ServiceImpl) GenerateViewUrl(ctx context.Context, key string, expiresIn time.Duration) (string, error) {
 	if key == "" {
 		return "", fmt.Errorf("key cannot be empty")
+	}
+
+	// Los archivos privados (KYC) nunca salen por el CDN ni quedan en caché: URL firmada y corta.
+	if IsPrivateKey(key) {
+		if expiresIn <= 0 || expiresIn > MaxPrivateURLExpiry {
+			expiresIn = MaxPrivateURLExpiry
+		}
+		request, err := s.presignClient.PresignGetObject(ctx, &s3.GetObjectInput{
+			Bucket: aws.String(s.bucketName),
+			Key:    aws.String(strings.TrimLeft(key, "/")),
+		}, s3.WithPresignExpires(expiresIn))
+		if err != nil {
+			return "", fmt.Errorf("couldn't get presigned URL: %w", err)
+		}
+		return request.URL, nil
 	}
 
 	// 1. Si hay un CDN / CloudFront configurado, devolver URL estática permanente sin firmas
