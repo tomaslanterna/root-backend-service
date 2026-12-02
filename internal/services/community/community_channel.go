@@ -75,6 +75,9 @@ func (s *communityService) SendCommunityMessage(ctx context.Context, communityID
 		}
 	}
 
+	if err := s.moderate(ctx, content); err != nil {
+		return nil, err
+	}
 	return s.repo.SendCommunityMessage(ctx, c.ID, userID, content)
 }
 

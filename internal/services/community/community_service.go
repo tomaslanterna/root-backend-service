@@ -24,6 +24,19 @@ func UseModerator(service ports.CommunityService, moderator ports.ContentModerat
 	}
 }
 
+// moderate revisa con el filtro de contenido los mensajes del canal (en modo chat abierto los ve toda la
+// comunidad). Sin moderador no revisa.
+func (s *communityService) moderate(ctx context.Context, parts ...string) error {
+	if s.moderator == nil {
+		return nil
+	}
+	text := strings.TrimSpace(strings.Join(parts, "\n"))
+	if text == "" {
+		return nil
+	}
+	return s.moderator.ValidateContent(ctx, text)
+}
+
 // CreateCommunity: un RRPP (o ADMIN) crea una comunidad y queda como su dueño y primer miembro.
 func (s *communityService) CreateCommunity(ctx context.Context, ownerID string, input domain.CreateCommunityInput) (*domain.Community, error) {
 	if ownerID == "" {

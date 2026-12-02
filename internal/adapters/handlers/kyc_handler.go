@@ -1,6 +1,8 @@
 package handlers
 
 import (
+	"strings"
+	"log"
 	"bytes"
 	"encoding/json"
 	"fmt"
@@ -129,6 +131,10 @@ func (h *KycHandler) UploadDocument(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if !kycSessionEditable(session.Status) {
+		respondWithJSON(w, http.StatusConflict, map[string]string{"error": "Esta verificación ya se envió"})
+		return
+	}
 	sessionID := session.ID
 
 	if err := r.ParseMultipartForm(10 << 20); err != nil {
@@ -196,6 +202,10 @@ func (h *KycHandler) UploadFace(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if !kycSessionEditable(session.Status) {
+		respondWithJSON(w, http.StatusConflict, map[string]string{"error": "Esta verificación ya se envió"})
+		return
+	}
 	sessionID := session.ID
 
 	if err := r.ParseMultipartForm(10 << 20); err != nil {
@@ -237,6 +247,34 @@ func (h *KycHandler) UploadFace(w http.ResponseWriter, r *http.Request) {
 	respondWithJSON(w, http.StatusOK, resp)
 }
 
+// kycSessionEditable: solo una sesión que todavía no se envió acepta fotos nuevas o un envío.
+func kycSessionEditable(status string) bool {
+	return status == "CREATED" || status == "DOCUMENT_UPLOADED" || status == "FACE_UPLOADED"
+}
+
+// kycDigits deja solo los dígitos ("1.234.567-8" → "12345678").
+func kycDigits(value string) string {
+	var b strings.Builder
+	for _, r := range value {
+		if r >= '0' && r <= '9' {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// kycSameDocument compara el documento registrado con el leído. Sin documento registrado no hay con qué comparar.
+func kycSameDocument(expected, extracted string) bool {
+	expected = kycDigits(expected)
+	return expected == "" || expected == kycDigits(extracted)
+}
+
+// kycSameCountry compara el país registrado (ISO alfa-2) con el del documento. Sin país registrado no hay con qué comparar.
+func kycSameCountry(expected, extracted string) bool {
+	expected = strings.TrimSpace(expected)
+	return expected == "" || strings.EqualFold(expected, strings.TrimSpace(extracted))
+}
+
 // SubmitSession triggers the evaluation
 func (h *KycHandler) SubmitSession(w http.ResponseWriter, r *http.Request) {
 	session, ok := h.ownedSession(w, r)
@@ -245,8 +283,18 @@ func (h *KycHandler) SubmitSession(w http.ResponseWriter, r *http.Request) {
 	}
 	sessionID := session.ID
 
+	// Antes se podía enviar cualquier sesión, en cualquier estado: sin fotos, ya aprobada o ya rechazada, cuantas
+	// veces se quisiera (cada envío es una llamada a Gemini, y reintentar hasta que el puntaje pase de 90).
+	if !kycSessionEditable(session.Status) || session.DocFrontURL == "" || session.FaceURL == "" {
+		respondWithJSON(w, http.StatusConflict, map[string]string{"error": "La verificación no está lista para enviarse"})
+		return
+	}
+
 	session.Status = "PROCESSING"
-	h.repo.UpdateSession(r.Context(), session)
+	if err := h.repo.UpdateSession(r.Context(), session); err != nil {
+		respondWithJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to update session in DB"})
+		return
+	}
 
 	// Fetch expected user data
 	expectedName := ""
@@ -269,18 +317,22 @@ func (h *KycHandler) SubmitSession(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		session.Status = "REJECTED"
 		session.FailureReason = err.Error()
-		h.repo.UpdateSession(r.Context(), session)
-
-		respondWithJSON(w, http.StatusInternalServerError, map[string]string{"error": "Error analizando identidad", "reason": err.Error()})
+		if errUpdate := h.repo.UpdateSession(r.Context(), session); errUpdate != nil {
+			log.Printf("kyc submit %s: saving rejection: %v", sessionID, errUpdate)
+		}
+		// El motivo queda en la base y en el log; al cliente no le llega el error interno (S3, Gemini, JSON).
+		log.Printf("kyc submit %s: %v", sessionID, err)
+		respondWithJSON(w, http.StatusInternalServerError, map[string]string{"error": "Error analizando identidad"})
 		return
 	}
 
-	if result.MatchScore >= 90 {
+	// El puntaje lo decide el modelo, pero el número de documento y el país se comparan acá: no alcanza con que el
+	// modelo "diga" que coinciden (lo puede inducir un texto en la foto o en los datos del perfil).
+	approved := result.MatchScore >= 90 &&
+		kycSameDocument(expectedDocID, result.ExtractedData.DocumentNumber) &&
+		kycSameCountry(expectedCountry, result.ExtractedData.Country)
+	if approved {
 		session.Status = "APPROVED"
-		// Update user profile!
-		if h.userRepo != nil {
-			h.userRepo.UpdateUserKycStatus(r.Context(), session.UserID, true, result.ExtractedData.Country)
-		}
 	} else {
 		session.Status = "FAILED"
 	}
@@ -288,7 +340,18 @@ func (h *KycHandler) SubmitSession(w http.ResponseWriter, r *http.Request) {
 
 	extractedJSON, _ := json.Marshal(result.ExtractedData)
 	session.ExtractedData = string(extractedJSON)
-	h.repo.UpdateSession(r.Context(), session)
+	if err := h.repo.UpdateSession(r.Context(), session); err != nil {
+		respondWithJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to update session in DB"})
+		return
+	}
+	if approved && h.userRepo != nil {
+		// Antes se ignoraba el error: la app decía "verificado" y el perfil seguía sin verificar.
+		if err := h.userRepo.UpdateUserKycStatus(r.Context(), session.UserID, true, result.ExtractedData.Country); err != nil {
+			log.Printf("kyc submit %s: marking user verified: %v", sessionID, err)
+			respondWithJSON(w, http.StatusInternalServerError, map[string]string{"error": "No se pudo guardar la verificación"})
+			return
+		}
+	}
 	if h.notifications != nil {
 		approved := session.Status == "APPROVED"
 		title, body := "Verificación pendiente", "No pudimos verificar tu identidad. Revisá los datos e intentá nuevamente."

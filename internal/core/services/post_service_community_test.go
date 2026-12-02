@@ -13,10 +13,10 @@ type postRepositoryForCommunityStub struct {
 	created *domain.Post
 }
 
-func (s *postRepositoryForCommunityStub) GetGlobalPosts(context.Context, int, int) ([]domain.Post, error) {
+func (s *postRepositoryForCommunityStub) GetGlobalPosts(context.Context, string, int, int) ([]domain.Post, error) {
 	return nil, nil
 }
-func (s *postRepositoryForCommunityStub) GetFeaturedPosts(context.Context, int, int) ([]domain.Post, error) {
+func (s *postRepositoryForCommunityStub) GetFeaturedPosts(context.Context, string, int, int) ([]domain.Post, error) {
 	return nil, nil
 }
 func (s *postRepositoryForCommunityStub) GetFollowingPosts(context.Context, string, int, int) ([]domain.Post, error) {
@@ -110,7 +110,7 @@ func TestGenericCommunityPostCannotBypassPublishingPermission(t *testing.T) {
 }
 
 func TestCreatePostAllowsImageWithoutContentOrTitle(t *testing.T) {
-	imageURL := "posts/photo_123.jpg"
+	imageURL := "posts/user-1/photo_123.jpg"
 	postRepository := &postRepositoryForCommunityStub{}
 	service := NewPostService(postRepository, &communityRepositoryForPostStub{canPublish: true})
 
@@ -137,7 +137,7 @@ func TestCreatePostAllowsImageWithoutContentOrTitle(t *testing.T) {
 }
 
 func TestCreateCommunityAnnouncementAllowsImageWithoutContentOrTitle(t *testing.T) {
-	imageURL := "announcements/flyer.jpg"
+	imageURL := "posts/rrpp-1/flyer.jpg"
 	postRepository := &postRepositoryForCommunityStub{}
 	service := NewPostService(postRepository, &communityRepositoryForPostStub{canPublish: true})
 

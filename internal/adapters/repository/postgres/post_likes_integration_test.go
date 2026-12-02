@@ -65,8 +65,10 @@ func TestToggleLikePostgresIntegration(t *testing.T) {
 	}
 	userID, postID := uuid.NewString(), uuid.NewString()
 	for _, statement := range []string{
-		`CREATE TABLE users(id UUID PRIMARY KEY)`,
-		`CREATE TABLE posts(id UUID PRIMARY KEY)`,
+		// Columnas que usa la condición de visibilidad de los posts (postVisibleSQL).
+		`CREATE TABLE users(id UUID PRIMARY KEY, is_private BOOLEAN, followers TEXT[], suspended_at TIMESTAMPTZ)`,
+		`CREATE TABLE posts(id UUID PRIMARY KEY, author_id UUID REFERENCES users(id), community_id UUID, hidden_at TIMESTAMPTZ)`,
+		`CREATE TABLE user_blocks(blocker_id UUID NOT NULL, blocked_id UUID NOT NULL, PRIMARY KEY(blocker_id, blocked_id))`,
 	} {
 		if _, err := db.ExecContext(ctx, statement); err != nil {
 			t.Fatal(err)
@@ -75,7 +77,7 @@ func TestToggleLikePostgresIntegration(t *testing.T) {
 	if _, err := db.ExecContext(ctx, `INSERT INTO users(id) VALUES ($1)`, userID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.ExecContext(ctx, `INSERT INTO posts(id) VALUES ($1)`, postID); err != nil {
+	if _, err := db.ExecContext(ctx, `INSERT INTO posts(id, author_id) VALUES ($1, $2)`, postID, userID); err != nil {
 		t.Fatal(err)
 	}
 

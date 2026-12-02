@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"root-backend-service/internal/core/domain"
@@ -165,7 +166,12 @@ func (h *PostHandler) LikePost(w http.ResponseWriter, r *http.Request) {
 
 	liked, count, err := h.postService.ToggleLike(r.Context(), postID, userID)
 	if err != nil {
-		respondWithError(w, http.StatusInternalServerError, "Error al procesar me gusta: "+err.Error())
+		if err.Error() == "post not found" {
+			respondWithError(w, http.StatusNotFound, "Post no encontrado")
+			return
+		}
+		// Antes devolvía el error crudo de PostgreSQL al cliente.
+		respondWithInternalError(w, r, "Error al procesar me gusta", err)
 		return
 	}
 
@@ -250,8 +256,14 @@ func (h *PostHandler) CreatePost(w http.ResponseWriter, r *http.Request) {
 		EventID        string `json:"event_id"`
 	}
 
+	// Sin tope, un post podía traer megas de texto (y mandarlos enteros al moderador de Gemini).
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		respondWithError(w, http.StatusBadRequest, "Invalid request payload")
+		return
+	}
+	if utf8.RuneCountInString(req.Title) > 300 || utf8.RuneCountInString(req.Content) > 5000 || utf8.RuneCountInString(req.LongContent) > 20000 {
+		respondWithError(w, http.StatusBadRequest, "El post es demasiado largo")
 		return
 	}
 
@@ -368,7 +380,8 @@ func (h *PostHandler) CreateCommunityAnnouncement(w http.ResponseWriter, r *http
 			respondWithError(w, http.StatusNotFound, "Comunidad no encontrada")
 		case errors.Is(err, domain.ErrCommunityForbidden):
 			respondWithError(w, http.StatusForbidden, "No tenés permiso para publicar en esta comunidad")
-		case strings.Contains(err.Error(), "cannot exceed"), strings.Contains(err.Error(), "must have"):
+		case strings.Contains(err.Error(), "cannot exceed"), strings.Contains(err.Error(), "must have"),
+			err.Error() == "invalid post image":
 			respondWithError(w, http.StatusBadRequest, err.Error())
 		default:
 			respondWithError(w, http.StatusInternalServerError, "No se pudo crear el anuncio")

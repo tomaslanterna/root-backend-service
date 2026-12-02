@@ -165,6 +165,8 @@ func (h *CommunityHandler) GetMyCommunities(w http.ResponseWriter, r *http.Reque
 
 func respondWithCommunityError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, domain.ErrContentPolicyViolation):
+		respondWithContentPolicy(w)
 	case errors.Is(err, domain.ErrCommunityNotFound):
 		respondWithError(w, http.StatusNotFound, "Comunidad no encontrada")
 	case errors.Is(err, domain.ErrCommunityForbidden):

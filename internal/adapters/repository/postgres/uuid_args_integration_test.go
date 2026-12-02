@@ -90,7 +90,8 @@ func TestUUIDComparisonsPostgresIntegration(t *testing.T) {
 	}
 	for _, ddl := range []string{
 		`CREATE TABLE users(id UUID PRIMARY KEY, name TEXT, username TEXT UNIQUE, avatar_url TEXT, is_kyc_verified BOOLEAN DEFAULT FALSE,
-		 followers TEXT[] DEFAULT '{}', following TEXT[] DEFAULT '{}', updated_at TIMESTAMPTZ DEFAULT now())`,
+		 followers TEXT[] DEFAULT '{}', following TEXT[] DEFAULT '{}', updated_at TIMESTAMPTZ DEFAULT now(),
+		 is_private BOOLEAN DEFAULT FALSE, suspended_at TIMESTAMPTZ)`,
 		`CREATE TABLE events(id UUID PRIMARY KEY DEFAULT gen_random_uuid(), title VARCHAR NOT NULL, producer_id UUID, date TIMESTAMP NOT NULL,
 		 end_date TIMESTAMPTZ, location VARCHAR NOT NULL DEFAULT 'Montevideo', latitude DOUBLE PRECISION, longitude DOUBLE PRECISION,
 		 cinematic_banner_url TEXT, description TEXT, lineup TEXT[], genre VARCHAR(100), price NUMERIC(10,2), is_featured BOOLEAN,
@@ -235,7 +236,8 @@ func TestUUIDComparisonsPostgresIntegration(t *testing.T) {
 	if comment, err := posts.CreatePostComment(ctx, postID, ana, "dale"); err != nil || comment.AuthorUsername != "ana" {
 		t.Fatalf("CreatePostComment: %+v %v", comment, err)
 	}
-	if _, err := posts.CreatePostComment(ctx, bad, ana, "dale"); !errors.Is(err, sql.ErrNoRows) {
+	// Un id que no es UUID no existe: mismo error que un post inexistente (los handlers responden 404).
+	if _, err := posts.CreatePostComment(ctx, bad, ana, "dale"); !errors.Is(err, errPostNotFound) {
 		t.Fatalf("CreatePostComment with invalid post: %v", err)
 	}
 

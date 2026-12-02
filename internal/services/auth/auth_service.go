@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"strings"
 	"time"
@@ -102,11 +103,25 @@ func (s *authService) Register(ctx context.Context, name, username, email, passw
 	if !domain.IsFullName(name) {
 		return nil, domain.ErrInvalidFullName
 	}
-	username = strings.ToLower(username)
+	username = domain.NormalizeUsername(username)
+	if !domain.ValidUsername(username) {
+		return nil, domain.ErrInvalidUsername
+	}
+	email = strings.TrimSpace(email)
+	if len(email) > 254 || !strings.Contains(email, "@") || strings.ContainsAny(email, " \t\r\n") {
+		return nil, domain.ErrInvalidEmail
+	}
+	if dob != nil && strings.TrimSpace(*dob) != "" && !domain.ValidDob(*dob, time.Now()) {
+		return nil, domain.ErrInvalidDob
+	}
 	// 1. Validate if user already exists
 	_, err := s.userRepo.GetUserByEmail(ctx, email)
 	if err == nil {
 		return nil, errors.New("user already exists with this email")
+	}
+	// Antes un alias repetido chocaba con el UNIQUE de la base y respondía 500.
+	if existing, err := s.userRepo.GetUserByUsername(ctx, username); err == nil && existing != nil {
+		return nil, domain.ErrUsernameTaken
 	}
 
 	// 2. Rol: siempre USER. Los roles ADMIN y RRPP se asignan a mano, nunca desde el registro.
@@ -148,11 +163,21 @@ func (s *authService) Register(ctx context.Context, name, username, email, passw
 }
 
 func (s *authService) GoogleLogin(ctx context.Context, idToken string) (string, *domain.User, error) {
-	clientID := os.Getenv("GOOGLE_CLIENT_ID")
-
-	// 1. Verify the token with Google
-	payload, err := idtoken.Validate(ctx, idToken, clientID)
-	if err != nil {
+	// 1. Verify the token with Google. Con una audiencia vacía, idtoken.Validate NO la revisa y aceptaba un token
+	// emitido para cualquier otra app: siempre se valida contra al menos un client ID (ver googleAudiences).
+	audiences := googleAudiences()
+	var payload *idtoken.Payload
+	var err error
+	for _, audience := range audiences {
+		if payload, err = idtoken.Validate(ctx, idToken, audience); err == nil {
+			break
+		}
+	}
+	if err != nil || payload == nil {
+		return "", nil, errors.New("invalid google token")
+	}
+	// Solo emails que Google verificó: con uno sin verificar se podía entrar a la cuenta root de ese email.
+	if verified, _ := payload.Claims["email_verified"].(bool); !verified {
 		return "", nil, errors.New("invalid google token")
 	}
 
@@ -168,6 +193,36 @@ func (s *authService) GoogleLogin(ctx context.Context, idToken string) (string, 
 		return "", nil, err
 	}
 	return tokenString, user, nil
+}
+
+// DefaultGoogleClientID es el client ID web de Google de root (el mismo que usan la web, iOS y Android como
+// serverClientId: los tokens llegan con esta audiencia). No es secreto: está en el código de la web. Se usa si
+// GOOGLE_CLIENT_ID no está configurado, para que el login con Google siga andando y revise la audiencia igual.
+const DefaultGoogleClientID = "964994558509-vbrduu76ftkdq80ms9f464ol3cujbgp3.apps.googleusercontent.com"
+
+// googleAudiences son los client IDs de Google aceptados: GOOGLE_CLIENT_ID (o DefaultGoogleClientID si falta) y,
+// opcionalmente, otros separados por coma en GOOGLE_CLIENT_IDS (por ejemplo, el client de iOS si algún día el
+// token llega con esa audiencia).
+func googleAudiences() []string {
+	primary := strings.TrimSpace(os.Getenv("GOOGLE_CLIENT_ID"))
+	if primary == "" {
+		primary = DefaultGoogleClientID
+	}
+	audiences := []string{primary}
+	for _, raw := range strings.Split(os.Getenv("GOOGLE_CLIENT_IDS"), ",") {
+		if audience := strings.TrimSpace(raw); audience != "" && audience != primary {
+			audiences = append(audiences, audience)
+		}
+	}
+	return audiences
+}
+
+// LogGoogleLoginConfig deja en el log de arranque con qué client IDs se valida el login con Google.
+func LogGoogleLoginConfig() {
+	if strings.TrimSpace(os.Getenv("GOOGLE_CLIENT_ID")) == "" {
+		log.Printf("ℹ️ GOOGLE_CLIENT_ID no está configurado: el login con Google valida contra el client ID web por defecto (%s)", DefaultGoogleClientID)
+	}
+	log.Printf("Login con Google: audiencias aceptadas %v", googleAudiences())
 }
 
 // issueSession firma el JWT de root para la cuenta (login con Google o Apple), con su versión de sesión vigente.

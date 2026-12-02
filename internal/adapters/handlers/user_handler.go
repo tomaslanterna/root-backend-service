@@ -453,8 +453,8 @@ func (h *UserHandler) UpdateMe(w http.ResponseWriter, r *http.Request) {
 			respondWithContentPolicy(w)
 			return
 		}
-		if err.Error() == "username is already taken" {
-			http.Error(w, err.Error(), http.StatusConflict)
+		if msg, status, ok := profileRuleError(err); ok {
+			respondWithJSON(w, status, map[string]string{"message": msg})
 			return
 		}
 		respondWithInternalError(w, r, "No se pudo actualizar el perfil", err)
@@ -470,7 +470,12 @@ func (h *UserHandler) CheckUsername(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "username query parameter is required", http.StatusBadRequest)
 		return
 	}
-	username = strings.ToLower(username)
+	username = domain.NormalizeUsername(username)
+	// Un alias con formato inválido o reservado no está disponible (Register y PUT /users/me lo rechazan).
+	if !domain.ValidUsername(username) {
+		respondWithJSON(w, http.StatusOK, map[string]interface{}{"available": false, "invalid": true})
+		return
+	}
 
 	_, _, err := h.userService.GetUserByUsername(r.Context(), username, "")
 	if err != nil {

@@ -23,7 +23,27 @@ func NewPostRepository(db *sql.DB) ports.PostRepository {
 	return &postRepository{db: db}
 }
 
-func (r *postRepository) GetGlobalPosts(ctx context.Context, limit, offset int) ([]domain.Post, error) {
+// postVisibleSQL es la condición para que quien mira (viewerParam, texto; '' sin sesión) pueda ver el post p de
+// autor u: no está oculto por moderación, el autor no está suspendido, no hay un bloqueo entre los dos y, si el
+// perfil es privado, quien mira es el autor o lo sigue. Los posts de comunidades no dependen del perfil del autor.
+func postVisibleSQL(viewerParam string) string {
+	return `p.hidden_at IS NULL AND u.suspended_at IS NULL AND (p.community_id IS NOT NULL
+		OR NOT COALESCE(u.is_private, false) OR u.id::text = ` + viewerParam + `
+		OR ` + viewerParam + ` = ANY(COALESCE(u.followers, '{}'::text[]))) AND ` + notBlockedSQL("p.author_id", viewerParam)
+}
+
+// postVisibleTo responde si el post existe y quien mira lo puede ver (ver postVisibleSQL). Un id que no es UUID no existe.
+func postVisibleTo(ctx context.Context, q interface {
+	QueryRowContext(context.Context, string, ...interface{}) *sql.Row
+}, postID, viewerID string) (bool, error) {
+	var visible bool
+	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM posts p LEFT JOIN users u ON u.id = p.author_id
+		WHERE p.id = $1::uuid AND `+postVisibleSQL("$2")+`)`, uuidArg(postID), viewerID).Scan(&visible)
+	return visible, err
+}
+
+// GetGlobalPosts: feed global. viewerID ('' sin sesión) saca los posts de personas bloqueadas en cualquier sentido.
+func (r *postRepository) GetGlobalPosts(ctx context.Context, viewerID string, limit, offset int) ([]domain.Post, error) {
 	query := `
 		SELECT 
 			p.id, p.author_id, p.event_id, p.community_id, p.title, p.content, p.long_content, 
@@ -33,10 +53,11 @@ func (r *postRepository) GetGlobalPosts(ctx context.Context, limit, offset int) 
 		LEFT JOIN users u ON p.author_id = u.id
 		-- Los perfiles privados no aparecen en el feed global: sus posts los ven sus seguidores.
 		WHERE p.community_id IS NULL AND p.hidden_at IS NULL AND NOT COALESCE(u.is_private, false)
+			AND u.suspended_at IS NULL AND ` + notBlockedSQL("p.author_id", "$3") + `
 		ORDER BY p.timestamp DESC
 		LIMIT $1 OFFSET $2
 	`
-	rows, err := r.db.QueryContext(ctx, query, limit, offset)
+	rows, err := r.db.QueryContext(ctx, query, limit, offset, viewerID)
 	if err != nil {
 		return nil, err
 	}
@@ -62,7 +83,7 @@ func (r *postRepository) GetGlobalPosts(ctx context.Context, limit, offset int) 
 	return posts, rows.Err()
 }
 
-func (r *postRepository) GetFeaturedPosts(ctx context.Context, limit, offset int) ([]domain.Post, error) {
+func (r *postRepository) GetFeaturedPosts(ctx context.Context, viewerID string, limit, offset int) ([]domain.Post, error) {
 	query := `
 		SELECT 
 			p.id, p.author_id, p.event_id, p.community_id, p.title, p.content, p.long_content, 
@@ -71,10 +92,11 @@ func (r *postRepository) GetFeaturedPosts(ctx context.Context, limit, offset int
 		FROM posts p
 		LEFT JOIN users u ON p.author_id = u.id
 		WHERE p.is_featured = TRUE AND p.community_id IS NULL AND p.hidden_at IS NULL AND NOT COALESCE(u.is_private, false)
+			AND u.suspended_at IS NULL AND ` + notBlockedSQL("p.author_id", "$3") + `
 		ORDER BY p.timestamp DESC
 		LIMIT $1 OFFSET $2
 	`
-	rows, err := r.db.QueryContext(ctx, query, limit, offset)
+	rows, err := r.db.QueryContext(ctx, query, limit, offset, viewerID)
 	if err != nil {
 		return nil, err
 	}
@@ -110,6 +132,7 @@ func (r *postRepository) GetFollowingPosts(ctx context.Context, userID string, l
 		LEFT JOIN users u ON p.author_id = u.id
 		JOIN users viewer ON viewer.id = $1::uuid
 		WHERE p.author_id::text = ANY(COALESCE(viewer.following, '{}'::text[])) AND p.hidden_at IS NULL AND NOT p.is_wall_post
+			AND u.suspended_at IS NULL
 		ORDER BY p.timestamp DESC
 		LIMIT $2 OFFSET $3
 	`
@@ -149,7 +172,7 @@ func (r *postRepository) GetUserPosts(ctx context.Context, authorID string, limi
 			COALESCE(u.name, ''), COALESCE(u.avatar_url, ''), COALESCE(u.is_kyc_verified, false), COALESCE(u.username, '')
 		FROM posts p
 		JOIN users u ON p.author_id = u.id
-		WHERE p.author_id = $1::uuid AND p.community_id IS NULL AND p.hidden_at IS NULL
+		WHERE p.author_id = $1::uuid AND p.community_id IS NULL AND p.hidden_at IS NULL AND u.suspended_at IS NULL
 		ORDER BY p.timestamp DESC
 		LIMIT $2 OFFSET $3
 	`, uuidArg(authorID), limit, offset)
@@ -174,6 +197,9 @@ func (r *postRepository) GetUserPosts(ctx context.Context, authorID string, limi
 	return posts, rows.Err()
 }
 
+// errPostNotFound usa el mismo texto que ya reconocen los handlers ("post not found" → 404).
+var errPostNotFound = errors.New("post not found")
+
 func (r *postRepository) GetPostByID(ctx context.Context, id string, currentUserID string) (*domain.Post, error) {
 	query := `
 		SELECT 
@@ -184,7 +210,7 @@ func (r *postRepository) GetPostByID(ctx context.Context, id string, currentUser
 			EXISTS(SELECT 1 FROM post_likes WHERE post_id = p.id AND user_id = $3::uuid) AS is_liked
 		FROM posts p
 		LEFT JOIN users u ON p.author_id = u.id
-		WHERE p.id = $1 AND p.hidden_at IS NULL AND ` + notBlockedSQL("p.author_id", "$2") + `
+		WHERE p.id = $1 AND ` + postVisibleSQL("$2") + `
 	`
 	var p domain.Post
 	err := r.db.QueryRowContext(ctx, query, id, currentUserID, uuidArg(currentUserID)).Scan(
@@ -195,7 +221,7 @@ func (r *postRepository) GetPostByID(ctx context.Context, id string, currentUser
 	)
 	if err != nil {
 		if err == sql.ErrNoRows {
-			return nil, errors.New("post not found")
+			return nil, errPostNotFound
 		}
 		return nil, err
 	}
@@ -225,6 +251,13 @@ func (r *postRepository) ensureLikesTable(ctx context.Context) {
 
 func (r *postRepository) ToggleLike(ctx context.Context, postID, userID string) (bool, int, error) {
 	r.ensureLikesTable(ctx)
+
+	// Solo se puede likear un post que quien llama puede ver (no oculto, sin bloqueo, perfil privado solo seguidores).
+	if visible, err := postVisibleTo(ctx, r.db, postID, userID); err != nil {
+		return false, 0, fmt.Errorf("checking post: %w", err)
+	} else if !visible {
+		return false, 0, errPostNotFound
+	}
 
 	var exists bool
 	err := r.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM post_likes WHERE post_id = $1 AND user_id = $2)`, postID, userID).Scan(&exists)
@@ -297,8 +330,14 @@ func (r *postRepository) GetCommunityPosts(ctx context.Context, communityID stri
 }
 
 func (r *postRepository) GetPostComments(ctx context.Context, postID, viewerID string, limit, offset int) ([]domain.EventComment, int, error) {
+	if visible, err := postVisibleTo(ctx, r.db, postID, viewerID); err != nil {
+		return nil, 0, err
+	} else if !visible {
+		return nil, 0, errPostNotFound
+	}
 	var total int
-	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM comments c WHERE c.target_type = 'post' AND c.target_id = $1::uuid
+	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM comments c LEFT JOIN users u ON u.id = c.author_id
+		WHERE c.target_type = 'post' AND c.target_id = $1::uuid AND u.suspended_at IS NULL
 		AND `+notBlockedSQL("c.author_id", "$2"), uuidArg(postID), viewerID).Scan(&total); err != nil {
 		return nil, 0, err
 	}
@@ -308,7 +347,7 @@ func (r *postRepository) GetPostComments(ctx context.Context, postID, viewerID s
 			COALESCE(u.name, 'Usuario'), COALESCE(u.username, 'usuario'),
 			u.avatar_url, c.content, COALESCE(c.timestamp, NOW())
 		FROM comments c LEFT JOIN users u ON c.author_id = u.id
-		WHERE c.target_type = 'post' AND c.target_id = $1::uuid AND `+notBlockedSQL("c.author_id", "$4")+`
+		WHERE c.target_type = 'post' AND c.target_id = $1::uuid AND u.suspended_at IS NULL AND `+notBlockedSQL("c.author_id", "$4")+`
 		ORDER BY c.timestamp DESC, c.id DESC LIMIT $2 OFFSET $3`, uuidArg(postID), limit, offset, viewerID)
 	if err != nil {
 		return nil, 0, err
@@ -349,12 +388,14 @@ func (r *postRepository) CreatePostComment(ctx context.Context, postID, authorID
 	}
 	defer tx.Rollback()
 
-	var exists bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM posts WHERE id = $1::uuid)`, uuidArg(postID)).Scan(&exists); err != nil {
+	// Antes alcanzaba con que el post existiera: se podía comentar un post oculto por moderación, uno de un perfil
+	// privado que no se sigue o el de alguien que te bloqueó.
+	visible, err := postVisibleTo(ctx, tx, postID, authorID)
+	if err != nil {
 		return nil, err
 	}
-	if !exists {
-		return nil, sql.ErrNoRows
+	if !visible {
+		return nil, errPostNotFound
 	}
 
 	comment := &domain.EventComment{TargetID: postID, AuthorID: authorID, Content: content}

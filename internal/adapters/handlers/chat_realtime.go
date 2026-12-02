@@ -250,6 +250,11 @@ func websocketOriginAllowed(r *http.Request) bool {
 			return true
 		}
 	}
+	// Los mismos orígenes que acepta CORS (web, Vercel, la app y CORS_ALLOWED_ORIGINS). Antes la web en
+	// www.estoesroot.com solo podía abrir el socket si CHAT_ALLOWED_ORIGINS estaba cargada a mano en el servidor.
+	if corsOriginAllowed(origin) {
+		return true
+	}
 	// Development origins only; public deployments require an explicit allowlist.
 	return origin == "http://localhost:3000" || origin == "http://127.0.0.1:3000"
 }

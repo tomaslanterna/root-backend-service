@@ -9,9 +9,17 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"time"
+	"unicode/utf8"
 )
 
 type AIHandler struct{}
+
+// maxEnhanceTextRunes es el largo máximo del texto a corregir (un post o una descripción).
+const maxEnhanceTextRunes = 2000
+
+// aiHTTPClient corta la llamada a Gemini si tarda: http.Post no tiene timeout.
+var aiHTTPClient = &http.Client{Timeout: 20 * time.Second}
 
 func NewAIHandler() *AIHandler {
 	return &AIHandler{}
@@ -22,8 +30,14 @@ func (h *AIHandler) EnhanceText(w http.ResponseWriter, r *http.Request) {
 		Text string `json:"text"`
 	}
 
+	// Sin tope, cualquier cuenta podía mandar megas de texto a Gemini (con nuestra clave) en cada pedido.
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		respondWithError(w, http.StatusBadRequest, "Invalid request payload")
+		return
+	}
+	if strings.TrimSpace(req.Text) == "" || utf8.RuneCountInString(req.Text) > maxEnhanceTextRunes {
+		respondWithError(w, http.StatusBadRequest, "El texto tiene que tener entre 1 y 2000 caracteres")
 		return
 	}
 
@@ -62,7 +76,7 @@ Texto a corregir:
 	}
 
 	apiURL := "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=" + apiKey
-	resp, err := http.Post(apiURL, "application/json", bytes.NewBuffer(jsonData))
+	resp, err := aiHTTPClient.Post(apiURL, "application/json", bytes.NewBuffer(jsonData))
 	if err != nil {
 		// El error de net/http incluye la URL, que lleva la API key: no se loguea entero.
 		log.Printf("EnhanceText: no se pudo conectar con Gemini")
