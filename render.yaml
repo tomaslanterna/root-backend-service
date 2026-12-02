@@ -1,0 +1,37 @@
+# Ambiente de pruebas (staging) en Render, plan gratis: se duerme sin tráfico y tarda ~1 min en despertar.
+# Los secretos (sync: false) se cargan a mano en el panel de Render; nunca van al repo.
+# Guía completa: GUIA-STAGING.md en la carpeta del proyecto (root/staging/).
+services:
+  - type: web
+    name: root-api-staging
+    runtime: docker
+    plan: free
+    region: oregon
+    branch: main
+    autoDeploy: true
+    healthCheckPath: /health
+    envVars:
+      - key: DATABASE_URL          # rama "staging" de Neon, NUNCA la de producción
+        sync: false
+      - key: JWT_SECRET            # distinto del de producción (generado por Render)
+        generateValue: true
+      - key: FRONTEND_URL
+        sync: false
+      - key: CHAT_ALLOWED_ORIGINS
+        sync: false
+      - key: PUBLIC_API_URL
+        sync: false
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: APPLE_CLIENT_IDS
+        sync: false
+      - key: AWS_REGION
+        sync: false
+      - key: AWS_BUCKET_NAME       # bucket de pruebas, no el de producción
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: PUSH_ENABLED
+        value: "false"
+      - key: APNS_ENABLED
+        value: "false"
