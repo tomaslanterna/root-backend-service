@@ -298,13 +298,16 @@ func NewRouter(cfg RouterConfig) http.Handler {
 		r.Group(func(r chi.Router) {
 			r.Use(AuthMiddleware)
 
-			// Transfers
-			r.Get("/transfers", cfg.TransferHandler.GetTransfers)
-			r.Post("/transfers", cfg.TransferHandler.CreateTransfer)
-			r.Get("/transfers/{id}", cfg.TransferHandler.GetTransfer)
-			r.Post("/transfers/{id}/start-deal", cfg.TransferHandler.StartDeal)
-			r.Post("/transfers/{id}/pay", cfg.TransferHandler.PayTransfer)
-			r.Patch("/transfers/{id}/status", cfg.TransferHandler.UpdateStatus)
+			// Transfers (reventa de entradas): apagadas salvo TRANSFERS_ENABLED=true. Ver transfers_flag.go.
+			r.Group(func(r chi.Router) {
+				r.Use(requireTransfersEnabled)
+				r.Get("/transfers", cfg.TransferHandler.GetTransfers)
+				r.Post("/transfers", cfg.TransferHandler.CreateTransfer)
+				r.Get("/transfers/{id}", cfg.TransferHandler.GetTransfer)
+				r.Post("/transfers/{id}/start-deal", cfg.TransferHandler.StartDeal)
+				r.Post("/transfers/{id}/pay", cfg.TransferHandler.PayTransfer)
+				r.Patch("/transfers/{id}/status", cfg.TransferHandler.UpdateStatus)
+			})
 
 			// Chats
 			r.Get("/chats", cfg.ChatHandler.GetUserChats)
