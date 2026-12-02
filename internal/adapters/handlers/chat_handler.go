@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/google/uuid"
+	"log"
 	"net/http"
 	"root-backend-service/internal/core/domain"
 	"root-backend-service/internal/core/ports"
@@ -51,7 +52,10 @@ func (h *ChatHandler) GetMessages(w http.ResponseWriter, r *http.Request) {
 		respondWithError(w, 400, "Invalid chat ID")
 		return
 	}
-	currentUserID := r.Context().Value(UserIDKey).(string)
+	currentUserID, ok := authenticatedUser(w, r)
+	if !ok {
+		return
+	}
 
 	messages, err := h.chatService.GetMessages(r.Context(), chatID, afterTimestamp, currentUserID)
 	if err != nil {
@@ -70,7 +74,10 @@ type SendMessageRequest struct {
 
 func (h *ChatHandler) SendMessage(w http.ResponseWriter, r *http.Request) {
 	chatID := chi.URLParam(r, "id")
-	currentUserID := r.Context().Value(UserIDKey).(string)
+	currentUserID, ok := authenticatedUser(w, r)
+	if !ok {
+		return
+	}
 
 	var req SendMessageRequest
 	r.Body = http.MaxBytesReader(w, r.Body, 32768)
@@ -98,7 +105,10 @@ func (h *ChatHandler) SendMessage(w http.ResponseWriter, r *http.Request) {
 
 func (h *ChatHandler) MarkMessagesRead(w http.ResponseWriter, r *http.Request) {
 	chatID := chi.URLParam(r, "id")
-	currentUserID := r.Context().Value(UserIDKey).(string)
+	currentUserID, ok := authenticatedUser(w, r)
+	if !ok {
+		return
+	}
 
 	if err := h.chatService.MarkMessagesRead(r.Context(), chatID, currentUserID); err != nil {
 		respondWithChatError(w, err)
@@ -123,7 +133,8 @@ func respondWithChatError(w http.ResponseWriter, err error) {
 	case "chat not found":
 		respondWithError(w, http.StatusNotFound, err.Error())
 	default:
-		respondWithError(w, http.StatusInternalServerError, err.Error())
+		log.Printf("chat: %v", err)
+		respondWithError(w, http.StatusInternalServerError, "No se pudo completar la acción en el chat")
 	}
 }
 
@@ -149,11 +160,14 @@ func (h *ChatHandler) AcknowledgeMessages(w http.ResponseWriter, r *http.Request
 }
 
 func (h *ChatHandler) GetUserChats(w http.ResponseWriter, r *http.Request) {
-	currentUserID := r.Context().Value(UserIDKey).(string)
+	currentUserID, ok := authenticatedUser(w, r)
+	if !ok {
+		return
+	}
 
 	chats, err := h.chatService.GetUserChats(r.Context(), currentUserID)
 	if err != nil {
-		respondWithError(w, http.StatusInternalServerError, err.Error())
+		respondWithInternalError(w, r, "No se pudieron cargar los chats", err)
 		return
 	}
 	for i := range chats {
@@ -165,7 +179,10 @@ func (h *ChatHandler) GetUserChats(w http.ResponseWriter, r *http.Request) {
 
 func (h *ChatHandler) GetChatByID(w http.ResponseWriter, r *http.Request) {
 	chatID := chi.URLParam(r, "id")
-	currentUserID := r.Context().Value(UserIDKey).(string)
+	currentUserID, ok := authenticatedUser(w, r)
+	if !ok {
+		return
+	}
 
 	chat, err := h.chatService.GetChatByID(r.Context(), chatID, currentUserID)
 	if err != nil {
@@ -181,7 +198,10 @@ type CreateDirectChatRequest struct {
 }
 
 func (h *ChatHandler) CreateDirectChat(w http.ResponseWriter, r *http.Request) {
-	currentUserID := r.Context().Value(UserIDKey).(string)
+	currentUserID, ok := authenticatedUser(w, r)
+	if !ok {
+		return
+	}
 
 	var req CreateDirectChatRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {

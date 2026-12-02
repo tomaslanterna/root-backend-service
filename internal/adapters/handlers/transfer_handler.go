@@ -32,7 +32,10 @@ type CreateTransferRequest struct {
 }
 
 func (h *TransferHandler) CreateTransfer(w http.ResponseWriter, r *http.Request) {
-	currentUserID := r.Context().Value(UserIDKey).(string)
+	currentUserID, ok := authenticatedUser(w, r)
+	if !ok {
+		return
+	}
 
 	var req CreateTransferRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -60,7 +63,7 @@ func (h *TransferHandler) GetTransfers(w http.ResponseWriter, r *http.Request) {
 	currentUserID, _ := r.Context().Value(UserIDKey).(string)
 	transfers, err := h.transferService.GetTransfers(r.Context(), statusPtr, currentUserID)
 	if err != nil {
-		respondWithError(w, http.StatusInternalServerError, err.Error())
+		respondTransferError(w, err)
 		return
 	}
 	respondWithJSON(w, http.StatusOK, transfers)
@@ -68,7 +71,10 @@ func (h *TransferHandler) GetTransfers(w http.ResponseWriter, r *http.Request) {
 
 func (h *TransferHandler) StartDeal(w http.ResponseWriter, r *http.Request) {
 	transferID := chi.URLParam(r, "id")
-	currentUserID := r.Context().Value(UserIDKey).(string)
+	currentUserID, ok := authenticatedUser(w, r)
+	if !ok {
+		return
+	}
 
 	err := h.transferService.StartDeal(r.Context(), transferID, currentUserID)
 	if err != nil {
@@ -85,7 +91,10 @@ func (h *TransferHandler) StartDeal(w http.ResponseWriter, r *http.Request) {
 
 func (h *TransferHandler) GetTransfer(w http.ResponseWriter, r *http.Request) {
 	transferID := chi.URLParam(r, "id")
-	currentUserID := r.Context().Value(UserIDKey).(string)
+	currentUserID, ok := authenticatedUser(w, r)
+	if !ok {
+		return
+	}
 
 	transfer, err := h.transferService.GetTransfer(r.Context(), transferID, currentUserID)
 	if err != nil {
@@ -103,7 +112,10 @@ type UpdateTransferStatusRequest struct {
 
 func (h *TransferHandler) UpdateStatus(w http.ResponseWriter, r *http.Request) {
 	transferID := chi.URLParam(r, "id")
-	currentUserID := r.Context().Value(UserIDKey).(string)
+	currentUserID, ok := authenticatedUser(w, r)
+	if !ok {
+		return
+	}
 
 	var req UpdateTransferStatusRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -122,11 +134,16 @@ func (h *TransferHandler) UpdateStatus(w http.ResponseWriter, r *http.Request) {
 
 func (h *TransferHandler) PayTransfer(w http.ResponseWriter, r *http.Request) {
 	transferID := chi.URLParam(r, "id")
-	currentUserID := r.Context().Value(UserIDKey).(string)
+	currentUserID, ok := authenticatedUser(w, r)
+	if !ok {
+		return
+	}
 
 	initPoint, err := h.transferService.CreatePaymentPreference(r.Context(), transferID, currentUserID)
 	if err != nil {
-		respondWithError(w, http.StatusBadRequest, err.Error())
+		// 403 si no es quien compra, 409 si el trato no está para pagar; una falla de MercadoPago es 500 sin
+		// detalle (antes devolvía 400 con el cuerpo de la respuesta de MercadoPago).
+		respondTransferError(w, err)
 		return
 	}
 

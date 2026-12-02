@@ -8,6 +8,7 @@ import (
 	"log"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"root-backend-service/internal/core/domain"
@@ -20,7 +21,13 @@ type EventService struct {
 	aiTicketService  ports.AiTicketService
 	moderatorService ports.ContentModerationService
 	notifications    ports.NotificationPublisher
+	// ticketRefreshes marca los eventos con una búsqueda de entradas en curso, para no lanzar una
+	// llamada a Gemini por cada visita mientras la primera todavía no guardó el resultado.
+	ticketRefreshes sync.Map
 }
+
+// ticketRefreshTimeout corta la búsqueda de entradas en segundo plano si Gemini no responde.
+const ticketRefreshTimeout = 2 * time.Minute
 
 func NewEventService(eventRepo ports.EventRepository, artistRepo ports.ArtistRepository, aiTicketService ports.AiTicketService, moderatorService ports.ContentModerationService, publishers ...ports.NotificationPublisher) ports.EventService {
 	service := &EventService{
@@ -59,23 +66,33 @@ func (s *EventService) GetEventByID(ctx context.Context, id string, currentUserI
 	now := time.Now()
 	needsUpdate := event.TicketInfoFetched == nil || now.Sub(*event.TicketInfoFetched) > time.Hour
 
-	if needsUpdate && event.TicketURL != nil && *event.TicketURL != "" {
-		// Lanzamos la búsqueda de IA en background para no bloquear la respuesta
-		go func(eID, title, dateStr, location, tURL string) {
-			bgCtx := context.Background()
-			ticketData, err := s.aiTicketService.FetchEventTickets(bgCtx, title, dateStr, location, "", tURL)
-			if err == nil && ticketData != nil {
-				err = s.eventRepo.UpdateEventTicketInfo(bgCtx, eID, ticketData.TicketTiers, ticketData.Source)
-				if err != nil {
-					log.Printf("Error updating ticket info in DB: %v", err)
-				}
-			} else {
-				log.Printf("Error fetching tickets from Gemini: %v", err)
-			}
-		}(event.ID, event.Title, event.Date.Format("2006-01-02"), event.Location, *event.TicketURL)
+	if needsUpdate && event.TicketURL != nil && *event.TicketURL != "" && s.aiTicketService != nil {
+		if _, running := s.ticketRefreshes.LoadOrStore(event.ID, struct{}{}); !running {
+			// Lanzamos la búsqueda de IA en background para no bloquear la respuesta
+			go s.refreshTicketInfo(event.ID, event.Title, event.Date.Format("2006-01-02"), event.Location, *event.TicketURL)
+		}
 	}
 
 	return event, nil
+}
+
+// refreshTicketInfo busca las entradas con IA y las guarda. Corre en segundo plano, con tope de tiempo.
+func (s *EventService) refreshTicketInfo(eventID, title, dateStr, location, ticketURL string) {
+	defer s.ticketRefreshes.Delete(eventID)
+	ctx, cancel := context.WithTimeout(context.Background(), ticketRefreshTimeout)
+	defer cancel()
+
+	ticketData, err := s.aiTicketService.FetchEventTickets(ctx, title, dateStr, location, "", ticketURL)
+	if err != nil {
+		log.Printf("Error fetching tickets from Gemini for event %s: %v", eventID, err)
+		return
+	}
+	if ticketData == nil {
+		return
+	}
+	if err := s.eventRepo.UpdateEventTicketInfo(ctx, eventID, ticketData.TicketTiers, ticketData.Source); err != nil {
+		log.Printf("Error updating ticket info in DB for event %s: %v", eventID, err)
+	}
 }
 
 func (s *EventService) RSVPEvent(ctx context.Context, userID, eventID, status string) (int, int, string, error) {
@@ -149,16 +166,20 @@ func (s *EventService) BulkCreateFromCSV(ctx context.Context, file io.Reader) (i
 	reader.Comma = ','
 	reader.LazyQuotes = true
 	reader.TrimLeadingSpace = true
+	// Filas con distinta cantidad de columnas (sin descripción o sin banner) se aceptan: abajo se
+	// completan los campos opcionales y se saltean las que no traen los cinco básicos. Sin esto,
+	// encoding/csv cortaba toda la importación en la primera fila más corta que la cabecera.
+	reader.FieldsPerRecord = -1
 
 	// Leer cabeceras y omitir
 	_, err := reader.Read()
 	if err != nil {
-		return 0, err
+		return 0, fmt.Errorf("reading CSV header: %w", err)
 	}
 
 	records, err := reader.ReadAll()
 	if err != nil {
-		return 0, err
+		return 0, fmt.Errorf("reading CSV rows: %w", err)
 	}
 
 	var events []domain.Event
