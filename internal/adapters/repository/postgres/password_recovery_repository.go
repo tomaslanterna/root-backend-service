@@ -129,6 +129,7 @@ func (r *PasswordRecoveryRepository) ResetPassword(ctx context.Context, tokenHas
 	if err != nil {
 		return err
 	}
+	// Completar el reset prueba que la persona tiene acceso al email: queda verificado (ver 00005).
 	// Serialize ALL tokens for one user, not just requests carrying the same token.
 	var version int64
 	if err = tx.QueryRowContext(ctx, `SELECT session_version FROM users WHERE id=$1 FOR UPDATE`, userID).Scan(&version); err != nil {
@@ -142,7 +143,7 @@ func (r *PasswordRecoveryRepository) ResetPassword(ctx context.Context, tokenHas
 	if err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE users SET password_hash=$2,session_version=session_version+1,updated_at=NOW() WHERE id=$1`, userID, passwordHash); err != nil {
+	if _, err = tx.ExecContext(ctx, `UPDATE users SET password_hash=$2,session_version=session_version+1,email_verified_at=COALESCE(email_verified_at,NOW()),updated_at=NOW() WHERE id=$1`, userID, passwordHash); err != nil {
 		return err
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE password_reset_deliveries SET status='consumed',consumed_at=NOW() WHERE user_id=$1 AND status<>'consumed'`, userID); err != nil {

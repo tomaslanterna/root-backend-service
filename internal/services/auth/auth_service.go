@@ -23,6 +23,34 @@ type authService struct {
 	sessions        ports.SessionRepository
 	apple           ports.AppleAuthClient
 	appleIdentities ports.AppleIdentityRepository
+	emailVerifier   ports.EmailVerifier
+}
+
+// SetEmailVerifier activa el control de email verificado en los logins con Google y Apple (ver verifyProviderEmail).
+func (s *authService) SetEmailVerifier(v ports.EmailVerifier) {
+	s.emailVerifier = v
+}
+
+// verifyProviderEmail se llama cuando Google o Apple confirman que la persona es dueña del email de la cuenta. La
+// marca como verificada; si había una contraseña puesta sin verificar el email (alguien pudo registrar ese email
+// antes que su dueña), la anula y cierra todas las sesiones abiertas. Después se emite la sesión nueva de quien
+// acaba de entrar, así que hay que olvidar la versión de sesión en caché antes.
+func (s *authService) verifyProviderEmail(ctx context.Context, user *domain.User, providerMarker string) error {
+	if s.emailVerifier == nil || user == nil || strings.HasSuffix(strings.ToLower(user.Email), ".invalid") {
+		return nil
+	}
+	removed, err := s.emailVerifier.VerifyEmailFromProvider(ctx, user.ID, providerMarker)
+	if err != nil {
+		return fmt.Errorf("verifying email: %w", err)
+	}
+	if removed {
+		log.Printf("cuenta %s: email verificado por %s; se anuló una contraseña puesta sin verificar el email y se cerraron sus sesiones", user.ID, providerMarker)
+		user.PasswordHash = providerMarker
+		if cache, ok := s.sessions.(interface{ Invalidate(string) }); ok {
+			cache.Invalidate(user.ID)
+		}
+	}
+	return nil
 }
 
 // MinJWTSecretBytes es el largo recomendado para el secreto HS256 de las sesiones.

@@ -96,6 +96,9 @@ func (s *authService) appleAccount(ctx context.Context, claims domain.AppleClaim
 			if err := s.appleIdentities.Link(ctx, existing.ID, claims.Subject, claims.Audience, email); err != nil {
 				return nil, err
 			}
+			if err := s.verifyProviderEmail(ctx, existing, "[APPLE_AUTH]"); err != nil {
+				return nil, err
+			}
 			return existing, nil
 		}
 	}
@@ -130,6 +133,11 @@ func (s *authService) appleAccount(ctx context.Context, claims domain.AppleClaim
 	}
 	if err := s.appleIdentities.Link(ctx, user.ID, claims.Subject, claims.Audience, claims.Email); err != nil {
 		return nil, err
+	}
+	if claims.EmailVerified {
+		if err := s.verifyProviderEmail(ctx, user, "[APPLE_AUTH]"); err != nil {
+			return nil, err
+		}
 	}
 	return user, nil
 }

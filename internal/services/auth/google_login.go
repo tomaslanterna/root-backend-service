@@ -32,6 +32,9 @@ func (s *authService) googleUser(ctx context.Context, claims map[string]interfac
 		if user.Unavailable() {
 			return nil, domain.ErrAccountUnavailable
 		}
+		if err := s.verifyProviderEmail(ctx, user, "[GOOGLE_AUTH]"); err != nil {
+			return nil, err
+		}
 		return user, nil
 	case err != nil && !errors.Is(err, sql.ErrNoRows) && !errors.Is(err, domain.ErrUserNotFound):
 		return nil, fmt.Errorf("looking up google user: %w", err)
@@ -53,6 +56,9 @@ func (s *authService) googleUser(ctx context.Context, claims map[string]interfac
 		UpdatedAt:     now,
 	}
 	if err := s.userRepo.CreateUser(ctx, user); err != nil {
+		return nil, err
+	}
+	if err := s.verifyProviderEmail(ctx, user, "[GOOGLE_AUTH]"); err != nil {
 		return nil, err
 	}
 	return user, nil

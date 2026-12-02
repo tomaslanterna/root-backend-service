@@ -33,3 +33,9 @@ type PasswordRecoveryService interface {
 }
 
 type SessionValidator func(ctx context.Context, userID string, version int64) error
+
+// EmailVerifier marca el email de una cuenta como verificado cuando Google o Apple lo confirman. Si la cuenta tenía
+// una contraseña con el email sin verificar, la anula y cierra sus sesiones (passwordRemoved=true).
+type EmailVerifier interface {
+	VerifyEmailFromProvider(ctx context.Context, userID, providerMarker string) (passwordRemoved bool, err error)
+}

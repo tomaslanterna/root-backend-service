@@ -83,7 +83,7 @@ func TestPasswordRecoveryPostgresIntegration(t *testing.T) {
 	if err := db.QueryRowContext(ctx, `SELECT current_schema()`).Scan(&current); err != nil || current != schema {
 		t.Fatalf("refusing auth fixtures outside isolated schema: %q (%v)", current, err)
 	}
-	for _, ddl := range []string{`CREATE TABLE users(id UUID PRIMARY KEY,email TEXT,password_hash TEXT,updated_at TIMESTAMPTZ DEFAULT NOW())`, `CREATE TABLE push_devices(id UUID PRIMARY KEY,user_id UUID REFERENCES users(id))`} {
+	for _, ddl := range []string{`CREATE TABLE users(id UUID PRIMARY KEY,email TEXT,password_hash TEXT,email_verified_at TIMESTAMPTZ,updated_at TIMESTAMPTZ DEFAULT NOW())`, `CREATE TABLE push_devices(id UUID PRIMARY KEY,user_id UUID REFERENCES users(id))`} {
 		if _, err := db.ExecContext(ctx, ddl); err != nil {
 			t.Fatal(err)
 		}
@@ -190,6 +190,10 @@ func TestPasswordRecoveryPostgresIntegration(t *testing.T) {
 	version, err := r.GetSessionVersion(ctx, userID)
 	if err != nil || version != 1 {
 		t.Fatal("reset did not revoke sessions", err)
+	}
+	var emailVerified bool
+	if err := db.QueryRowContext(ctx, `SELECT email_verified_at IS NOT NULL FROM users WHERE id=$1`, userID).Scan(&emailVerified); err != nil || !emailVerified {
+		t.Fatal("reset did not mark the email as verified", err)
 	}
 	var devices int
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM push_devices WHERE user_id=$1`, userID).Scan(&devices); err != nil || devices != 0 {
