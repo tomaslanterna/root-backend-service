@@ -59,7 +59,7 @@ type TransferService interface {
 	GetTransfer(ctx context.Context, transferID, currentUserID string) (*domain.Transfer, error)
 	UpdateTransferStatus(ctx context.Context, transferID, currentUserID string, status domain.TransferStatus, ticketURL *string) error
 	StartDeal(ctx context.Context, transferID, buyerID string) error
-	GetTransfers(ctx context.Context, status *string) ([]domain.Transfer, error)
+	GetTransfers(ctx context.Context, status *string, viewerID string) ([]domain.Transfer, error)
 	CreatePaymentPreference(ctx context.Context, transferID, buyerID string) (string, error)
 	HandleMercadoPagoWebhook(ctx context.Context, topic, id string) error
 }
@@ -150,6 +150,9 @@ type SyncDanceRequest struct {
 
 // ErrNotCrewHost: la acción es solo para quien creó la crew.
 var ErrNotCrewHost = errors.New("only the crew host can do this")
+
+// ErrNotCrewMember: la acción es solo para miembros de la crew (sumar amigos, asociar eventos).
+var ErrNotCrewMember = errors.New("only crew members can do this")
 
 type CreateCrewRequest struct {
 	Name      string   `json:"name"`

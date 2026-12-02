@@ -78,8 +78,9 @@ func (r *userRepository) GetUserByID(ctx context.Context, id string) (*domain.Us
 		&user.TermsAcceptedAt, &user.TermsVersion, &user.DeletedAt, &user.SuspendedAt, &user.CreatedAt, &user.UpdatedAt,
 	)
 	if err != nil {
-		if err == sql.ErrNoRows {
-			return nil, errors.New("user not found")
+		if errors.Is(err, sql.ErrNoRows) {
+			// Mismo mensaje que antes, pero comparable con errors.Is (UpdateMe/UpdateAvatar respondían 500).
+			return nil, domain.ErrUserNotFound
 		}
 		return nil, err
 	}
@@ -361,7 +362,7 @@ func (r *userRepository) SearchUsers(ctx context.Context, query string, currentU
 		users = append(users, user)
 	}
 
-	return users, nil
+	return users, rows.Err()
 }
 
 func (r *userRepository) UpdateUserKycStatus(ctx context.Context, userID string, isVerified bool, country string) error {

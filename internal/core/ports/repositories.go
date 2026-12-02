@@ -43,6 +43,8 @@ type ChatRepository interface {
 	AddParticipant(ctx context.Context, participant *domain.ChatParticipant) error
 	GetUserChats(ctx context.Context, userID string) ([]domain.Chat, error)
 	GetDirectChatBetweenUsers(ctx context.Context, user1ID, user2ID string) (*domain.Chat, error)
+	// CreateDirectChat crea el chat directo con los dos participantes de forma atómica, o devuelve el id del existente.
+	CreateDirectChat(ctx context.Context, chat *domain.Chat, userA, userB string) (string, error)
 }
 
 type MessageRepository interface {
@@ -56,9 +58,11 @@ type MessageRepository interface {
 type TransferRepository interface {
 	CreateTransfer(ctx context.Context, transfer *domain.Transfer) error
 	GetTransferByID(ctx context.Context, id string) (*domain.Transfer, error)
-	UpdateStatus(ctx context.Context, transferID string, status domain.TransferStatus, ticketURL *string) error
+	// UpdateStatus cambia el estado solo si la transferencia está en alguno de `from`; false si no cambió nada.
+	UpdateStatus(ctx context.Context, transferID string, from []domain.TransferStatus, status domain.TransferStatus, ticketURL *string) (bool, error)
 	UpdateStartDeal(ctx context.Context, transferID, buyerID, chatID string) error
-	GetTransfers(ctx context.Context, status *string) ([]domain.Transfer, error)
+	// GetTransfers lista las disponibles y las de viewerID (vendedor o comprador).
+	GetTransfers(ctx context.Context, status *string, viewerID string) ([]domain.Transfer, error)
 }
 
 type EventRepository interface {

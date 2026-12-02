@@ -398,6 +398,11 @@ func (r *danceRepository) AddCrewMembers(ctx context.Context, squadID string, me
 	if crewType == domain.CrewTypeTemporary {
 		return nil, domain.ErrTempCrewManaged
 	}
+	// Solo un miembro suma gente. Antes actorUserID no se usaba: cualquiera entraba (o metía a otros) en
+	// cualquier crew, privada incluida, y la respuesta le devolvía el código de invitación.
+	if err := requireCrewMemberTx(ctx, tx, squadID, actorUserID); err != nil {
+		return nil, err
+	}
 
 	now := time.Now().UTC()
 	for _, rawID := range memberIDs {
@@ -436,6 +441,23 @@ func (r *danceRepository) AddCrewMembers(ctx context.Context, squadID string, me
 	return r.GetCrewByID(ctx, squadID)
 }
 
+// requireCrewMemberTx devuelve ports.ErrNotCrewMember si userID no es miembro de la crew.
+func requireCrewMemberTx(ctx context.Context, tx *sql.Tx, squadID, userID string) error {
+	if _, err := uuid.Parse(userID); err != nil {
+		return ports.ErrNotCrewMember
+	}
+	var member bool
+	if err := tx.QueryRowContext(ctx, `
+		SELECT EXISTS(SELECT 1 FROM squad_members WHERE squad_id = $1::uuid AND user_id = $2::uuid)
+	`, squadID, userID).Scan(&member); err != nil {
+		return fmt.Errorf("checking crew membership: %w", err)
+	}
+	if !member {
+		return ports.ErrNotCrewMember
+	}
+	return nil
+}
+
 func (r *danceRepository) AddCrewEvent(ctx context.Context, squadID, eventID, userID string) error {
 	if _, err := uuid.Parse(squadID); err != nil {
 		return errors.New("invalid crew ID")
@@ -460,6 +482,9 @@ func (r *danceRepository) AddCrewEvent(ctx context.Context, squadID, eventID, us
 	}
 	if temporary {
 		return domain.ErrTempCrewManaged
+	}
+	if err := requireCrewMemberTx(ctx, tx, squadID, userID); err != nil {
+		return err
 	}
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM events WHERE id = $1::uuid)`, eventID).Scan(&exists); err != nil || !exists {
 		return sql.ErrNoRows

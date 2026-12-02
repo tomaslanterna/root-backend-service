@@ -156,39 +156,10 @@ func (s *authService) GoogleLogin(ctx context.Context, idToken string) (string, 
 		return "", nil, errors.New("invalid google token")
 	}
 
-	// 2. Extract Data
-	email := payload.Claims["email"].(string)
-	name, _ := payload.Claims["name"].(string)
-	picture, _ := payload.Claims["picture"].(string)
-
-	var user *domain.User
-
-	// 3. Check if user exists
-	user, err = s.userRepo.GetUserByEmail(ctx, email)
-
-	if err != nil { // User does not exist, let's register them
-		now := time.Now()
-
-		username := s.uniqueUsername(ctx, strings.Split(email, "@")[0])
-
-		user = &domain.User{
-			ID:            uuid.New().String(),
-			Email:         email,
-			Name:          name,
-			Username:      username,
-			PasswordHash:  "[GOOGLE_AUTH]",
-			Role:          "USER",
-			AvatarURL:     &picture,
-			Followers:     []string{},
-			Following:     []string{},
-			IsKycVerified: false,
-			CreatedAt:     now,
-			UpdatedAt:     now,
-		}
-
-		if err := s.userRepo.CreateUser(ctx, user); err != nil {
-			return "", nil, err
-		}
+	// 2-3. Buscar o crear la cuenta (ver googleUser)
+	user, err := s.googleUser(ctx, payload.Claims)
+	if err != nil {
+		return "", nil, err
 	}
 
 	// 4. Generate our JWT

@@ -170,7 +170,7 @@ func (s *chatService) getAuthorizedChat(ctx context.Context, chatID, currentUser
 
 func (s *chatService) GetOrCreateDirectChat(ctx context.Context, currentUserID, targetUserID string) (*domain.Chat, error) {
 	if currentUserID == targetUserID {
-		return nil, errors.New("cannot create a direct chat with yourself")
+		return nil, domain.ErrInvalidDirectChat
 	}
 	if err := s.blockedEitherWay(ctx, currentUserID, targetUserID); err != nil {
 		return nil, err
@@ -195,28 +195,10 @@ func (s *chatService) GetOrCreateDirectChat(ctx context.Context, currentUserID, 
 		UpdatedAt:   time.Now(),
 	}
 
-	if err := s.chatRepo.CreateChat(ctx, newChat); err != nil {
+	chatID, err := s.chatRepo.CreateDirectChat(ctx, newChat, currentUserID, targetUserID)
+	if err != nil {
 		return nil, err
 	}
 
-	// 3. Add participants
-	p1 := &domain.ChatParticipant{
-		ChatID:   newChat.ID,
-		UserID:   currentUserID,
-		JoinedAt: time.Now(),
-	}
-	p2 := &domain.ChatParticipant{
-		ChatID:   newChat.ID,
-		UserID:   targetUserID,
-		JoinedAt: time.Now(),
-	}
-
-	if err := s.chatRepo.AddParticipant(ctx, p1); err != nil {
-		return nil, err
-	}
-	if err := s.chatRepo.AddParticipant(ctx, p2); err != nil {
-		return nil, err
-	}
-
-	return s.chatRepo.GetChatByID(ctx, newChat.ID)
+	return s.chatRepo.GetChatByID(ctx, chatID)
 }

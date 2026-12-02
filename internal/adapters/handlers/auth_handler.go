@@ -106,8 +106,16 @@ func (h *AuthHandler) GoogleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	token, user, err := h.authService.GoogleLogin(r.Context(), req.IDToken)
-	if err != nil {
+	switch {
+	case errors.Is(err, domain.ErrAccountUnavailable):
+		respondWithError(w, http.StatusUnauthorized, "Esta cuenta ya no está disponible")
+		return
+	case err != nil && err.Error() == "invalid google token":
 		http.Error(w, err.Error(), http.StatusUnauthorized)
+		return
+	case err != nil:
+		log.Printf("google login: %v", err)
+		respondWithError(w, http.StatusInternalServerError, "No pudimos iniciar sesión con Google. Intentá nuevamente.")
 		return
 	}
 

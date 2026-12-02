@@ -52,7 +52,8 @@ func (r *postRepository) GetGlobalPosts(ctx context.Context, limit, offset int) 
 		posts = append(posts, p)
 	}
 
-	return posts, nil
+	// Un corte a mitad de la iteración devolvía una página parcial (y has_more=false) sin error.
+	return posts, rows.Err()
 }
 
 func (r *postRepository) GetFeaturedPosts(ctx context.Context, limit, offset int) ([]domain.Post, error) {
@@ -89,7 +90,8 @@ func (r *postRepository) GetFeaturedPosts(ctx context.Context, limit, offset int
 		posts = append(posts, p)
 	}
 
-	return posts, nil
+	// Un corte a mitad de la iteración devolvía una página parcial (y has_more=false) sin error.
+	return posts, rows.Err()
 }
 
 func (r *postRepository) GetFollowingPosts(ctx context.Context, userID string, limit, offset int) ([]domain.Post, error) {
@@ -127,7 +129,8 @@ func (r *postRepository) GetFollowingPosts(ctx context.Context, userID string, l
 		posts = append(posts, p)
 	}
 
-	return posts, nil
+	// Un corte a mitad de la iteración devolvía una página parcial (y has_more=false) sin error.
+	return posts, rows.Err()
 }
 
 // GetUserPosts devuelve los posts de un perfil (fuera de comunidades), del más nuevo al más viejo.

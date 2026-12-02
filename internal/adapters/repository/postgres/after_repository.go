@@ -307,10 +307,13 @@ func (r *AfterRepository) Detail(ctx context.Context, afterID, viewerID string) 
 	return row, nil
 }
 
+// EventWindow devuelve inicio y fin reales (instantes) del evento. events.date es la hora de Montevideo sin zona y
+// end_date esa misma hora etiquetada como UTC (como la escribe el importador y la lee live-status): sin pasarla
+// por Montevideo, el fin quedaba 3 horas antes.
 func (r *AfterRepository) EventWindow(ctx context.Context, eventID string) (domain.AfterEventWindow, error) {
 	window := domain.AfterEventWindow{ID: eventID}
 	err := r.db.QueryRowContext(ctx, `SELECT e.date AT TIME ZONE 'America/Montevideo',
- COALESCE(e.end_date, (e.date AT TIME ZONE 'America/Montevideo') + `+hoursInterval(domain.EventDefaultDuration)+`)
+ COALESCE((e.end_date AT TIME ZONE 'UTC') AT TIME ZONE 'America/Montevideo', (e.date AT TIME ZONE 'America/Montevideo') + `+hoursInterval(domain.EventDefaultDuration)+`)
  FROM events e WHERE e.id = $1::uuid`, eventID).Scan(&window.StartsAt, &window.EndsAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return window, domain.ErrEventNotFound

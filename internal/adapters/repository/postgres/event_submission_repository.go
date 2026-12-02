@@ -321,7 +321,7 @@ func (r *EventSubmissionRepository) Similar(ctx context.Context, name string, da
 		clauses = append(clauses, fmt.Sprintf(`(e.date AT TIME ZONE 'America/Montevideo') BETWEEN $%d::timestamptz - INTERVAL '36 hours' AND $%d::timestamptz + INTERVAL '36 hours'`, n, n))
 		order = fmt.Sprintf(`ABS(EXTRACT(EPOCH FROM ((e.date AT TIME ZONE 'America/Montevideo') - $%d::timestamptz)))`, n)
 	} else {
-		clauses = append(clauses, `COALESCE(e.end_date, (e.date AT TIME ZONE 'America/Montevideo') + INTERVAL '12 hours') >= NOW() - INTERVAL '1 day'`)
+		clauses = append(clauses, `COALESCE((e.end_date AT TIME ZONE 'UTC') AT TIME ZONE 'America/Montevideo', (e.date AT TIME ZONE 'America/Montevideo') + INTERVAL '12 hours') >= NOW() - INTERVAL '1 day'`)
 	}
 	args = append(args, limit)
 	rows, err := r.db.QueryContext(ctx, `

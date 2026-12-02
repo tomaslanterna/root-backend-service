@@ -259,7 +259,7 @@ func (f *fakeUploader) Upload(_ context.Context, key, _ string, _ []byte) error 
 type fakeTickets struct{}
 
 func (fakeTickets) Fetch(context.Context, string, string, string, string, string) (string, []Tier, error) {
-	return "https://tickets.example/veta", []Tier{{Name: "General - Lote 1", Price: 400, Currency: "UYU"}, {Name: "VIP", Price: 900, Currency: "UYU"}}, nil
+	return "https://tickets.example/veta", []Tier{{Name: "General - Lote 1", Price: priceOf(400), Currency: "UYU"}, {Name: "VIP", Price: priceOf(900), Currency: "UYU"}}, nil
 }
 
 type fakeStore struct {
@@ -558,5 +558,17 @@ func TestRetriesAfterTooManyRequests(t *testing.T) {
 	}
 	if retryAfter("120", time.Second) != 30*time.Second || retryAfter("", 7*time.Second) != 7*time.Second {
 		t.Error("retry delay")
+	}
+}
+
+func priceOf(v float64) *float64 { return &v }
+
+func TestFromPriceIgnoresUnknownPrices(t *testing.T) {
+	if got := fromPrice([]Tier{{Name: "General", Price: nil}}); got != nil {
+		t.Fatalf("unknown price became %v (event would show as free)", got)
+	}
+	got := fromPrice([]Tier{{Name: "General", Price: nil}, {Name: "VIP", Price: priceOf(900)}, {Name: "Early", Price: priceOf(300), SoldOut: true}})
+	if got != 900.0 {
+		t.Fatalf("from price = %v, want 900", got)
 	}
 }

@@ -28,6 +28,9 @@ func (s *chatRepositoryStub) GetUserChats(context.Context, string) ([]domain.Cha
 func (s *chatRepositoryStub) GetDirectChatBetweenUsers(context.Context, string, string) (*domain.Chat, error) {
 	return nil, nil
 }
+func (s *chatRepositoryStub) CreateDirectChat(_ context.Context, chat *domain.Chat, _, _ string) (string, error) {
+	return chat.ID, nil
+}
 
 type messageRepositoryStub struct {
 	created     *domain.Message

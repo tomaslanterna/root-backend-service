@@ -230,6 +230,10 @@ func (h *DanceHandler) AddCrewMembers(w http.ResponseWriter, r *http.Request) {
 			respondWithError(w, http.StatusConflict, "Las crews temporales solo admiten gente con solicitudes")
 			return
 		}
+		if errors.Is(err, ports.ErrNotCrewMember) {
+			respondWithError(w, http.StatusForbidden, "Solo los miembros de la crew pueden sumar gente")
+			return
+		}
 		respondWithError(w, http.StatusInternalServerError, "Failed to add members to crew")
 		return
 	}
@@ -272,6 +276,10 @@ func (h *DanceHandler) AddCrewEvent(w http.ResponseWriter, r *http.Request) {
 		}
 		if errors.Is(err, domain.ErrTempCrewManaged) {
 			respondWithError(w, http.StatusConflict, "Las crews temporales están atadas a un solo evento")
+			return
+		}
+		if errors.Is(err, ports.ErrNotCrewMember) {
+			respondWithError(w, http.StatusForbidden, "Solo los miembros de la crew pueden asociar eventos")
 			return
 		}
 		respondWithError(w, http.StatusInternalServerError, "Failed to associate event with crew")

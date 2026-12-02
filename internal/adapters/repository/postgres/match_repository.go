@@ -96,7 +96,7 @@ func (r *MatchRepository) ProcessSwipe(ctx context.Context, swipe *domain.EventS
 		return nil, tx.Commit()
 	}
 	var otherID, otherUser string
-	err = tx.QueryRowContext(ctx, `SELECT es.id,es.user_id FROM event_swipes es WHERE es.event_id=$1 AND es.user_id<>$2 AND es.has_crew=false AND es.direction IN('like','superlike') AND NOT EXISTS(SELECT 1 FROM squad_members sm JOIN squads s ON s.id=sm.squad_id WHERE s.event_id=es.event_id AND s.status<>'archived' AND s.type='event_match' AND sm.user_id=es.user_id) ORDER BY es.created_at,es.id LIMIT 1 FOR UPDATE`, swipe.EventID, swipe.UserID).Scan(&otherID, &otherUser)
+	err = tx.QueryRowContext(ctx, `SELECT es.id,es.user_id FROM event_swipes es WHERE es.event_id=$1 AND es.user_id<>$2 AND es.has_crew=false AND es.direction IN('like','superlike') AND NOT EXISTS(SELECT 1 FROM squad_members sm JOIN squads s ON s.id=sm.squad_id WHERE s.event_id=es.event_id AND s.status<>'archived' AND s.type='event_match' AND sm.user_id=es.user_id) AND NOT EXISTS(SELECT 1 FROM user_blocks ub WHERE (ub.blocker_id=$2 AND ub.blocked_id=es.user_id) OR (ub.blocker_id=es.user_id AND ub.blocked_id=$2)) ORDER BY es.created_at,es.id LIMIT 1 FOR UPDATE`, swipe.EventID, swipe.UserID).Scan(&otherID, &otherUser)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, tx.Commit()
 	}

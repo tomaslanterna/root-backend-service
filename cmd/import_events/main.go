@@ -56,11 +56,7 @@ func (t ticketAdapter) Fetch(ctx context.Context, title, date, location, country
 		if domain.IsCourtesyTier(t.Name) {
 			continue
 		}
-		price := 0.0
-		if t.Price != nil {
-			price = *t.Price
-		}
-		tiers = append(tiers, eventimport.Tier{Name: t.Name, Price: price, Currency: t.Currency, SoldOut: t.SoldOut, FewRemaining: t.FewRemaining})
+		tiers = append(tiers, eventimport.Tier{Name: t.Name, Price: t.Price, Currency: t.Currency, SoldOut: t.SoldOut, FewRemaining: t.FewRemaining})
 	}
 	return source, tiers, nil
 }

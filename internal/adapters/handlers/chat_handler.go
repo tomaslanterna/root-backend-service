@@ -194,12 +194,24 @@ func (h *ChatHandler) CreateDirectChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if _, err := uuid.Parse(req.TargetUserID); err != nil {
+		respondWithError(w, http.StatusBadRequest, "target_user_id is invalid")
+		return
+	}
+
 	chat, err := h.chatService.GetOrCreateDirectChat(r.Context(), currentUserID, req.TargetUserID)
 	if errors.Is(err, domain.ErrBlocked) {
 		respondWithBlocked(w)
 		return
 	}
-	if err != nil {
+	switch {
+	case errors.Is(err, domain.ErrInvalidDirectChat):
+		respondWithError(w, http.StatusBadRequest, err.Error())
+		return
+	case errors.Is(err, domain.ErrUserNotFound):
+		respondWithError(w, http.StatusNotFound, "user not found")
+		return
+	case err != nil:
 		respondWithError(w, http.StatusInternalServerError, err.Error())
 		return
 	}

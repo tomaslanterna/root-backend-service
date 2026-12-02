@@ -43,7 +43,7 @@ func (h *TransferHandler) CreateTransfer(w http.ResponseWriter, r *http.Request)
 	// currentUserID acts as the Seller
 	transfer, err := h.transferService.CreateTransfer(r.Context(), req.EventID, currentUserID, req.Price)
 	if err != nil {
-		respondWithError(w, http.StatusInternalServerError, err.Error())
+		respondTransferError(w, err)
 		return
 	}
 
@@ -56,8 +56,9 @@ func (h *TransferHandler) GetTransfers(w http.ResponseWriter, r *http.Request) {
 	if status != "" {
 		statusPtr = &status
 	}
-	
-	transfers, err := h.transferService.GetTransfers(r.Context(), statusPtr)
+
+	currentUserID, _ := r.Context().Value(UserIDKey).(string)
+	transfers, err := h.transferService.GetTransfers(r.Context(), statusPtr, currentUserID)
 	if err != nil {
 		respondWithError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -75,7 +76,7 @@ func (h *TransferHandler) StartDeal(w http.ResponseWriter, r *http.Request) {
 			respondWithError(w, http.StatusConflict, err.Error())
 			return
 		}
-		respondWithError(w, http.StatusInternalServerError, err.Error())
+		respondTransferError(w, err)
 		return
 	}
 
@@ -88,7 +89,7 @@ func (h *TransferHandler) GetTransfer(w http.ResponseWriter, r *http.Request) {
 
 	transfer, err := h.transferService.GetTransfer(r.Context(), transferID, currentUserID)
 	if err != nil {
-		respondWithError(w, http.StatusNotFound, "Transfer not found or unauthorized")
+		respondTransferLookupError(w, err)
 		return
 	}
 
@@ -112,7 +113,7 @@ func (h *TransferHandler) UpdateStatus(w http.ResponseWriter, r *http.Request) {
 
 	err := h.transferService.UpdateTransferStatus(r.Context(), transferID, currentUserID, req.Status, req.TicketURL)
 	if err != nil {
-		respondWithError(w, http.StatusBadRequest, err.Error())
+		respondTransferError(w, err)
 		return
 	}
 

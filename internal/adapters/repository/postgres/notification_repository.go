@@ -243,6 +243,10 @@ const (
 )
 
 func (r *NotificationRepository) ScheduleEventReminders(ctx context.Context) error {
+	// events.date es la hora de Montevideo sin zona (TIMESTAMP) y end_date esa misma hora etiquetada como UTC.
+	// Todo se pasa a instantes con eventStartsAt/eventEndsAt y a días con e.date::date, así no depende de la zona
+	// horaria de la sesión de PostgreSQL (con una sesión en UTC los avisos salían corridos 3 horas y con la hora
+	// equivocada en el texto).
 	statements := []string{
 		// Cuenta regresiva para quien marcó "voy": a 7, 3 y 1 día del evento (en días de Montevideo), al mediodía.
 		// El día del evento lo cubre event.today y las últimas horas event.starting_soon.
@@ -389,7 +393,7 @@ func (r *NotificationRepository) NotifyCommunityAnnouncement(ctx context.Context
   COALESCE(NULLIF(TRIM(p.title),''),'Hay un nuevo anuncio en la comunidad.'),jsonb_build_object('community_id',c.id::text),
   'community.announcement:'||p.id::text||':'||m.user_id::text,NOW()
  FROM community_members m JOIN communities c ON c.id=m.community_id JOIN posts p ON p.id=$3
- WHERE m.community_id=$2 AND m.user_id<>$1 ON CONFLICT DO NOTHING`, actorID, communityID, postID)
+ WHERE m.community_id=$2 AND m.user_id<>$1 AND NOT m.muted ON CONFLICT DO NOTHING`, actorID, communityID, postID)
 	return err
 }
 
