@@ -323,7 +323,7 @@ func (r *NotificationRepository) Prune(ctx context.Context) error {
 func (r *NotificationRepository) blockedPair(ctx context.Context, a, b string) (bool, error) {
 	var blocked bool
 	err := r.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM user_blocks
-		WHERE (blocker_id::text = $1 AND blocked_id::text = $2) OR (blocker_id::text = $2 AND blocked_id::text = $1))`, a, b).Scan(&blocked)
+		WHERE (blocker_id = $1::uuid AND blocked_id = $2::uuid) OR (blocker_id = $2::uuid AND blocked_id = $1::uuid))`, uuidArg(a), uuidArg(b)).Scan(&blocked)
 	return blocked, err
 }
 

@@ -47,6 +47,7 @@ func NewRouter(cfg RouterConfig) http.Handler {
 	// Middlewares
 	r.Use(middleware.Logger)
 	r.Use(middleware.Recoverer)
+	r.Use(compressResponses())
 	if cfg.ValidateSession != nil {
 		r.Use(sessionValidationContext(cfg.ValidateSession))
 	}

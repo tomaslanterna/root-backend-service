@@ -597,12 +597,21 @@ func (r *danceRepository) GetUserCrews(ctx context.Context, userID string) ([]ma
 		return []map[string]interface{}{}, nil
 	}
 
+	// crew_steps se calcula solo para las crews permanentes de esta persona: antes sumaba los pasos de todos los
+	// miembros de todas las crews (incluidas temporales y del matcher) en cada pedido.
 	query := `
-		WITH crew_steps AS (
+		WITH my_crews AS (
+			SELECT s.id
+			FROM squads s
+			JOIN squad_members mine ON mine.squad_id = s.id AND mine.user_id = $1::uuid
+			WHERE s.type = 'permanent'
+		),
+		crew_steps AS (
 			SELECT sm.squad_id, sm.user_id, COALESCE(SUM(ds.steps_count), 0) as total_steps
 			FROM squad_members sm
 			JOIN squads s ON s.id = sm.squad_id
 			LEFT JOIN dance_sessions ds ON ds.user_id = sm.user_id AND ` + crewStepsScope + `
+			WHERE sm.squad_id IN (SELECT id FROM my_crews)
 			GROUP BY sm.squad_id, sm.user_id
 		),
 		crew_ranks AS (
@@ -682,12 +691,14 @@ func (r *danceRepository) GetUserCrews(ctx context.Context, userID string) ([]ma
 }
 
 func (r *danceRepository) GetAllCrews(ctx context.Context) ([]map[string]interface{}, error) {
+	// crew_steps se calcula solo para las crews que se listan (permanentes y públicas), no para todas.
 	query := `
 		WITH crew_steps AS (
 			SELECT sm.squad_id, sm.user_id, COALESCE(SUM(ds.steps_count), 0) as total_steps
 			FROM squad_members sm
 			JOIN squads s ON s.id = sm.squad_id
 			LEFT JOIN dance_sessions ds ON ds.user_id = sm.user_id AND ` + crewStepsScope + `
+			WHERE s.type = 'permanent' AND s.is_public = true
 			GROUP BY sm.squad_id, sm.user_id
 		),
 		crew_totals AS (

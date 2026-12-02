@@ -15,6 +15,7 @@ type danceService struct {
 	danceRepo ports.DanceRepository
 	eventRepo ports.EventRepository
 	moderator ports.ContentModerationService
+	ranking   *liveRankingCache
 }
 
 // UseDanceModerator revisa el nombre de las crews permanentes antes de crearlas.
@@ -28,6 +29,7 @@ func NewDanceService(danceRepo ports.DanceRepository, eventRepo ports.EventRepos
 	return &danceService{
 		danceRepo: danceRepo,
 		eventRepo: eventRepo,
+		ranking:   newLiveRankingCache(liveRankingCacheTTL),
 	}
 }
 
@@ -53,7 +55,7 @@ func (s *danceService) SyncSteps(ctx context.Context, userID string, req ports.S
 		return nil, ports.ErrInvalidDanceSync
 	}
 	// Validate event exists and get its coordinates
-	event, err := s.eventRepo.GetEventByID(ctx, req.EventID, userID)
+	event, err := s.eventGeofence(ctx, req.EventID, userID)
 	if err != nil {
 		return nil, ports.ErrDanceEventNotFound
 	}
@@ -92,6 +94,15 @@ func (s *danceService) SyncSteps(ctx context.Context, userID string, req ports.S
 	}
 
 	return session, nil
+}
+
+// eventGeofence lee la ubicación de la fiesta con la consulta liviana si el repositorio la ofrece
+// (ports.EventGeofenceReader); si no, con el detalle completo.
+func (s *danceService) eventGeofence(ctx context.Context, eventID, userID string) (*domain.Event, error) {
+	if reader, ok := s.eventRepo.(ports.EventGeofenceReader); ok {
+		return reader.GetEventGeofence(ctx, eventID)
+	}
+	return s.eventRepo.GetEventByID(ctx, eventID, userID)
 }
 
 func (s *danceService) CreatePermanentCrew(ctx context.Context, creatorID string, req ports.CreateCrewRequest) (map[string]interface{}, error) {
@@ -191,5 +202,7 @@ func (s *danceService) GetCrewEvents(ctx context.Context, squadID string) ([]map
 }
 
 func (s *danceService) GetEventLiveRanking(ctx context.Context, eventID string) (map[string]interface{}, error) {
-	return s.danceRepo.GetEventLiveRanking(ctx, eventID)
+	return s.ranking.get(ctx, eventID, func(ctx context.Context) (map[string]interface{}, error) {
+		return s.danceRepo.GetEventLiveRanking(ctx, eventID)
+	})
 }
