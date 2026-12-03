@@ -32,6 +32,8 @@ type UserService interface {
 	GetFollowing(ctx context.Context, targetUsername, viewerID string, limit, offset int) ([]domain.FollowListUser, int, error)
 	UpdateUser(ctx context.Context, userID, name, newUsername, dob, documentID, country string) (*domain.User, error)
 	UpdateAvatar(ctx context.Context, userID, avatar string) (*domain.User, error)
+	// RemoveAvatar deja al usuario sin foto de perfil y devuelve la foto que tenía (vacía si no tenía).
+	RemoveAvatar(ctx context.Context, userID string) (user *domain.User, previous string, err error)
 	GetInterests(ctx context.Context, userID string) (genres []string, answered bool, err error)
 	SetInterests(ctx context.Context, userID string, genres []string) ([]string, error)
 	// AcceptTerms registra la aceptación de la versión vigente de los Términos.

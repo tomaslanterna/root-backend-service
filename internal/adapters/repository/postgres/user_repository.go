@@ -112,8 +112,9 @@ func (r *userRepository) UpdateUser(ctx context.Context, user *domain.User) erro
 	return err
 }
 
+// UpdateAvatar guarda la foto de perfil; con avatar vacío la borra (avatar_url queda en NULL).
 func (r *userRepository) UpdateAvatar(ctx context.Context, userID, avatar string) error {
-	result, err := r.db.ExecContext(ctx, `UPDATE users SET avatar_url = $1, updated_at = NOW() WHERE id = $2`, avatar, userID)
+	result, err := r.db.ExecContext(ctx, `UPDATE users SET avatar_url = NULLIF($1, ''), updated_at = NOW() WHERE id = $2`, avatar, userID)
 	if err != nil {
 		return err
 	}

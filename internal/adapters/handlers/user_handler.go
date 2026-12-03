@@ -117,6 +117,65 @@ func (h *UserHandler) UpdateAvatar(w http.ResponseWriter, r *http.Request) {
 	respondWithJSON(w, http.StatusOK, user)
 }
 
+// RemoveAvatar quita la foto de perfil del usuario autenticado (DELETE /v1/users/me/avatar) y devuelve el usuario
+// con avatarUrl en null. Si la foto era un archivo propio en S3 (avatars/<userID>/...) también lo borra; si ese
+// borrado falla solo se loguea, porque la foto ya no se muestra en ningún lado.
+func (h *UserHandler) RemoveAvatar(w http.ResponseWriter, r *http.Request) {
+	userID, ok := r.Context().Value(UserIDKey).(string)
+	if !ok || userID == "" {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+
+	user, previous, err := h.userService.RemoveAvatar(r.Context(), userID)
+	if err != nil {
+		if errors.Is(err, domain.ErrUserNotFound) {
+			respondWithError(w, http.StatusNotFound, "user not found")
+			return
+		}
+		log.Printf("RemoveAvatar: save failed for user %s: %v", userID, err)
+		respondWithError(w, http.StatusInternalServerError, "No se pudo quitar la foto de perfil")
+		return
+	}
+
+	if key := ownAvatarKey(previous, userID); key != "" {
+		if deleter, ok := h.storage.(ports.ObjectDeleter); ok {
+			if err := deleter.DeleteObject(r.Context(), key); err != nil {
+				log.Printf("RemoveAvatar: could not delete %s: %v", key, err)
+			}
+		}
+	}
+	respondWithJSON(w, http.StatusOK, user)
+}
+
+// ownAvatarKey devuelve la clave de S3 de una foto subida por el propio usuario, guardada como clave
+// (avatars/<userID>/...) o como URL del CDN que la contiene. Fotos de Google u otros sitios devuelven "".
+func ownAvatarKey(avatar, userID string) string {
+	avatar = strings.TrimSpace(avatar)
+	if avatar == "" || userID == "" || strings.Contains(userID, "/") {
+		return ""
+	}
+	if i := strings.IndexAny(avatar, "?#"); i >= 0 {
+		avatar = avatar[:i]
+	}
+	prefix := "avatars/" + userID + "/"
+	i := strings.Index(avatar, prefix)
+	if i < 0 {
+		return ""
+	}
+	if i > 0 && !strings.Contains(avatar, "://") {
+		return ""
+	}
+	if i > 0 && avatar[i-1] != '/' {
+		return ""
+	}
+	key := avatar[i:]
+	if strings.Contains(key, "..") || len(key) == len(prefix) {
+		return ""
+	}
+	return key
+}
+
 func (h *UserHandler) GetUser(w http.ResponseWriter, r *http.Request) {
 	username := chi.URLParam(r, "username")
 	if username == "" {

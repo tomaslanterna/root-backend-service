@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -103,5 +104,84 @@ func TestUpdateAvatarRequiresAuthentication(t *testing.T) {
 	NewUserHandler(&avatarUserService{}, &avatarStorage{}).UpdateAvatar(rec, req)
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("status = %d", rec.Code)
+	}
+}
+
+type removeAvatarService struct {
+	ports.UserService
+	previous string
+	err      error
+}
+
+func (s *removeAvatarService) RemoveAvatar(_ context.Context, userID string) (*domain.User, string, error) {
+	if s.err != nil {
+		return nil, "", s.err
+	}
+	return &domain.User{ID: userID}, s.previous, nil
+}
+
+type deletingStorage struct {
+	avatarStorage
+	deleted []string
+}
+
+func (s *deletingStorage) DeleteObject(_ context.Context, key string) error {
+	s.deleted = append(s.deleted, key)
+	return nil
+}
+
+func removeAvatarRequest() *http.Request {
+	req := httptest.NewRequest(http.MethodDelete, "/v1/users/me/avatar", nil)
+	return req.WithContext(context.WithValue(req.Context(), UserIDKey, "user-1"))
+}
+
+func TestRemoveAvatarClearsPhotoAndDeletesOwnFile(t *testing.T) {
+	for _, previous := range []string{"avatars/user-1/123.jpg", "https://cdn.example.com/avatars/user-1/123.jpg"} {
+		storage := &deletingStorage{}
+		rec := httptest.NewRecorder()
+		NewUserHandler(&removeAvatarService{previous: previous}, storage).RemoveAvatar(rec, removeAvatarRequest())
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+		}
+		var body map[string]any
+		json.NewDecoder(rec.Body).Decode(&body)
+		if v, ok := body["avatarUrl"]; !ok || v != nil {
+			t.Fatalf("avatarUrl should be null, got %v", body["avatarUrl"])
+		}
+		if len(storage.deleted) != 1 || storage.deleted[0] != "avatars/user-1/123.jpg" {
+			t.Fatalf("previous %q: deleted = %v", previous, storage.deleted)
+		}
+	}
+}
+
+func TestRemoveAvatarKeepsFilesItDoesNotOwn(t *testing.T) {
+	for _, previous := range []string{
+		"",
+		"https://lh3.googleusercontent.com/a/photo",
+		"avatars/otra-persona/1.jpg",
+		"posts/avatars/user-1/1.jpg",
+		"avatars/user-1/",
+		"avatars/user-1/../otra/1.jpg",
+	} {
+		storage := &deletingStorage{}
+		rec := httptest.NewRecorder()
+		NewUserHandler(&removeAvatarService{previous: previous}, storage).RemoveAvatar(rec, removeAvatarRequest())
+		if rec.Code != http.StatusOK || len(storage.deleted) != 0 {
+			t.Fatalf("previous %q: status = %d, deleted = %v", previous, rec.Code, storage.deleted)
+		}
+	}
+}
+
+func TestRemoveAvatarErrors(t *testing.T) {
+	rec := httptest.NewRecorder()
+	NewUserHandler(&removeAvatarService{}, &deletingStorage{}).RemoveAvatar(rec, httptest.NewRequest(http.MethodDelete, "/v1/users/me/avatar", nil))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("sin sesión: status = %d", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	NewUserHandler(&removeAvatarService{err: errors.New("db down")}, &deletingStorage{}).RemoveAvatar(rec, removeAvatarRequest())
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("error de base: status = %d", rec.Code)
 	}
 }
