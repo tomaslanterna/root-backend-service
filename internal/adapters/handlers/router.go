@@ -3,6 +3,7 @@ package handlers
 import (
 	"net/http"
 	"root-backend-service/internal/core/ports"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
@@ -39,6 +40,9 @@ type RouterConfig struct {
 	ViewerAccess           ports.ViewerAccessRepository
 	// Muro de comunidades. Opcional: sin él no se montan sus rutas.
 	CommunityWallHandler *CommunityWallHandler
+	// RequestTimeout es el deadline por pedido (HTTP_REQUEST_TIMEOUT). 0 lo desactiva. No aplica a WebSocket,
+	// subidas multipart ni a los endpoints con Gemini (ver skipsRequestDeadline).
+	RequestTimeout time.Duration
 }
 
 func NewRouter(cfg RouterConfig) http.Handler {
@@ -48,6 +52,8 @@ func NewRouter(cfg RouterConfig) http.Handler {
 	r.Use(middleware.Logger)
 	r.Use(middleware.Recoverer)
 	r.Use(compressResponses())
+	// Después de comprimir: el 503 por deadline se escribe a través del compresor, con su Content-Encoding.
+	r.Use(requestDeadline(cfg.RequestTimeout))
 	if cfg.ValidateSession != nil {
 		r.Use(sessionValidationContext(cfg.ValidateSession))
 	}

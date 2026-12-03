@@ -1,6 +1,7 @@
 package postgres
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"log"
@@ -105,4 +106,30 @@ func NewPostgresDB(connStr string) (*sql.DB, error) {
 	log.Printf("✅ Conexión exitosa a PostgreSQL (Neon DB) — pool: max_open=%d max_idle=%d max_lifetime=%s max_idle_time=%s",
 		pool.MaxOpen, pool.MaxIdle, pool.ConnMaxLifetime, pool.ConnMaxIdleTime)
 	return db, nil
+}
+
+// FormatPoolStats arma una línea con el estado del pool para el log. WaitCount y WaitDuration son acumulados
+// desde el arranque: si crecen entre dos líneas, hubo pedidos esperando una conexión libre (pool chico o
+// consultas lentas).
+func FormatPoolStats(name string, stats sql.DBStats) string {
+	return fmt.Sprintf("db pool %s: open=%d in_use=%d idle=%d max_open=%d wait_count=%d wait_duration=%s max_idle_closed=%d max_idle_time_closed=%d max_lifetime_closed=%d",
+		name, stats.OpenConnections, stats.InUse, stats.Idle, stats.MaxOpenConnections, stats.WaitCount,
+		stats.WaitDuration.Round(time.Millisecond), stats.MaxIdleClosed, stats.MaxIdleTimeClosed, stats.MaxLifetimeClosed)
+}
+
+// LogPoolStats escribe FormatPoolStats cada `every` hasta que ctx se cancela (apagado del servidor).
+func LogPoolStats(ctx context.Context, name string, db *sql.DB, every time.Duration) {
+	if db == nil || every <= 0 {
+		return
+	}
+	ticker := time.NewTicker(every)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			log.Print(FormatPoolStats(name, db.Stats()))
+		}
+	}
 }

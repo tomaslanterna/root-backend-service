@@ -24,6 +24,8 @@ type EventService struct {
 	// ticketRefreshes marca los eventos con una búsqueda de entradas en curso, para no lanzar una
 	// llamada a Gemini por cada visita mientras la primera todavía no guardó el resultado.
 	ticketRefreshes sync.Map
+	// catalog guarda unos segundos la parte pública de GET /v1/events y /featured. nil = sin caché (ver UseCatalogCache).
+	catalog *catalogCache
 }
 
 // ticketRefreshTimeout corta la búsqueda de entradas en segundo plano si Gemini no responde.
@@ -42,12 +44,77 @@ func NewEventService(eventRepo ports.EventRepository, artistRepo ports.ArtistRep
 	return service
 }
 
-func (s *EventService) GetFeaturedEvents(ctx context.Context, country string) ([]domain.Event, error) {
-	return s.eventRepo.GetFeaturedEvents(ctx, country)
+// UseCatalogCache activa la caché del catálogo (GET /v1/events y /v1/events/featured) por ttl, con hasta maxEntries
+// combinaciones de filtros. ttl <= 0 la deja apagada. false si service no es de este paquete.
+func UseCatalogCache(service ports.EventService, ttl time.Duration, maxEntries int) bool {
+	s, ok := service.(*EventService)
+	if !ok {
+		return false
+	}
+	if ttl <= 0 {
+		s.catalog = nil
+		return true
+	}
+	s.catalog = newCatalogCache(ttl, maxEntries)
+	return true
 }
 
+// GetFeaturedEvents no tiene datos por persona (el orden por intereses lo hace el handler sobre la copia), así que
+// con la caché activa la lista entera sale de la caché.
+func (s *EventService) GetFeaturedEvents(ctx context.Context, country string) ([]domain.Event, error) {
+	if s.catalog == nil {
+		return s.eventRepo.GetFeaturedEvents(ctx, country)
+	}
+	page, err := s.catalog.get(ctx, featuredCacheKey(country), func(ctx context.Context) (catalogPage, error) {
+		events, err := s.eventRepo.GetFeaturedEvents(ctx, country)
+		return catalogPage{events: events, total: len(events)}, err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return cloneEvents(page.events), nil
+}
+
+// GetEvents con la caché activa: la página (eventos, contadores y total) se carga sin usuario y se comparte; el
+// userRsvp de quien pide se completa aparte con una consulta por los ids de la página.
 func (s *EventService) GetEvents(ctx context.Context, filter domain.EventFilter, currentUserID string) ([]domain.Event, int, error) {
-	return s.eventRepo.GetEvents(ctx, filter, currentUserID)
+	if s.catalog == nil {
+		return s.eventRepo.GetEvents(ctx, filter, currentUserID)
+	}
+	page, err := s.catalog.get(ctx, eventsCacheKey(filter), func(ctx context.Context) (catalogPage, error) {
+		// Sin usuario: la copia compartida nunca lleva datos de una persona.
+		events, total, err := s.eventRepo.GetEvents(ctx, filter, "")
+		return catalogPage{events: events, total: total}, err
+	})
+	if err != nil {
+		return nil, 0, err
+	}
+	events := cloneEvents(page.events)
+	if err := s.applyUserRSVPs(ctx, events, currentUserID); err != nil {
+		return nil, 0, err
+	}
+	return events, page.total, nil
+}
+
+// applyUserRSVPs completa userRsvp de quien pide (events ya es una copia propia del pedido).
+func (s *EventService) applyUserRSVPs(ctx context.Context, events []domain.Event, userID string) error {
+	if userID == "" || len(events) == 0 {
+		return nil
+	}
+	ids := make([]string, len(events))
+	for i := range events {
+		ids[i] = events[i].ID
+	}
+	rsvps, err := s.eventRepo.GetUserRSVPs(ctx, userID, ids)
+	if err != nil {
+		return fmt.Errorf("reading user rsvps: %w", err)
+	}
+	for i := range events {
+		if status, ok := rsvps[events[i].ID]; ok {
+			events[i].UserRSVP = &status
+		}
+	}
+	return nil
 }
 
 func (s *EventService) GetEventByID(ctx context.Context, id string, currentUserID string) (*domain.Event, error) {
@@ -158,7 +225,11 @@ func (s *EventService) UpdateEventBanner(ctx context.Context, id string, banner 
 	if strings.TrimSpace(id) == "" || strings.TrimSpace(banner) == "" {
 		return fmt.Errorf("id y banner son obligatorios")
 	}
-	return s.eventRepo.UpdateEventBanner(ctx, id, banner)
+	if err := s.eventRepo.UpdateEventBanner(ctx, id, banner); err != nil {
+		return err
+	}
+	s.catalog.invalidate()
+	return nil
 }
 
 func (s *EventService) BulkCreateFromCSV(ctx context.Context, file io.Reader) (int, error) {
@@ -245,5 +316,8 @@ func (s *EventService) BulkCreateFromCSV(ctx context.Context, file io.Reader) (i
 	}
 
 	err = s.eventRepo.BulkCreateEvents(ctx, events)
+	if err == nil {
+		s.catalog.invalidate()
+	}
 	return len(events), err
 }

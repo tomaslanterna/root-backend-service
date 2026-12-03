@@ -116,7 +116,7 @@ func run(ctx context.Context, days, maxCreate int, dryRun, allowNoFlyer, allowNo
 		Finder:     discoverer,
 		Geocoder:   eventimport.NewNominatim(),
 		Pages:      web,
-		Tickets:    ticketAdapter{aiservice.NewGeminiTicketProvider()},
+		Tickets:    ticketAdapter{aiservice.NewGeminiTicketProvider(aiservice.NewGeminiClient(apiKey))},
 		Store:      store,
 		Options:    eventimport.Options{DryRun: dryRun, AllowNoFlyer: allowNoFlyer, AllowNoCoords: allowNoCoords, Max: maxCreate},
 	}

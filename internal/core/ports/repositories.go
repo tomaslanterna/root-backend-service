@@ -75,6 +75,9 @@ type EventGeofenceReader interface {
 type EventRepository interface {
 	GetFeaturedEvents(ctx context.Context, country string) ([]domain.Event, error)
 	GetEvents(ctx context.Context, filter domain.EventFilter, currentUserID string) ([]domain.Event, int, error)
+	// GetUserRSVPs devuelve la respuesta de userID ("going"/"not_going") para esos eventos, por id de evento.
+	// Los eventos sin respuesta no aparecen. Es la parte personal del listado cacheado (userRsvp).
+	GetUserRSVPs(ctx context.Context, userID string, eventIDs []string) (map[string]string, error)
 	GetEventByID(ctx context.Context, id string, currentUserID string) (*domain.Event, error)
 	RSVPEvent(ctx context.Context, userID, eventID, status string) (goingCount int, notGoingCount int, userRsvp string, err error)
 	// ClearRSVP quita la respuesta de la persona (ni "voy" ni "no voy"). Es idempotente; sql.ErrNoRows si el evento no existe.

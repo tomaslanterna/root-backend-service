@@ -247,6 +247,42 @@ func (r *EventRepository) GetEvents(ctx context.Context, filter domain.EventFilt
 	return events, total, nil
 }
 
+// GetUserRSVPs lee solo las respuestas de una persona para una página de eventos: usa el índice único
+// event_rsvps_user_event_uidx (user_id, event_id). Los ids que no son UUID se ignoran.
+func (r *EventRepository) GetUserRSVPs(ctx context.Context, userID string, eventIDs []string) (map[string]string, error) {
+	result := make(map[string]string)
+	user := uuidArg(userID)
+	if user == nil || len(eventIDs) == 0 {
+		return result, nil
+	}
+	ids := make([]string, 0, len(eventIDs))
+	for _, id := range eventIDs {
+		if parsed, ok := uuidArg(id).(string); ok {
+			ids = append(ids, parsed)
+		}
+	}
+	if len(ids) == 0 {
+		return result, nil
+	}
+	rows, err := r.db.QueryContext(ctx, `SELECT event_id::text, status FROM event_rsvps
+		WHERE user_id = $1::uuid AND event_id = ANY($2::uuid[])`, user, pq.Array(ids))
+	if err != nil {
+		return nil, fmt.Errorf("querying user rsvps: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var eventID, status string
+		if err := rows.Scan(&eventID, &status); err != nil {
+			return nil, fmt.Errorf("scanning user rsvp: %w", err)
+		}
+		result[eventID] = status
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating user rsvps: %w", err)
+	}
+	return result, nil
+}
+
 func (r *EventRepository) GetEventByID(ctx context.Context, id string, currentUserID string) (*domain.Event, error) {
 	if currentUserID == "" {
 		currentUserID = anonymousUserID

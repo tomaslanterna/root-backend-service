@@ -66,6 +66,15 @@ func main() {
 	}
 	pushCtx, stopPush := context.WithCancel(context.Background())
 	defer stopPush()
+	// Estado del pool cada 60 s en una línea (conexiones en uso, esperas). Corre aunque no haya workers y se corta
+	// al apagar. El chat en tiempo real usa un pq.Listener (una conexión aparte), no otro *sql.DB.
+	statsCtx, stopStats := context.WithCancel(context.Background())
+	defer stopStats()
+	statsDone := make(chan struct{})
+	go func() {
+		defer close(statsDone)
+		postgres.LogPoolStats(statsCtx, "main", db, 60*time.Second)
+	}()
 
 	// 2. Inicializar repositorios de la base de datos
 	kycRepo := postgres.NewKycRepository(db)
@@ -107,7 +116,10 @@ func main() {
 		log.Println("Password recovery disabled; select and configure an email provider")
 	}
 	// Caché de la versión de sesión: evita un SELECT por cada request autenticada (ver SessionVersionCache).
-	sessionCacheTTL := envDuration("SESSION_CACHE_TTL", 15*time.Second)
+	// 60 s: con 15 s el WebSocket del chat (revalida cada 25 s) siempre iba a la base. El cambio de contraseña y la
+	// baja de cuenta limpian el caché en el acto en esta instancia; una suspensión desde cmd/moderation (otro
+	// proceso) tarda hasta este TTL en cortar sesiones ya abiertas.
+	sessionCacheTTL := envDuration("SESSION_CACHE_TTL", 60*time.Second)
 	sessionCache := auth.NewSessionVersionCache(recoveryRepo, sessionCacheTTL, envInt("SESSION_CACHE_MAX_ENTRIES", 50000))
 	recoveryService.SetOnPasswordReset(sessionCache.Clear)
 	if sessionCacheTTL > 0 {
@@ -339,12 +351,23 @@ func main() {
 	}
 	userService := user.NewUserService(userRepo, notificationService)
 
-	aiTicketProvider := aiservice.NewGeminiTicketProvider()
-	contentModerator := aiservice.NewGeminiContentModerator()
+	// Un solo cliente Gemini para moderación, KYC y entradas (se crea la primera vez que se usa).
+	geminiClient := aiservice.NewGeminiClient(os.Getenv("GEMINI_API_KEY"))
+	defer geminiClient.Close()
+	aiTicketProvider := aiservice.NewGeminiTicketProvider(geminiClient)
+	contentModerator := aiservice.NewGeminiContentModerator(geminiClient)
 	user.UseBlocks(userService, moderationRepo)
 	user.UseModerator(userService, contentModerator)
 	blockService := coreServices.NewBlockService(moderationRepo, userRepo)
 	eventService := eventservice.NewEventService(eventRepo, artistRepo, aiTicketProvider, contentModerator, notificationService)
+	// Caché corta de la parte pública del catálogo (GET /v1/events y /featured). EVENTS_CACHE_TTL=0 la apaga.
+	eventsCacheTTL := envDuration("EVENTS_CACHE_TTL", eventservice.DefaultCatalogCacheTTL)
+	eventservice.UseCatalogCache(eventService, eventsCacheTTL, envInt("EVENTS_CACHE_MAX_ENTRIES", eventservice.DefaultCatalogCacheMaxEntries))
+	if eventsCacheTTL > 0 {
+		log.Printf("Event catalog cache enabled (ttl=%s)", eventsCacheTTL)
+	} else {
+		log.Println("Event catalog cache disabled (EVENTS_CACHE_TTL<=0)")
+	}
 	searchService := search.NewSearchService(userRepo, eventRepo, communityRepo)
 	postService := coreServices.NewPostService(postRepo, communityRepo, notificationService)
 
@@ -372,7 +395,7 @@ func main() {
 	if err != nil {
 		log.Printf("Warning: Could not initialize S3 Service: %v\n", err)
 	}
-	kycProvider := kycservice.NewGeminiKycProvider(s3Service)
+	kycProvider := kycservice.NewGeminiKycProvider(s3Service, geminiClient)
 
 	// 4. Inicialización de Handlers HTTP
 	authHandler := handlers.NewAuthHandler(authService)
@@ -434,6 +457,12 @@ func main() {
 	}
 
 	// 5. Configuración del Router con Chi
+	requestTimeout := envDuration("HTTP_REQUEST_TIMEOUT", handlers.DefaultRequestTimeout)
+	if requestTimeout > 0 {
+		log.Printf("Request deadline enabled (timeout=%s)", requestTimeout)
+	} else {
+		log.Println("Request deadline disabled (HTTP_REQUEST_TIMEOUT<=0)")
+	}
 	router := handlers.NewRouter(handlers.RouterConfig{
 		PasswordRecovery:    handlers.NewPasswordRecoveryHandler(recoveryService),
 		Moderation:          handlers.NewModerationHandler(accountService, blockService, reportService, s3Service),
@@ -464,6 +493,9 @@ func main() {
 		// Muro de comunidades.
 		CommunityWallHandler: handlers.NewCommunityWallHandler(communityWallService, s3Service),
 		ViewerAccess:         viewerAccessRepo,
+		// Deadline por pedido: la espera de una conexión del pool termina en 503 en vez de colgar el pedido.
+		// No aplica a WebSocket, subidas multipart ni a /kyc/.../submit y /ai/enhance-text (ver request_timeout.go).
+		RequestTimeout: requestTimeout,
 	})
 
 	// 6. Configuración y Arranque del Servidor HTTP
@@ -513,6 +545,8 @@ func main() {
 	if err := server.Shutdown(ctx); err != nil {
 		log.Fatalf("❌ Error al detener el servidor: %v", err)
 	}
+	stopStats()
+	<-statsDone
 
 	log.Println("✅ Servidor detenido correctamente.")
 }

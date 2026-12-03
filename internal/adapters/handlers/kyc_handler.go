@@ -1,12 +1,14 @@
 package handlers
 
 import (
-	"strings"
-	"log"
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log"
 	"net/http"
+	"strings"
 	"time"
 
 	"root-backend-service/internal/core/domain"
@@ -23,7 +25,17 @@ type KycHandler struct {
 	repo          ports.KycRepository
 	userRepo      ports.UserRepository
 	notifications ports.NotificationPublisher
+	// analyzeTimeout limita el análisis (descarga de S3 + Gemini). Tiene que ser menor que HTTP_WRITE_TIMEOUT (30 s).
+	analyzeTimeout time.Duration
 }
+
+// kycAnalyzeTimeout: Gemini con dos fotos suele tardar entre 5 y 15 s. Con 25 s queda margen para guardar el
+// resultado y responder antes del WriteTimeout del servidor (30 s). /submit no lleva el deadline general de 15 s.
+const kycAnalyzeTimeout = 25 * time.Second
+
+// kycRetryMessage se muestra cuando el análisis falló por algo pasajero (cuota de Gemini, red, timeout): la sesión
+// no se rechaza y se puede volver a enviar.
+const kycRetryMessage = "No pudimos verificar tu identidad en este momento. Intentá de nuevo en unos minutos."
 
 func NewKycHandler(s3Service s3service.S3Service, kycProvider kycservice.KycProviderService, repo ports.KycRepository, userRepo ports.UserRepository, publishers ...ports.NotificationPublisher) *KycHandler {
 	handler := &KycHandler{
@@ -31,6 +43,8 @@ func NewKycHandler(s3Service s3service.S3Service, kycProvider kycservice.KycProv
 		kycProvider: kycProvider,
 		repo:        repo,
 		userRepo:    userRepo,
+
+		analyzeTimeout: kycAnalyzeTimeout,
 	}
 	if len(publishers) > 0 {
 		handler.notifications = publishers[0]
@@ -125,6 +139,22 @@ func (h *KycHandler) CreateSession(w http.ResponseWriter, r *http.Request) {
 // contenido es realmente una imagen, con una key fija (sin el nombre que manda el cliente).
 const maxKycImageBytes = 10 << 20
 
+// parseKycMultipart limita el body (`files` fotos de hasta maxKycImageBytes, más 1 MB para el resto del formulario) y
+// lo parsea. Un body más grande responde 413; otro error de formato, 400 como antes.
+func parseKycMultipart(w http.ResponseWriter, r *http.Request, files int64) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, files*maxKycImageBytes+(1<<20))
+	if err := r.ParseMultipartForm(maxKycImageBytes); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			respondWithJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "Max file size is 10MB"})
+			return false
+		}
+		respondWithJSON(w, http.StatusBadRequest, map[string]string{"error": "Max file size is 10MB"})
+		return false
+	}
+	return true
+}
+
 // UploadDocument handles the upload of the ID card images
 func (h *KycHandler) UploadDocument(w http.ResponseWriter, r *http.Request) {
 	session, ok := h.ownedSession(w, r)
@@ -137,8 +167,8 @@ func (h *KycHandler) UploadDocument(w http.ResponseWriter, r *http.Request) {
 	}
 	sessionID := session.ID
 
-	if err := r.ParseMultipartForm(10 << 20); err != nil {
-		respondWithJSON(w, http.StatusBadRequest, map[string]string{"error": "Max file size is 10MB"})
+	// Frente y dorso en el mismo pedido.
+	if !parseKycMultipart(w, r, 2) {
 		return
 	}
 
@@ -208,8 +238,7 @@ func (h *KycHandler) UploadFace(w http.ResponseWriter, r *http.Request) {
 	}
 	sessionID := session.ID
 
-	if err := r.ParseMultipartForm(10 << 20); err != nil {
-		respondWithJSON(w, http.StatusBadRequest, map[string]string{"error": "Max file size is 10MB"})
+	if !parseKycMultipart(w, r, 1) {
 		return
 	}
 
@@ -290,6 +319,7 @@ func (h *KycHandler) SubmitSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	previousStatus := session.Status
 	session.Status = "PROCESSING"
 	if err := h.repo.UpdateSession(r.Context(), session); err != nil {
 		respondWithJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to update session in DB"})
@@ -313,7 +343,26 @@ func (h *KycHandler) SubmitSession(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	result, err := h.kycProvider.AnalyzeIdentity(r.Context(), sessionID, session.DocFrontURL, session.DocBackURL, session.FaceURL, expectedName, expectedDocID, expectedCountry)
+	analyzeCtx, cancelAnalyze := context.WithTimeout(r.Context(), h.analyzeTimeout)
+	result, err := h.kycProvider.AnalyzeIdentity(analyzeCtx, sessionID, session.DocFrontURL, session.DocBackURL, session.FaceURL, expectedName, expectedDocID, expectedCountry)
+	cancelAnalyze()
+	if err != nil && kycservice.IsTransientError(err) {
+		// Cuota de Gemini, red o timeout: no es un rechazo. La sesión vuelve al estado anterior (con las fotos ya
+		// subidas) para que la persona pueda reenviarla. Se guarda aunque el pedido se haya cancelado.
+		session.Status = previousStatus
+		restoreCtx, cancelRestore := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+		errUpdate := h.repo.UpdateSession(restoreCtx, session)
+		cancelRestore()
+		log.Printf("kyc submit %s: análisis no disponible, la sesión vuelve a %s: %v", sessionID, previousStatus, err)
+		if errUpdate != nil {
+			log.Printf("kyc submit %s: restoring status: %v", sessionID, errUpdate)
+			respondWithJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to update session in DB"})
+			return
+		}
+		w.Header().Set("Retry-After", "60")
+		respondWithJSON(w, http.StatusServiceUnavailable, map[string]string{"error": kycRetryMessage})
+		return
+	}
 	if err != nil {
 		session.Status = "REJECTED"
 		session.FailureReason = err.Error()

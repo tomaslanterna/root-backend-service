@@ -1,8 +1,8 @@
 package services
 
 import (
-	"errors"
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -102,6 +102,10 @@ func (f *fakeDanceRepo) GetEventLiveRanking(ctx context.Context, eventID string)
 
 type fakeEventRepoForDance struct {
 	events map[string]*domain.Event
+}
+
+func (f *fakeEventRepoForDance) GetUserRSVPs(context.Context, string, []string) (map[string]string, error) {
+	return map[string]string{}, nil
 }
 
 func (f *fakeEventRepoForDance) UpdateEventBanner(ctx context.Context, id string, banner string) error {
