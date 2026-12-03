@@ -155,6 +155,7 @@ func NewRouter(cfg RouterConfig) http.Handler {
 			r.Delete("/users/me/follow-requests/{username}", cfg.UserHandler.RejectFollowRequest)
 			r.Put("/users/me", cfg.UserHandler.UpdateMe)
 			r.Post("/users/me/avatar", cfg.UserHandler.UpdateAvatar)
+			r.Delete("/users/me/avatar", cfg.UserHandler.RemoveAvatar)
 			r.Get("/users/me/communities", cfg.CommunityHandler.GetMyCommunities)
 		})
 

@@ -289,6 +289,24 @@ func (s *userService) UpdateAvatar(ctx context.Context, userID, avatar string) (
 	return user, nil
 }
 
+// RemoveAvatar borra la foto de perfil (avatar_url queda en NULL) y devuelve la que tenía, para que quien llama
+// pueda borrar el archivo. La web muestra la inicial del nombre cuando no hay foto.
+func (s *userService) RemoveAvatar(ctx context.Context, userID string) (*domain.User, string, error) {
+	user, err := s.userRepo.GetUserByID(ctx, userID)
+	if err != nil {
+		return nil, "", err
+	}
+	previous := ""
+	if user.AvatarURL != nil {
+		previous = strings.TrimSpace(*user.AvatarURL)
+	}
+	if err := s.userRepo.UpdateAvatar(ctx, userID, ""); err != nil {
+		return nil, "", fmt.Errorf("removing avatar: %w", err)
+	}
+	user.AvatarURL = nil
+	return user, previous, nil
+}
+
 // lockedChange indica si el pedido cambia un dato ya cargado por otro distinto.
 func lockedChange(current *string, requested string) bool {
 	requested = strings.TrimSpace(requested)

@@ -249,3 +249,19 @@ func TestUpdateUserLocksVerifiedIdentity(t *testing.T) {
 		t.Fatalf("expected ErrInvalidUsername, got %v", err)
 	}
 }
+
+func TestRemoveAvatarClearsPhotoAndReturnsPrevious(t *testing.T) {
+	old := "avatars/ana/1.jpg"
+	repo := newProfileUsers(&domain.User{ID: "ana", Username: "ana", AvatarURL: &old})
+	repo.avatar = old
+	user, previous, err := NewUserService(repo).RemoveAvatar(context.Background(), "ana")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repo.avatar != "" || user.AvatarURL != nil || previous != old {
+		t.Fatalf("repo=%q user=%v previous=%q", repo.avatar, user.AvatarURL, previous)
+	}
+	if _, _, err := NewUserService(repo).RemoveAvatar(context.Background(), "nadie"); !errors.Is(err, domain.ErrUserNotFound) {
+		t.Fatalf("usuario inexistente: err = %v", err)
+	}
+}
