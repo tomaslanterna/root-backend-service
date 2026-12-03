@@ -207,3 +207,53 @@ func TestSessionCacheIsSafeUnderConcurrency(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+// slowSessions simula la base sin conexiones libres: la lectura termina cuando vence el contexto.
+type slowSessions struct{ fakeSessions }
+
+func (s *slowSessions) GetSessionVersion(ctx context.Context, _ string) (int64, error) {
+	<-ctx.Done()
+	return 0, ctx.Err()
+}
+
+// Si la base no contesta a tiempo no se sabe si la sesión vale: ErrSessionUnavailable (503), no ErrInvalidSession
+// (401, que en la app cierra la sesión). Cualquier otro error sigue siendo una sesión inválida.
+func TestValidateSessionDistinguishesTimeoutsFromInvalidSessions(t *testing.T) {
+	svc := NewAuthService(nil, NewSessionVersionCache(&slowSessions{}, time.Minute, 100))
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
+	defer cancel()
+	err := svc.ValidateSession(ctx, "u1", 0)
+	if !errors.Is(err, domain.ErrSessionUnavailable) || errors.Is(err, domain.ErrInvalidSession) {
+		t.Fatalf("a timed-out check must be unavailable, got %v", err)
+	}
+
+	svc = NewAuthService(nil, NewSessionVersionCache(newFakeSessions(map[string]int64{}), time.Minute, 100))
+	if err := svc.ValidateSession(context.Background(), "missing", 0); !errors.Is(err, domain.ErrInvalidSession) {
+		t.Fatalf("a missing user is an invalid session, got %v", err)
+	}
+}
+
+// Con el TTL de 60 s, el cambio de contraseña y la baja de cuenta tienen que seguir cortando la sesión en el acto.
+func TestSessionCacheClearAndInvalidateCutSessionsImmediately(t *testing.T) {
+	ctx := context.Background()
+	inner := newFakeSessions(map[string]int64{"u1": 0, "u2": 0})
+	cache := NewSessionVersionCache(inner, 60*time.Second, 100)
+	svc := NewAuthService(nil, cache)
+	for _, id := range []string{"u1", "u2"} {
+		if err := svc.ValidateSession(ctx, id, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	inner.bump("u1") // baja de cuenta: AccountService llama a Invalidate(userID)
+	cache.Invalidate("u1")
+	if err := svc.ValidateSession(ctx, "u1", 0); !errors.Is(err, domain.ErrInvalidSession) {
+		t.Fatalf("deleted account still valid from cache: %v", err)
+	}
+
+	inner.bump("u2") // cambio de contraseña: PasswordRecovery llama a Clear
+	cache.Clear()
+	if err := svc.ValidateSession(ctx, "u2", 0); !errors.Is(err, domain.ErrInvalidSession) {
+		t.Fatalf("old token still valid after a password reset: %v", err)
+	}
+}

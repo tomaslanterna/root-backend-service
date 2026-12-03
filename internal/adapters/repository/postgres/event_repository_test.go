@@ -61,6 +61,8 @@ func (c *eventTestConn) QueryContext(_ context.Context, query string, _ []driver
 	now := time.Date(2026, time.September, 20, 2, 0, 0, 0, time.UTC)
 
 	switch {
+	case strings.HasPrefix(normalized, "SELECT event_id::text, status FROM event_rsvps"):
+		return newEventTestRows([]string{"event_id", "status"}, []driver.Value{"11111111-1111-1111-1111-111111111111", "going"}), nil
 	case strings.Contains(normalized, "SELECT EXISTS(SELECT 1 FROM events"):
 		return newEventTestRows([]string{"exists"}, []driver.Value{true}), nil
 	case strings.HasPrefix(normalized, "SELECT COUNT(*) FROM events e"):
@@ -249,5 +251,37 @@ func TestEventCommentsArePaginatedNewestFirstAndCanBeCreated(t *testing.T) {
 	}
 	if !strings.Contains(queries, "$1::uuid") || !strings.Contains(queries, "$2::uuid") {
 		t.Fatalf("comment parameters must be cast consistently as UUIDs: %s", queries)
+	}
+}
+
+func TestGetUserRSVPsReadsOnlyThePageWithTheUserIndex(t *testing.T) {
+	repository, state := newEventRepositoryForTest(t)
+	rsvps, err := repository.GetUserRSVPs(context.Background(), "22222222-2222-2222-2222-222222222222",
+		[]string{"11111111-1111-1111-1111-111111111111", "not-a-uuid"})
+	if err != nil {
+		t.Fatalf("reading rsvps: %v", err)
+	}
+	if len(rsvps) != 1 || rsvps["11111111-1111-1111-1111-111111111111"] != "going" {
+		t.Fatalf("unexpected rsvps: %v", rsvps)
+	}
+	queries := strings.Join(state.queries, "\n")
+	if !strings.Contains(queries, "WHERE user_id = $1::uuid AND event_id = ANY($2::uuid[])") {
+		t.Fatalf("query must filter by user and page ids: %s", queries)
+	}
+}
+
+func TestGetUserRSVPsSkipsTheQueryWithoutAUserOrIDs(t *testing.T) {
+	repository, state := newEventRepositoryForTest(t)
+	for _, tc := range []struct {
+		user string
+		ids  []string
+	}{{"", []string{"11111111-1111-1111-1111-111111111111"}}, {"22222222-2222-2222-2222-222222222222", nil}, {"22222222-2222-2222-2222-222222222222", []string{"x"}}} {
+		rsvps, err := repository.GetUserRSVPs(context.Background(), tc.user, tc.ids)
+		if err != nil || len(rsvps) != 0 {
+			t.Fatalf("user %q ids %v: %v %v", tc.user, tc.ids, rsvps, err)
+		}
+	}
+	if len(state.queries) != 0 {
+		t.Fatalf("no query expected: %v", state.queries)
 	}
 }

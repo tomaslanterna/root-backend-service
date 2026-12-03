@@ -9,7 +9,8 @@ import (
 )
 
 func TestGeminiContentModeratorRioplatense(t *testing.T) {
-	moderator := NewGeminiContentModerator()
+	// Sin API key: solo el filtro local (determinista, sin red).
+	moderator := NewGeminiContentModerator(NewGeminiClient(""))
 
 	violatingSamples := []string{
 		"evento de mierda",
@@ -32,4 +33,3 @@ func TestGeminiContentModeratorRioplatense(t *testing.T) {
 		t.Fatalf("comentario positivo no debería fallar, se obtuvo: %v", errSafe)
 	}
 }
-

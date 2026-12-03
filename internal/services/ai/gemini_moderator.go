@@ -5,21 +5,23 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
-	"os"
 	"regexp"
 	"strings"
 	"time"
 
 	"github.com/google/generative-ai-go/genai"
-	"google.golang.org/api/option"
 	"root-backend-service/internal/core/domain"
 	"root-backend-service/internal/core/ports"
 )
 
-type geminiContentModerator struct{}
+type geminiContentModerator struct {
+	gemini *GeminiClient
+}
 
-func NewGeminiContentModerator() ports.ContentModerationService {
-	return &geminiContentModerator{}
+// NewGeminiContentModerator usa el cliente Gemini compartido. Sin API key (o con gemini nil) solo aplica el filtro
+// local rioplatense.
+func NewGeminiContentModerator(gemini *GeminiClient) ports.ContentModerationService {
+	return &geminiContentModerator{gemini: gemini}
 }
 
 type moderationResponse struct {
@@ -114,8 +116,7 @@ func (m *geminiContentModerator) ValidateContent(ctx context.Context, content st
 		return domain.ErrContentPolicyViolation
 	}
 
-	apiKey := os.Getenv("GEMINI_API_KEY")
-	if apiKey == "" {
+	if !m.gemini.Configured() {
 		log.Println("[Moderation] GEMINI_API_KEY no configurada, usando validación local rioplatense")
 		return nil
 	}
@@ -124,14 +125,11 @@ func (m *geminiContentModerator) ValidateContent(ctx context.Context, content st
 	ctxTimeout, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
-	client, err := genai.NewClient(ctxTimeout, option.WithAPIKey(apiKey))
+	model, err := m.gemini.Model("gemini-2.5-flash")
 	if err != nil {
 		log.Printf("[Moderation] Error creando cliente Gemini: %v\n", err)
 		return nil
 	}
-	defer client.Close()
-
-	model := client.GenerativeModel("gemini-2.5-flash")
 	model.SetTemperature(0)
 	model.ResponseMIMEType = "application/json"
 	model.SetMaxOutputTokens(1000)

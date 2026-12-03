@@ -5,35 +5,32 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
-	"os"
 	"regexp"
 
 	"github.com/google/generative-ai-go/genai"
-	"google.golang.org/api/option"
+	"root-backend-service/internal/services/ai"
 	s3service "root-backend-service/internal/services/s3"
 )
 
 type geminiKycProvider struct {
 	s3Service s3service.S3Service
+	gemini    *ai.GeminiClient
 }
 
-func NewGeminiKycProvider(s3Service s3service.S3Service) KycProviderService {
+// NewGeminiKycProvider usa el cliente Gemini compartido (ver ai.GeminiClient).
+func NewGeminiKycProvider(s3Service s3service.S3Service, gemini *ai.GeminiClient) KycProviderService {
 	return &geminiKycProvider{
 		s3Service: s3Service,
+		gemini:    gemini,
 	}
 }
 
 func (m *geminiKycProvider) AnalyzeIdentity(ctx context.Context, sessionID, docFrontKey, docBackKey, faceKey, expectedName, expectedDocID, expectedCountry string) (*KycResult, error) {
-	apiKey := os.Getenv("GEMINI_API_KEY")
-	if apiKey == "" {
-		return nil, fmt.Errorf("GEMINI_API_KEY no configurada")
-	}
-
-	client, err := genai.NewClient(ctx, option.WithAPIKey(apiKey))
+	// 0. Modelo sobre el cliente compartido (ai.ErrGeminiNotConfigured si falta la API key).
+	model, err := m.gemini.Model("gemini-2.5-flash")
 	if err != nil {
-		return nil, fmt.Errorf("error creando cliente gemini: %w", err)
+		return nil, err
 	}
-	defer client.Close()
 
 	// 1. Descargar imágenes desde S3
 	docFrontBytes, err := m.s3Service.GetObject(ctx, docFrontKey)
@@ -47,7 +44,6 @@ func (m *geminiKycProvider) AnalyzeIdentity(ctx context.Context, sessionID, docF
 	}
 
 	// 2. Preparar el modelo y el prompt
-	model := client.GenerativeModel("gemini-2.5-flash")
 	model.SetTemperature(0)
 
 	systemPrompt := fmt.Sprintf(`Eres un perito experto en KYC (Know Your Customer) y seguridad documental.

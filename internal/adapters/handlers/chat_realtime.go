@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/gorilla/websocket"
 	"github.com/lib/pq"
@@ -280,7 +281,15 @@ func (h *ChatRealtime) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err := socket.ReadJSON(&auth); err != nil || auth.Type != "authenticate" {
 		return
 	}
-	userID, err := authenticateToken(r.Context(), auth.Token)
+	// El WebSocket no lleva el deadline general por pedido: la autenticación tiene el suyo.
+	authCtx, cancelAuth := context.WithTimeout(r.Context(), 5*time.Second)
+	userID, err := authenticateToken(authCtx, auth.Token)
+	cancelAuth()
+	if errors.Is(err, domain.ErrSessionUnavailable) {
+		// 1013 (Try Again Later): el cliente reintenta con backoff; 4401 cerraría la sesión en la app.
+		socket.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseTryAgainLater, "Try again later"), time.Now().Add(time.Second))
+		return
+	}
 	if err != nil {
 		socket.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(4401, "Authentication required"), time.Now().Add(time.Second))
 		return
@@ -351,7 +360,11 @@ func (h *ChatRealtime) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 			case <-tick.C:
-				if _, err := authenticateToken(r.Context(), auth.Token); err != nil {
+				revalidateCtx, cancelRevalidate := context.WithTimeout(r.Context(), 5*time.Second)
+				_, err := authenticateToken(revalidateCtx, auth.Token)
+				cancelRevalidate()
+				// Si la base no contestó a tiempo (ErrSessionUnavailable) no se corta: se revisa en el próximo tick.
+				if err != nil && !errors.Is(err, domain.ErrSessionUnavailable) {
 					socket.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(4401, "Session revoked"), time.Now().Add(time.Second))
 					return
 				}

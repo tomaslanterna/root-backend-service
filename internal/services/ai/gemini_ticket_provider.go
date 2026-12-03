@@ -7,19 +7,20 @@ import (
 	"io"
 	"log"
 	"net/http"
-	"os"
 	"regexp"
 	"time"
 
 	"github.com/google/generative-ai-go/genai"
-	"google.golang.org/api/option"
 	"root-backend-service/internal/core/ports"
 )
 
-type geminiTicketProvider struct{}
+type geminiTicketProvider struct {
+	gemini *GeminiClient
+}
 
-func NewGeminiTicketProvider() ports.AiTicketService {
-	return &geminiTicketProvider{}
+// NewGeminiTicketProvider usa el cliente Gemini compartido (ver GeminiClient).
+func NewGeminiTicketProvider(gemini *GeminiClient) ports.AiTicketService {
+	return &geminiTicketProvider{gemini: gemini}
 }
 
 func (p *geminiTicketProvider) FetchEventTickets(ctx context.Context, title, date, location, country, ticketURL string) (*ports.TicketInfoResult, error) {
@@ -35,7 +36,7 @@ func (p *geminiTicketProvider) FetchEventTickets(ctx context.Context, title, dat
 	}
 	// Many ticket sites require a user-agent
 	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36")
-	
+
 	respHttp, err := clientHttp.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("error fetching ticket url: %w", err)
@@ -49,18 +50,10 @@ func (p *geminiTicketProvider) FetchEventTickets(ctx context.Context, title, dat
 	pageContent := string(htmlBytes)
 
 	// 2. Setup Gemini
-	apiKey := os.Getenv("GEMINI_API_KEY")
-	if apiKey == "" {
-		return nil, fmt.Errorf("GEMINI_API_KEY no configurada")
-	}
-
-	client, err := genai.NewClient(ctx, option.WithAPIKey(apiKey))
+	model, err := p.gemini.Model("gemini-2.5-flash")
 	if err != nil {
-		return nil, fmt.Errorf("error creando cliente gemini: %w", err)
+		return nil, err
 	}
-	defer client.Close()
-
-	model := client.GenerativeModel("gemini-2.5-flash")
 	model.SetTemperature(0)
 
 	systemPrompt := fmt.Sprintf(`Eres un asistente especializado en extraer información de venta de entradas para eventos. 

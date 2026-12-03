@@ -164,20 +164,20 @@ func (s *authService) Register(ctx context.Context, name, username, email, passw
 	// 4. Create User Model
 	now := time.Now()
 	user := &domain.User{
-		ID:            uuid.New().String(),
-		Email:         email,
-		Name:          name,
-		Username:      username,
-		PasswordHash:  string(hashedPassword),
-		Role:          role,
-		Dob:           dob,
-		DocumentID:    documentID,
-		Country:       country,
-		Followers:     []string{},
-		Following:     []string{},
-		IsKycVerified: false,
-		CreatedAt:     now,
-		UpdatedAt:     now,
+		ID:              uuid.New().String(),
+		Email:           email,
+		Name:            name,
+		Username:        username,
+		PasswordHash:    string(hashedPassword),
+		Role:            role,
+		Dob:             dob,
+		DocumentID:      documentID,
+		Country:         country,
+		Followers:       []string{},
+		Following:       []string{},
+		IsKycVerified:   false,
+		CreatedAt:       now,
+		UpdatedAt:       now,
 		TermsAcceptedAt: &now,
 		TermsVersion:    &termsVersion,
 	}
@@ -311,8 +311,18 @@ func (s *authService) ValidateSession(ctx context.Context, userID string, versio
 			current, err = fresh.GetFreshSessionVersion(ctx, userID)
 		}
 	}
+	if err != nil && sessionCheckTimedOut(ctx, err) {
+		return fmt.Errorf("%w: %w", domain.ErrSessionUnavailable, err)
+	}
 	if err != nil || current != version {
 		return domain.ErrInvalidSession
 	}
 	return nil
+}
+
+// sessionCheckTimedOut distingue "la base no contestó a tiempo" (deadline del pedido, espera del pool) de una
+// sesión inválida. Con el deadline vencido lib/pq puede devolver su propio error ("canceling statement"), por eso
+// también se mira el contexto.
+func sessionCheckTimedOut(ctx context.Context, err error) bool {
+	return ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)
 }

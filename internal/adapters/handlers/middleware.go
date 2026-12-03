@@ -2,9 +2,11 @@ package handlers
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
+	"root-backend-service/internal/core/domain"
 	"root-backend-service/internal/core/ports"
 	"strings"
 
@@ -49,6 +51,10 @@ func authenticateToken(ctx context.Context, tokenStr string) (string, error) {
 		version = int64(number)
 	}
 	if err := validate(ctx, userID, version); err != nil {
+		if errors.Is(err, domain.ErrSessionUnavailable) {
+			// La base no contestó a tiempo: no es una sesión inválida (ver respondServiceBusy).
+			return "", domain.ErrSessionUnavailable
+		}
 		return "", fmt.Errorf("invalid session")
 	}
 	return userID, nil
@@ -107,6 +113,10 @@ func AuthMiddleware(next http.Handler) http.Handler {
 		}
 
 		userID, err := authenticateToken(r.Context(), tokenStr)
+		if errors.Is(err, domain.ErrSessionUnavailable) {
+			respondServiceBusy(w)
+			return
+		}
 		if err != nil {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
@@ -123,6 +133,11 @@ func OptionalAuthMiddleware(next http.Handler) http.Handler {
 		tokenStr := extractToken(r)
 		if tokenStr != "" {
 			userID, err := authenticateToken(r.Context(), tokenStr)
+			if errors.Is(err, domain.ErrSessionUnavailable) {
+				// Sin poder comprobar la sesión no se responde como anónimo: faltarían los datos de quien pide.
+				respondServiceBusy(w)
+				return
+			}
 			if err == nil && userID != "" {
 				ctx := context.WithValue(r.Context(), UserIDKey, userID)
 				r = r.WithContext(ctx)
