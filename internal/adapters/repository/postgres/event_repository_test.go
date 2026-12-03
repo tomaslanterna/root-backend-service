@@ -90,13 +90,13 @@ func (c *eventTestConn) QueryContext(_ context.Context, query string, _ []driver
 		), nil
 	case strings.HasPrefix(normalized, "SELECT c.id, c.target_id"):
 		return newEventTestRows(
-			[]string{"id", "target", "author", "name", "username", "avatar", "content", "timestamp"},
-			[]driver.Value{"comment-1", "event-1", "user-1", "Usuario", "usuario", nil, "Comentario", now},
+			[]string{"id", "target", "author", "name", "username", "avatar", "verified", "content", "timestamp"},
+			[]driver.Value{"comment-1", "event-1", "user-1", "Usuario", "usuario", nil, true, "Comentario", now},
 		), nil
 	case strings.HasPrefix(normalized, "INSERT INTO comments"):
 		return newEventTestRows([]string{"id", "timestamp"}, []driver.Value{"comment-new", now}), nil
-	case strings.HasPrefix(normalized, "SELECT name, username, avatar_url FROM users"):
-		return newEventTestRows([]string{"name", "username", "avatar"}, []driver.Value{"Usuario", "usuario", nil}), nil
+	case strings.HasPrefix(normalized, "SELECT name, username, avatar_url, COALESCE(is_kyc_verified, false) FROM users"):
+		return newEventTestRows([]string{"name", "username", "avatar", "verified"}, []driver.Value{"Usuario", "usuario", nil, false}), nil
 	case strings.HasPrefix(normalized, "SELECT NULLIF(to_jsonb(e)->>'department','')"):
 		return newEventTestRows([]string{"department", "country"}, []driver.Value{"Montevideo", "UY"}), nil
 	default:
@@ -235,7 +235,7 @@ func TestEventCommentsArePaginatedNewestFirstAndCanBeCreated(t *testing.T) {
 	if err != nil {
 		t.Fatalf("getting comments: %v", err)
 	}
-	if total != 1 || len(comments) != 1 || comments[0].Content != "Comentario" {
+	if total != 1 || len(comments) != 1 || comments[0].Content != "Comentario" || !comments[0].IsVerified {
 		t.Fatalf("unexpected comments: total=%d data=%+v", total, comments)
 	}
 	created, err := repository.CreateEventComment(context.Background(), "event-1", "user-1", "Nuevo")

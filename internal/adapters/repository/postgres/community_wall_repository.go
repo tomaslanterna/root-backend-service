@@ -247,7 +247,7 @@ func (r *communityWallRepository) ListWallComments(ctx context.Context, communit
 	}
 	rows, err := r.db.QueryContext(ctx, `
 		SELECT c.id, c.target_id, COALESCE(c.author_id::text, ''), COALESCE(u.name, 'Usuario'), COALESCE(u.username, 'usuario'),
-			u.avatar_url, c.content, COALESCE(c.timestamp, NOW())
+			u.avatar_url, COALESCE(u.is_kyc_verified, false), c.content, COALESCE(c.timestamp, NOW())
 		FROM comments c LEFT JOIN users u ON u.id = c.author_id
 		WHERE c.target_type = 'post' AND c.target_id::text = $1 AND `+notBlockedSQL("c.author_id", "$2")+`
 		ORDER BY c.timestamp ASC, c.id ASC LIMIT $3 OFFSET $4`, postID, viewerID, limit, offset)
@@ -260,7 +260,7 @@ func (r *communityWallRepository) ListWallComments(ctx context.Context, communit
 		var comment domain.EventComment
 		var avatar sql.NullString
 		if err := rows.Scan(&comment.ID, &comment.TargetID, &comment.AuthorID, &comment.AuthorName, &comment.AuthorUsername,
-			&avatar, &comment.Content, &comment.Timestamp); err != nil {
+			&avatar, &comment.IsVerified, &comment.Content, &comment.Timestamp); err != nil {
 			return nil, 0, fmt.Errorf("scan wall comment: %w", err)
 		}
 		if avatar.Valid && avatar.String != "" {
@@ -291,9 +291,10 @@ func (r *communityWallRepository) CreateWallComment(ctx context.Context, communi
 			VALUES (gen_random_uuid(), 'post', $1::uuid, $2::uuid, $3, NOW())
 			RETURNING id, timestamp
 		)
-		SELECT inserted.id, inserted.timestamp, COALESCE(u.name, 'Usuario'), COALESCE(u.username, 'usuario'), u.avatar_url
+		SELECT inserted.id, inserted.timestamp, COALESCE(u.name, 'Usuario'), COALESCE(u.username, 'usuario'), u.avatar_url,
+			COALESCE(u.is_kyc_verified, false)
 		FROM inserted JOIN users u ON u.id = $2::uuid`, postID, authorID, content).Scan(
-		&comment.ID, &comment.Timestamp, &comment.AuthorName, &comment.AuthorUsername, &avatar,
+		&comment.ID, &comment.Timestamp, &comment.AuthorName, &comment.AuthorUsername, &avatar, &comment.IsVerified,
 	); err != nil {
 		return nil, fmt.Errorf("create wall comment: %w", err)
 	}
