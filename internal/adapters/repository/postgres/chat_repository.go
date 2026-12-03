@@ -129,7 +129,7 @@ func (r *chatRepository) GetUserChats(ctx context.Context, userID string) ([]dom
 	if len(ids) == 0 {
 		return chats, nil
 	}
-	participants, err := r.db.QueryContext(ctx, `SELECT cp.chat_id,u.id,u.name,u.username,u.avatar_url
+	participants, err := r.db.QueryContext(ctx, `SELECT cp.chat_id,u.id,u.name,u.username,u.avatar_url,COALESCE(u.is_kyc_verified,false)
 	 FROM chat_participants cp JOIN users u ON u.id=cp.user_id WHERE cp.chat_id=ANY($1::uuid[])`, pq.Array(ids))
 	if err != nil {
 		return nil, err
@@ -140,7 +140,7 @@ func (r *chatRepository) GetUserChats(ctx context.Context, userID string) ([]dom
 		var chatID string
 		var user domain.User
 		var avatar sql.NullString
-		if err := participants.Scan(&chatID, &user.ID, &user.Name, &user.Username, &avatar); err != nil {
+		if err := participants.Scan(&chatID, &user.ID, &user.Name, &user.Username, &avatar, &user.IsKycVerified); err != nil {
 			return nil, err
 		}
 		if avatar.Valid {

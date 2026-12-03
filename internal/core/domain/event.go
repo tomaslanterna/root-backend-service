@@ -59,14 +59,16 @@ type Attendee struct {
 }
 
 type EventComment struct {
-	ID             string    `json:"id"`
-	TargetID       string    `json:"targetId"`
-	AuthorID       string    `json:"authorId"`
-	AuthorName     string    `json:"authorName"`
-	AuthorUsername string    `json:"authorUsername"`
-	AuthorAvatar   *string   `json:"authorAvatar"`
-	Content        string    `json:"content"`
-	Timestamp      time.Time `json:"timestamp"`
+	ID             string  `json:"id"`
+	TargetID       string  `json:"targetId"`
+	AuthorID       string  `json:"authorId"`
+	AuthorName     string  `json:"authorName"`
+	AuthorUsername string  `json:"authorUsername"`
+	AuthorAvatar   *string `json:"authorAvatar"`
+	// IsVerified: el autor tiene la identidad verificada (KYC). La web muestra el tick al lado del nombre.
+	IsVerified bool      `json:"isVerified"`
+	Content    string    `json:"content"`
+	Timestamp  time.Time `json:"timestamp"`
 }
 
 type EventFilter struct {

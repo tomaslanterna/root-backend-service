@@ -345,7 +345,7 @@ func (r *postRepository) GetPostComments(ctx context.Context, postID, viewerID s
 	rows, err := r.db.QueryContext(ctx, `
 		SELECT c.id, c.target_id, c.author_id,
 			COALESCE(u.name, 'Usuario'), COALESCE(u.username, 'usuario'),
-			u.avatar_url, c.content, COALESCE(c.timestamp, NOW())
+			u.avatar_url, COALESCE(u.is_kyc_verified, false), c.content, COALESCE(c.timestamp, NOW())
 		FROM comments c LEFT JOIN users u ON c.author_id = u.id
 		WHERE c.target_type = 'post' AND c.target_id = $1::uuid AND u.suspended_at IS NULL AND `+notBlockedSQL("c.author_id", "$4")+`
 		ORDER BY c.timestamp DESC, c.id DESC LIMIT $2 OFFSET $3`, uuidArg(postID), limit, offset, viewerID)
@@ -360,7 +360,7 @@ func (r *postRepository) GetPostComments(ctx context.Context, postID, viewerID s
 		var avatarURL, targetID, authorID sql.NullString
 		if err := rows.Scan(
 			&comment.ID, &targetID, &authorID, &comment.AuthorName,
-			&comment.AuthorUsername, &avatarURL, &comment.Content, &comment.Timestamp,
+			&comment.AuthorUsername, &avatarURL, &comment.IsVerified, &comment.Content, &comment.Timestamp,
 		); err != nil {
 			return nil, 0, err
 		}
@@ -408,8 +408,8 @@ func (r *postRepository) CreatePostComment(ctx context.Context, postID, authorID
 	}
 
 	var avatarURL sql.NullString
-	if err := tx.QueryRowContext(ctx, `SELECT name, username, avatar_url FROM users WHERE id = $1::uuid`, uuidArg(authorID)).Scan(
-		&comment.AuthorName, &comment.AuthorUsername, &avatarURL,
+	if err := tx.QueryRowContext(ctx, `SELECT name, username, avatar_url, COALESCE(is_kyc_verified, false) FROM users WHERE id = $1::uuid`, uuidArg(authorID)).Scan(
+		&comment.AuthorName, &comment.AuthorUsername, &avatarURL, &comment.IsVerified,
 	); err != nil {
 		return nil, err
 	}
