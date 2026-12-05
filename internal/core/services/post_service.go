@@ -310,3 +310,14 @@ func (s *postService) CreateCommunityAnnouncement(ctx context.Context, community
 	}
 	return created, nil
 }
+
+// DeletePost borra un post de userID. Solo su autor lo puede borrar (también los del muro de una comunidad).
+func (s *postService) DeletePost(ctx context.Context, postID, userID string) (string, error) {
+	if strings.TrimSpace(postID) == "" {
+		return "", domain.ErrPostNotFound
+	}
+	if strings.TrimSpace(userID) == "" {
+		return "", domain.ErrNotPostAuthor
+	}
+	return s.postRepo.DeletePost(ctx, postID, userID)
+}

@@ -469,3 +469,58 @@ func (h *PostHandler) UploadImage(w http.ResponseWriter, r *http.Request) {
 		"url": viewURL,
 	})
 }
+
+// DeletePost borra un post propio: DELETE /v1/posts/{id}. 204 si se borró, 404 si no existe y 403 si es de otra
+// persona. También borra la foto del post del almacenamiento si la subió su autor (posts/<autor>/...).
+func (h *PostHandler) DeletePost(w http.ResponseWriter, r *http.Request) {
+	userID, ok := r.Context().Value(UserIDKey).(string)
+	if !ok || userID == "" {
+		respondWithError(w, http.StatusUnauthorized, "Usuario no autenticado")
+		return
+	}
+	postID := chi.URLParam(r, "id")
+
+	image, err := h.postService.DeletePost(r.Context(), postID, userID)
+	switch {
+	case errors.Is(err, domain.ErrPostNotFound):
+		respondWithError(w, http.StatusNotFound, "Post no encontrado")
+		return
+	case errors.Is(err, domain.ErrNotPostAuthor):
+		respondWithError(w, http.StatusForbidden, "Solo quien publicó el post lo puede eliminar")
+		return
+	case err != nil:
+		respondWithInternalError(w, r, "No se pudo eliminar el post", err)
+		return
+	}
+
+	if key := ownPostImageKey(image, userID); key != "" {
+		if deleter, ok := h.s3Service.(ports.ObjectDeleter); ok {
+			if err := deleter.DeleteObject(r.Context(), key); err != nil {
+				log.Printf("DeletePost: could not delete %s: %v", key, err)
+			}
+		}
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// ownPostImageKey devuelve la clave de S3 de una foto de post subida por su autor, guardada como clave
+// (posts/<autor>/...) o como URL que la contiene. Cualquier otra imagen (de otro autor o de otro sitio) devuelve "".
+func ownPostImageKey(image, authorID string) string {
+	image = strings.TrimSpace(image)
+	if image == "" || authorID == "" || strings.Contains(authorID, "/") || strings.Contains(image, "..") {
+		return ""
+	}
+	if i := strings.IndexAny(image, "?#"); i >= 0 {
+		image = image[:i]
+	}
+	prefix := "posts/" + authorID + "/"
+	if strings.HasPrefix(image, prefix) {
+		return image
+	}
+	if strings.HasPrefix(image, "https://") {
+		if i := strings.Index(image, "/"+prefix); i >= 0 {
+			return image[i+1:]
+		}
+	}
+	return ""
+}
