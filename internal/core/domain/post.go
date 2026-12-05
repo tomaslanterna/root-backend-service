@@ -1,7 +1,15 @@
 package domain
 
 import (
+	"errors"
 	"time"
+)
+
+var (
+	// ErrPostNotFound: el post no existe (mismo texto que ya reconocen los handlers: "post not found" → 404).
+	ErrPostNotFound = errors.New("post not found")
+	// ErrNotPostAuthor: solo quien publicó el post lo puede borrar.
+	ErrNotPostAuthor = errors.New("only the author can delete this post")
 )
 
 type Post struct {

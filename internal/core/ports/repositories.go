@@ -109,6 +109,9 @@ type PostRepository interface {
 	GetCommunityPosts(ctx context.Context, communityID string, limit, offset int) ([]domain.Post, int, error)
 	CreatePost(ctx context.Context, post *domain.Post) error
 	ToggleLike(ctx context.Context, postID, userID string) (liked bool, count int, err error)
+	// DeletePost borra el post de authorID con sus comentarios, likes y reacciones, y devuelve la imagen que tenía
+	// (clave de S3 o URL; "" si no tenía). domain.ErrPostNotFound si no existe y domain.ErrNotPostAuthor si es de otro.
+	DeletePost(ctx context.Context, postID, authorID string) (image string, err error)
 
 	// Comments
 	GetPostComments(ctx context.Context, postID, viewerID string, limit, offset int) ([]domain.EventComment, int, error)

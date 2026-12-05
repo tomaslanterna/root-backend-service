@@ -44,6 +44,9 @@ func (s *postRepositoryForCommunityStub) GetPostComments(context.Context, string
 func (s *postRepositoryForCommunityStub) CreatePostComment(context.Context, string, string, string) (*domain.EventComment, error) {
 	return nil, nil
 }
+func (s *postRepositoryForCommunityStub) DeletePost(context.Context, string, string) (string, error) {
+	return "", nil
+}
 func (s *postRepositoryForCommunityStub) ToggleLike(context.Context, string, string) (bool, int, error) {
 	return false, 0, nil
 }

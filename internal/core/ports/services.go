@@ -99,6 +99,8 @@ type PostService interface {
 	GetPostComments(ctx context.Context, postID, viewerID string, limit, offset int) ([]domain.EventComment, int, error)
 	CreatePostComment(ctx context.Context, postID string, authorID string, content string) (*domain.EventComment, error)
 	ToggleLike(ctx context.Context, postID, userID string) (liked bool, count int, err error)
+	// DeletePost borra un post propio (ver PostRepository.DeletePost) y devuelve la imagen que tenía.
+	DeletePost(ctx context.Context, postID, userID string) (image string, err error)
 }
 
 type CommunityService interface {

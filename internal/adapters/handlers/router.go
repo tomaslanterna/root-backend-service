@@ -165,6 +165,7 @@ func NewRouter(cfg RouterConfig) http.Handler {
 		r.With(AuthMiddleware).Post("/posts", cfg.PostHandler.CreatePost)
 		r.With(AuthMiddleware).Post("/posts/image", cfg.PostHandler.UploadImage)
 		r.With(AuthMiddleware).Post("/posts/{id}/like", cfg.PostHandler.LikePost)
+		r.With(AuthMiddleware).Delete("/posts/{id}", cfg.PostHandler.DeletePost)
 		r.Route("/posts/{id}/comments", func(r chi.Router) {
 			// Sesión opcional: con sesión se ocultan los comentarios de personas bloqueadas.
 			r.With(OptionalAuthMiddleware).Get("/", cfg.PostHandler.GetPostComments)

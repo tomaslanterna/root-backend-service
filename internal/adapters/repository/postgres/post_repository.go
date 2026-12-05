@@ -449,3 +449,41 @@ func (r *postRepository) CreatePost(ctx context.Context, post *domain.Post) erro
 
 	return err
 }
+
+// DeletePost borra el post de authorID en una transacción: primero sus comentarios (comments no tiene FK a posts) y
+// después el post, que se lleva sus likes y reacciones por ON DELETE CASCADE. Las denuncias quedan (guardan una copia
+// del contenido). Devuelve la imagen que tenía para que se borre del almacenamiento.
+func (r *postRepository) DeletePost(ctx context.Context, postID, authorID string) (string, error) {
+	id := uuidArg(postID)
+	if id == nil {
+		return "", domain.ErrPostNotFound
+	}
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", fmt.Errorf("delete post: begin: %w", err)
+	}
+	defer tx.Rollback()
+
+	var owner string
+	var image sql.NullString
+	err = tx.QueryRowContext(ctx, `SELECT author_id::text, header_image_url FROM posts WHERE id = $1::uuid FOR UPDATE`, id).Scan(&owner, &image)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", domain.ErrPostNotFound
+	}
+	if err != nil {
+		return "", fmt.Errorf("delete post: load: %w", err)
+	}
+	if owner != authorID {
+		return "", domain.ErrNotPostAuthor
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM comments WHERE target_type = 'post' AND target_id = $1::uuid`, id); err != nil {
+		return "", fmt.Errorf("delete post: comments: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM posts WHERE id = $1::uuid`, id); err != nil {
+		return "", fmt.Errorf("delete post: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return "", fmt.Errorf("delete post: commit: %w", err)
+	}
+	return image.String, nil
+}
