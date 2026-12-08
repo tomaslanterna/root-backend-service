@@ -249,10 +249,15 @@ func (f fakePages) DownloadImage(context.Context, string) ([]byte, string, error
 	return pngBytes(600, 600), "image/png", nil
 }
 
-type fakeUploader struct{ keys []string }
+type fakeUploader struct{ keys, deleted []string }
 
 func (f *fakeUploader) Upload(_ context.Context, key, _ string, _ []byte) error {
 	f.keys = append(f.keys, key)
+	return nil
+}
+
+func (f *fakeUploader) Delete(_ context.Context, key string) error {
+	f.deleted = append(f.deleted, key)
 	return nil
 }
 
@@ -263,17 +268,20 @@ func (fakeTickets) Fetch(context.Context, string, string, string, string, string
 }
 
 type fakeStore struct {
-	existing []Existing
-	venues   map[string]KnownVenue
-	inserted []NewEvent
+	existing   []Existing
+	venues     map[string]KnownVenue
+	inserted   []NewEvent
+	failInsert error
 }
 
-func (f *fakeStore) EnsureSchema(context.Context) error { return nil }
 func (f *fakeStore) Upcoming(context.Context, time.Time, time.Time) ([]Existing, error) {
 	return f.existing, nil
 }
 func (f *fakeStore) Venues(context.Context) (map[string]KnownVenue, error) { return f.venues, nil }
 func (f *fakeStore) Insert(_ context.Context, ev NewEvent) (string, error) {
+	if f.failInsert != nil {
+		return "", f.failInsert
+	}
 	f.inserted = append(f.inserted, ev)
 	return fmt.Sprintf("id-%d", len(f.inserted)), nil
 }

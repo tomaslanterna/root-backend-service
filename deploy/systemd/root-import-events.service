@@ -1,0 +1,19 @@
+# Importador de eventos de root (cmd/import_events): una corrida y sale. Lo dispara root-import-events.timer.
+# Corre en la EC2 de producción, en la misma carpeta que la API, así lee el mismo .env
+# (DATABASE_URL, GEMINI_API_KEY, AWS_REGION, AWS_BUCKET_NAME y las credenciales de AWS).
+# Instalación y comandos: deploy/systemd/README.md
+[Unit]
+Description=root: importador de eventos (agenda + ticketeras + búsqueda)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/home/ubuntu/root-backend-service
+ExecStart=/home/ubuntu/root-backend-service/bin/import_events
+# Venti pide 10 s entre páginas y cada evento puede llevar búsquedas con Gemini: una corrida tarda minutos.
+TimeoutStartSec=2h
+# Que no le saque CPU a la API.
+Nice=10
+IOSchedulingClass=idle

@@ -2,6 +2,7 @@ package eventimport
 
 import (
 	"fmt"
+	"html"
 	"net/url"
 	"strings"
 	"time"
@@ -83,12 +84,19 @@ func clean(s string, max int) string {
 }
 
 // cleanURL keeps only plain http(s) URLs, without fragments or tracking params.
+// HTML entities are decoded and anything after a quote or bracket is dropped,
+// so a URL copied out of HTML never keeps a trailing "&quot".
 func cleanURL(raw string) string {
-	u, err := url.Parse(strings.TrimSpace(raw))
+	raw = strings.TrimSpace(html.UnescapeString(raw))
+	if i := strings.IndexAny(raw, "\"'<> "); i >= 0 {
+		raw = raw[:i]
+	}
+	u, err := url.Parse(raw)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil {
 		return ""
 	}
 	u.Fragment = ""
+	dropReferralPath(u)
 	q := u.Query()
 	for key := range q {
 		if isTrackingParam(strings.ToLower(key)) {
@@ -130,4 +138,20 @@ func isTrackingParam(key string) bool {
 		return true
 	}
 	return false
+}
+
+// referralPaths are ticket sellers whose promoters (RRPP) share the event page
+// with their own code as an extra path segment: passline.com/eventos/<evento>/<rrpp>
+// and cobraticket.uy/e/<evento>/<rrpp>. The stored link must not credit them.
+var referralPaths = map[string]string{"passline.com": "/eventos/", "cobraticket.uy": "/e/"}
+
+func dropReferralPath(u *url.URL) {
+	prefix, ok := referralPaths[strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.")]
+	if !ok || !strings.HasPrefix(u.Path, prefix) {
+		return
+	}
+	rest := strings.Trim(strings.TrimPrefix(u.Path, prefix), "/")
+	if event, _, found := strings.Cut(rest, "/"); found && event != "" {
+		u.Path, u.RawPath = prefix+event, ""
+	}
 }

@@ -28,6 +28,8 @@ const (
 	maxPageBytes  = 1 << 20
 	maxImageBytes = 8 << 20
 	minImageBytes = 15 << 10
+	// maxVisibleText caps what the ticket reader sends to Gemini (before, 500 KB of raw HTML).
+	maxVisibleText = 40_000
 )
 
 // Page is what we keep from a fetched event or ticket page.
@@ -35,8 +37,10 @@ type Page struct {
 	FinalURL string
 	Title    string
 	Article  bool     // og:type says this is a news/blog article, not an event page
-	Images   []string // og:image / twitter:image, absolute, best first
+	Images   []string // JSON-LD image, og:image, twitter:image, image_src; absolute, best first
 	Text     string   // visible text, lowercased and normalized
+	Visible  string   // visible text as written (prices keep their punctuation), for the ticket reader
+	Events   []LDEvent
 }
 
 // Web fetches pages and images. URLs come from an LLM, so every connection
@@ -46,6 +50,7 @@ type Web struct {
 	mu     sync.Mutex
 	robots map[string]*robotsRules
 	last   map[string]time.Time
+	delay  map[string]time.Duration // Crawl-delay per host, from robots.txt
 }
 
 func NewWeb() *Web {
@@ -65,6 +70,7 @@ func NewWeb() *Web {
 	return &Web{
 		robots: map[string]*robotsRules{},
 		last:   map[string]time.Time{},
+		delay:  map[string]time.Duration{},
 		client: &http.Client{
 			Timeout:   20 * time.Second,
 			Transport: &http.Transport{DialContext: dialer.DialContext, MaxIdleConns: 10, ResponseHeaderTimeout: 15 * time.Second},
@@ -83,7 +89,8 @@ func publicIP(ip net.IP) bool {
 		ip.IsMulticast() || ip.IsUnspecified() || ip.Equal(net.IPv4bcast))
 }
 
-// get issues a request politely: at most one per host every 1.5 s, and a
+// get issues a request politely: at most one per host every 1.5 s (or the
+// host's robots.txt Crawl-delay, up to 15 s), and a
 // 429/503 is retried after the server's Retry-After (capped), twice at most.
 func (w *Web) get(ctx context.Context, rawURL, accept string) (*http.Response, error) {
 	u, err := url.Parse(rawURL)
@@ -128,7 +135,11 @@ func retryAfter(header string, fallback time.Duration) time.Duration {
 // wait spaces requests to the same host.
 func (w *Web) wait(ctx context.Context, host string) error {
 	w.mu.Lock()
-	next := w.last[host].Add(1500 * time.Millisecond)
+	gap := 1500 * time.Millisecond
+	if d := w.delay[host]; d > gap {
+		gap = d
+	}
+	next := w.last[host].Add(gap)
 	if now := time.Now(); next.Before(now) {
 		next = now
 	}
@@ -170,6 +181,9 @@ func (w *Web) Allowed(ctx context.Context, rawURL string) bool {
 		rules = w.loadRobots(ctx, key)
 		w.mu.Lock()
 		w.robots[key] = rules
+		if rules.crawlDelay > 0 {
+			w.delay[u.Hostname()] = min(rules.crawlDelay, 15*time.Second)
+		}
 		w.mu.Unlock()
 	}
 	return rules.allows(u.EscapedPath() + queryPart(u))
@@ -266,7 +280,8 @@ func (w *Web) DownloadImage(ctx context.Context, rawURL string) ([]byte, string,
 	return data, ImageType(data), checkImage(data)
 }
 
-// checkImage accepts real JPEG/PNG/WebP files big enough to be a flyer.
+// checkImage accepts real JPEG/PNG/WebP files big enough to be a flyer: at
+// least 400 px wide and 300 px tall (wide banners are fine, thumbnails are not).
 func checkImage(data []byte) error {
 	if len(data) > maxImageBytes {
 		return errors.New("imagen demasiado grande")
@@ -274,20 +289,54 @@ func checkImage(data []byte) error {
 	if len(data) < minImageBytes {
 		return errors.New("imagen demasiado chica para ser un flyer")
 	}
+	var width, height int
 	switch ImageType(data) {
 	case "image/jpeg", "image/png":
 		cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
 		if err != nil {
 			return fmt.Errorf("imagen ilegible: %w", err)
 		}
-		if cfg.Width < 400 || cfg.Height < 400 {
-			return fmt.Errorf("imagen de %dx%d, muy chica", cfg.Width, cfg.Height)
-		}
+		width, height = cfg.Width, cfg.Height
 	case "image/webp":
+		w, h, err := webpSize(data)
+		if err != nil {
+			return err
+		}
+		width, height = w, h
 	default:
 		return errors.New("el archivo no es una imagen JPEG, PNG o WebP")
 	}
+	if width < 400 || height < 300 {
+		return fmt.Errorf("imagen de %dx%d, muy chica", width, height)
+	}
 	return nil
+}
+
+// webpSize reads the canvas size from a WebP header (lossy VP8, lossless VP8L
+// or extended VP8X), without decoding the image.
+func webpSize(data []byte) (int, int, error) {
+	if len(data) < 30 {
+		return 0, 0, errors.New("WebP ilegible")
+	}
+	chunk := data[12:]
+	switch string(chunk[:4]) {
+	case "VP8 ":
+		if chunk[11] != 0x9d || chunk[12] != 0x01 || chunk[13] != 0x2a {
+			return 0, 0, errors.New("WebP ilegible")
+		}
+		return int(uint16(chunk[14])|uint16(chunk[15])<<8) & 0x3fff, int(uint16(chunk[16])|uint16(chunk[17])<<8) & 0x3fff, nil
+	case "VP8L":
+		if chunk[8] != 0x2f {
+			return 0, 0, errors.New("WebP ilegible")
+		}
+		b := uint32(chunk[9]) | uint32(chunk[10])<<8 | uint32(chunk[11])<<16 | uint32(chunk[12])<<24
+		return int(b&0x3fff) + 1, int((b>>14)&0x3fff) + 1, nil
+	case "VP8X":
+		w := int(uint32(chunk[12])|uint32(chunk[13])<<8|uint32(chunk[14])<<16) + 1
+		h := int(uint32(chunk[15])|uint32(chunk[16])<<8|uint32(chunk[17])<<16) + 1
+		return w, h, nil
+	}
+	return 0, 0, errors.New("WebP ilegible")
 }
 
 // ImageType sniffs the real type of data from its bytes.
@@ -310,45 +359,61 @@ func Extension(mime string) string {
 
 func parsePage(base *url.URL, body []byte) *Page {
 	page := &Page{FinalURL: base.String()}
-	var text strings.Builder
-	var title, ogTitle string
-	inTitle, skip := false, 0
+	var text, visible strings.Builder
+	var title, ogTitle, ld string
+	inTitle, inLD, skip := false, false, 0
+	var ldImgs, og, twitter, linked []string
 	z := html.NewTokenizer(bytes.NewReader(body))
-	add := func(raw string) {
-		if ref, err := base.Parse(strings.TrimSpace(raw)); err == nil && (ref.Scheme == "http" || ref.Scheme == "https") {
-			page.Images = append(page.Images, ref.String())
+	abs := func(raw string) string {
+		ref, err := base.Parse(strings.TrimSpace(raw))
+		if err != nil || (ref.Scheme != "http" && ref.Scheme != "https") || strings.TrimSpace(raw) == "" {
+			return ""
 		}
+		return ref.String()
 	}
-	var twitter []string
 	for {
 		switch z.Next() {
 		case html.ErrorToken:
 			page.Title = clean(firstNonEmpty(ogTitle, title), 200)
-			page.Images = append(page.Images, twitter...)
+			for _, ev := range page.Events {
+				for _, img := range ev.Images {
+					ldImgs = append(ldImgs, abs(img))
+				}
+			}
+			// Best first: the flyer the page declares for the event, then its share images.
+			page.Images = uniqueURLs(append(append(append(ldImgs, og...), twitter...), linked...)...)
 			page.Text = normalize(text.String())
+			page.Visible = clean(visible.String(), maxVisibleText)
 			return page
 		case html.StartTagToken, html.SelfClosingTagToken:
 			name, hasAttr := z.TagName()
+			attrs := map[string]string{}
+			for hasAttr {
+				var k, v []byte
+				k, v, hasAttr = z.TagAttr()
+				attrs[strings.ToLower(string(k))] = string(v)
+			}
 			switch string(name) {
-			case "script", "style", "noscript", "svg":
+			case "script":
+				skip++
+				if strings.Contains(strings.ToLower(attrs["type"]), "ld+json") {
+					inLD, ld = true, ""
+				}
+			case "style", "noscript", "svg":
 				skip++
 			case "title":
 				inTitle = true
-			case "meta":
-				attrs := map[string]string{}
-				for hasAttr {
-					var k, v []byte
-					k, v, hasAttr = z.TagAttr()
-					attrs[string(k)] = string(v)
+			case "link":
+				if strings.EqualFold(attrs["rel"], "image_src") {
+					linked = append(linked, abs(attrs["href"]))
 				}
+			case "meta":
 				prop := strings.ToLower(firstNonEmpty(attrs["property"], attrs["name"]))
 				switch prop {
 				case "og:image", "og:image:url", "og:image:secure_url":
-					add(attrs["content"])
+					og = append(og, abs(attrs["content"]))
 				case "twitter:image", "twitter:image:src":
-					if ref, err := base.Parse(attrs["content"]); err == nil && attrs["content"] != "" {
-						twitter = append(twitter, ref.String())
-					}
+					twitter = append(twitter, abs(attrs["content"]))
 				case "og:title":
 					ogTitle = attrs["content"]
 				case "og:type":
@@ -362,18 +427,37 @@ func parsePage(base *url.URL, body []byte) *Page {
 				if skip > 0 {
 					skip--
 				}
+				if inLD && string(name) == "script" {
+					page.Events = append(page.Events, parseLD(ld)...)
+					inLD = false
+				}
 			case "title":
 				inTitle = false
 			}
 		case html.TextToken:
-			if inTitle {
-				title += string(z.Text())
-			} else if skip == 0 && text.Len() < 200_000 {
-				text.Write(z.Text())
+			chunk := z.Text() // Text consumes the token: read it once
+			switch {
+			case inLD:
+				ld += string(chunk)
+			case inTitle:
+				title += string(chunk)
+			case skip == 0 && text.Len() < 200_000:
+				text.Write(chunk)
 				text.WriteByte(' ')
+				visible.Write(chunk)
+				visible.WriteByte(' ')
 			}
 		}
 	}
+}
+
+// Event returns the page's schema.org event, if it declares exactly one
+// (listings declare many, and then none of them is "the" event).
+func (p *Page) Event() *LDEvent {
+	if len(p.Events) != 1 {
+		return nil
+	}
+	return &p.Events[0]
 }
 
 func firstNonEmpty(values ...string) string {

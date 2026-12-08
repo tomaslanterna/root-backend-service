@@ -15,7 +15,6 @@ import (
 
 // Store is the database side of the importer.
 type Store interface {
-	EnsureSchema(ctx context.Context) error
 	Upcoming(ctx context.Context, from, to time.Time) ([]Existing, error)
 	Venues(ctx context.Context) (map[string]KnownVenue, error)
 	Insert(ctx context.Context, ev NewEvent) (string, error)
@@ -44,23 +43,10 @@ func (s *SQLStore) Lock(ctx context.Context) (func(), bool, error) {
 	}, true, nil
 }
 
-func (s *SQLStore) EnsureSchema(ctx context.Context) error {
-	for _, stmt := range []string{
-		`ALTER TABLE events ADD COLUMN IF NOT EXISTS source_url TEXT`,
-		`ALTER TABLE events ADD COLUMN IF NOT EXISTS city TEXT`,
-		`CREATE UNIQUE INDEX IF NOT EXISTS events_source_url_uidx ON events (source_url) WHERE source_url IS NOT NULL`,
-	} {
-		if _, err := s.DB.ExecContext(ctx, stmt); err != nil {
-			return fmt.Errorf("preparando esquema (%s): %w", stmt, err)
-		}
-	}
-	return nil
-}
-
 func (s *SQLStore) Upcoming(ctx context.Context, from, to time.Time) ([]Existing, error) {
 	rows, err := s.DB.QueryContext(ctx, `
-		SELECT id::text, title, location, date, COALESCE(to_jsonb(e)->>'source_url', '')
-		FROM events e WHERE date >= $1 AND date <= $2`, from.AddDate(0, 0, -1), to.AddDate(0, 0, 1))
+		SELECT id::text, title, location, date, COALESCE(source_url, ''), COALESCE(ticket_url, '')
+		FROM events WHERE date >= $1 AND date <= $2`, from.AddDate(0, 0, -1), to.AddDate(0, 0, 1))
 	if err != nil {
 		return nil, fmt.Errorf("leyendo eventos existentes: %w", err)
 	}
@@ -68,7 +54,7 @@ func (s *SQLStore) Upcoming(ctx context.Context, from, to time.Time) ([]Existing
 	var out []Existing
 	for rows.Next() {
 		var e Existing
-		if err := rows.Scan(&e.ID, &e.Title, &e.Location, &e.Date, &e.SourceURL); err != nil {
+		if err := rows.Scan(&e.ID, &e.Title, &e.Location, &e.Date, &e.SourceURL, &e.TicketURL); err != nil {
 			return nil, err
 		}
 		out = append(out, e)
@@ -80,8 +66,8 @@ func (s *SQLStore) Upcoming(ctx context.Context, from, to time.Time) ([]Existing
 func (s *SQLStore) Venues(ctx context.Context) (map[string]KnownVenue, error) {
 	rows, err := s.DB.QueryContext(ctx, `
 		SELECT DISTINCT ON (lower(location)) location, latitude::float8, longitude::float8,
-			COALESCE(to_jsonb(e)->>'city', ''), COALESCE(department, '')
-		FROM events e WHERE latitude IS NOT NULL AND longitude IS NOT NULL
+			COALESCE(city, ''), COALESCE(department, '')
+		FROM events WHERE latitude IS NOT NULL AND longitude IS NOT NULL
 		ORDER BY lower(location), created_at DESC`)
 	if err != nil {
 		return nil, fmt.Errorf("leyendo venues conocidos: %w", err)
