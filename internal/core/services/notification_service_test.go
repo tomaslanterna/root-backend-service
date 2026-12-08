@@ -44,6 +44,8 @@ func (r *notificationRepoFake) ScheduleBirthdays(_ context.Context, today time.T
 }
 func (*notificationRepoFake) Prune(context.Context) error                          { return nil }
 func (*notificationRepoFake) NotifyFollow(context.Context, string, string) error   { return nil }
+func (*notificationRepoFake) NotifyFollowRequest(context.Context, string, string) error   { return nil }
+func (*notificationRepoFake) NotifyFollowAccepted(context.Context, string, string) error   { return nil }
 func (*notificationRepoFake) NotifyPostLike(context.Context, string, string) error { return nil }
 func (*notificationRepoFake) NotifyPostComment(context.Context, string, string, string) error {
 	return nil

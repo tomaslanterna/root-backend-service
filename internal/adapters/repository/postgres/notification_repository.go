@@ -132,7 +132,11 @@ func (r *NotificationRepository) List(ctx context.Context, userID string, limit,
 	if offset < 0 {
 		offset = 0
 	}
-	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*),COUNT(*) FILTER(WHERE read_at IS NULL) FROM notifications WHERE user_id=$1 AND scheduled_at<=NOW()`, userID).Scan(&page.Total, &page.UnreadCount); err != nil {
+	// pendingFollowRequests cuenta lo mismo que ListFollowRequests (solicitudes de usuarios que existen);
+	// los bloqueos ya borran las solicitudes entre las dos cuentas.
+	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*),COUNT(*) FILTER(WHERE read_at IS NULL),
+ (SELECT COUNT(*) FROM follow_requests fr JOIN users u ON u.id=fr.requester_id WHERE fr.target_id=$1)
+ FROM notifications WHERE user_id=$1 AND scheduled_at<=NOW()`, userID).Scan(&page.Total, &page.UnreadCount, &page.PendingFollowRequests); err != nil {
 		return page, err
 	}
 	rows, err := r.db.QueryContext(ctx, `SELECT id,type,category,title,body,data,read_at,scheduled_at,created_at
@@ -337,6 +341,41 @@ func (r *NotificationRepository) NotifyFollow(ctx context.Context, actorID, targ
 	}
 	return r.Create(ctx, domain.NotificationInput{UserID: targetUserID, Type: "social.follow", Category: domain.NotificationSocial,
 		Title: "Nuevo seguidor", Body: name + " empezó a seguirte.", Data: map[string]string{"username": username}, DedupeKey: "follow:" + actorID})
+}
+
+// NotifyFollowRequest avisa a targetUserID (perfil privado) que actorID pidió seguirlo. La dedupe_key es por
+// quien pide y no vence hasta que se borra la notificación (90 días): cancelar y volver a pedir no manda otra.
+func (r *NotificationRepository) NotifyFollowRequest(ctx context.Context, actorID, targetUserID string) error {
+	if actorID == targetUserID {
+		return nil
+	}
+	var name, username string
+	if err := r.db.QueryRowContext(ctx, `SELECT COALESCE(NULLIF(TRIM(name),''),username),username FROM users WHERE id=$1`, actorID).Scan(&name, &username); err != nil {
+		return err
+	}
+	if blocked, err := r.blockedPair(ctx, actorID, targetUserID); err != nil || blocked {
+		return err
+	}
+	return r.Create(ctx, domain.NotificationInput{UserID: targetUserID, Type: domain.FollowRequestNotificationType, Category: domain.NotificationSocial,
+		Title: "Solicitud de seguimiento", Body: name + " quiere seguirte.", Data: map[string]string{"username": username},
+		DedupeKey: domain.FollowRequestDedupeKey(actorID)})
+}
+
+// NotifyFollowAccepted avisa a requesterID que ownerID aceptó su solicitud. Una por perfil.
+func (r *NotificationRepository) NotifyFollowAccepted(ctx context.Context, ownerID, requesterID string) error {
+	if ownerID == requesterID {
+		return nil
+	}
+	var name, username string
+	if err := r.db.QueryRowContext(ctx, `SELECT COALESCE(NULLIF(TRIM(name),''),username),username FROM users WHERE id=$1`, ownerID).Scan(&name, &username); err != nil {
+		return err
+	}
+	if blocked, err := r.blockedPair(ctx, ownerID, requesterID); err != nil || blocked {
+		return err
+	}
+	return r.Create(ctx, domain.NotificationInput{UserID: requesterID, Type: domain.FollowAcceptedNotificationType, Category: domain.NotificationSocial,
+		Title: "Solicitud aceptada", Body: name + " aceptó tu solicitud. Ya podés ver su perfil.", Data: map[string]string{"username": username},
+		DedupeKey: domain.FollowAcceptedDedupeKey(ownerID)})
 }
 
 func (r *NotificationRepository) NotifyPostLike(ctx context.Context, actorID, postID string) error {

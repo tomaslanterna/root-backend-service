@@ -22,6 +22,10 @@ type NotificationRepository interface {
 	ScheduleBirthdays(context.Context, time.Time) error
 	Prune(context.Context) error
 	NotifyFollow(context.Context, string, string) error
+	// NotifyFollowRequest avisa al dueño de un perfil privado (2º arg) que actorID (1º) pidió seguirlo.
+	NotifyFollowRequest(context.Context, string, string) error
+	// NotifyFollowAccepted avisa a quien pidió seguir (2º arg) que el dueño del perfil (1º) aceptó.
+	NotifyFollowAccepted(context.Context, string, string) error
 	NotifyPostLike(context.Context, string, string) error
 	NotifyPostComment(context.Context, string, string, string) error
 	NotifyEventComment(context.Context, string, string, string) error
@@ -32,6 +36,10 @@ type NotificationRepository interface {
 type NotificationPublisher interface {
 	Publish(context.Context, domain.NotificationInput) error
 	NotifyFollow(context.Context, string, string) error
+	// NotifyFollowRequest avisa al dueño de un perfil privado (2º arg) que actorID (1º) pidió seguirlo.
+	NotifyFollowRequest(context.Context, string, string) error
+	// NotifyFollowAccepted avisa a quien pidió seguir (2º arg) que el dueño del perfil (1º) aceptó.
+	NotifyFollowAccepted(context.Context, string, string) error
 	NotifyPostLike(context.Context, string, string) error
 	NotifyPostComment(context.Context, string, string, string) error
 	NotifyEventComment(context.Context, string, string, string) error

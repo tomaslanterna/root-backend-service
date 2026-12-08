@@ -81,6 +81,8 @@ func TestNotificationPostgresIntegration(t *testing.T) {
 		`CREATE TABLE posts(id UUID PRIMARY KEY,author_id UUID,title TEXT)`,
 		`CREATE TABLE communities(id UUID PRIMARY KEY,name TEXT)`,
 		`CREATE TABLE community_members(community_id UUID,user_id UUID,PRIMARY KEY(community_id,user_id))`,
+		`CREATE TABLE follow_requests(requester_id UUID REFERENCES users(id) ON DELETE CASCADE,target_id UUID REFERENCES users(id) ON DELETE CASCADE,created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),PRIMARY KEY(requester_id,target_id))`,
+		`CREATE TABLE user_blocks(blocker_id UUID,blocked_id UUID,PRIMARY KEY(blocker_id,blocked_id))`,
 	}
 	for _, statement := range ddl {
 		if _, err := db.ExecContext(ctx, statement); err != nil {
@@ -115,7 +117,7 @@ func TestNotificationPostgresIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	page, err := repo.List(ctx, recipient, 30, 0)
-	if err != nil || page.Total != 1 || page.UnreadCount != 1 || len(page.Data) != 1 {
+	if err != nil || page.Total != 1 || page.UnreadCount != 1 || len(page.Data) != 1 || page.PendingFollowRequests != 0 {
 		t.Fatalf("unexpected inbox: %+v (%v)", page, err)
 	}
 	jobs, err := repo.ClaimDeliveries(ctx)
@@ -230,5 +232,67 @@ func TestNotificationPostgresIntegration(t *testing.T) {
 	}
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM notifications WHERE user_id=$1 AND type='event.countdown' AND data->>'event_id'=$2`, recipient, later).Scan(&countdown); err != nil || countdown != 0 {
 		t.Fatalf("countdown must be cancelled with the RSVP: count=%d err=%v", countdown, err)
+	}
+
+	// Solicitudes de seguimiento (perfil privado de recipient).
+	requester, blockedFan := uuid.NewString(), uuid.NewString()
+	if _, err := db.ExecContext(ctx, `INSERT INTO users VALUES($1,'Caro Test','caro_test'),($2,'Bloqueado','bloqueado')`, requester, blockedFan); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO follow_requests(requester_id,target_id) VALUES($1,$3),($2,$3)`, requester, blockedFan, recipient); err != nil {
+		t.Fatal(err)
+	}
+	// Pedir, cancelar y volver a pedir: una sola notificación.
+	for i := 0; i < 2; i++ {
+		if err := repo.NotifyFollowRequest(ctx, requester, recipient); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var requestCount int
+	var requestBody, requestUsername string
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*),MAX(body),MAX(data->>'username') FROM notifications WHERE user_id=$1 AND type='social.follow_request'`, recipient).Scan(&requestCount, &requestBody, &requestUsername); err != nil ||
+		requestCount != 1 || requestBody != "Caro Test quiere seguirte." || requestUsername != "caro_test" {
+		t.Fatalf("follow request notification: count=%d body=%q username=%q err=%v", requestCount, requestBody, requestUsername, err)
+	}
+	var requestDeliveries int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM notification_deliveries d JOIN notifications n ON n.id=d.notification_id WHERE n.user_id=$1 AND n.type='social.follow_request'`, recipient).Scan(&requestDeliveries); err != nil || requestDeliveries != 1 {
+		t.Fatalf("follow request must be queued for push: deliveries=%d err=%v", requestDeliveries, err)
+	}
+	// Con un bloqueo de por medio no se avisa.
+	if _, err := db.ExecContext(ctx, `INSERT INTO user_blocks VALUES($1,$2)`, recipient, blockedFan); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.NotifyFollowRequest(ctx, blockedFan, recipient); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.NotifyFollowAccepted(ctx, recipient, blockedFan); err != nil {
+		t.Fatal(err)
+	}
+	var blockedCount int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM notifications WHERE (user_id=$1 AND data->>'username'='bloqueado') OR user_id=$2`, recipient, blockedFan).Scan(&blockedCount); err != nil || blockedCount != 0 {
+		t.Fatalf("blocked pair must not be notified: count=%d err=%v", blockedCount, err)
+	}
+	// El resumen cuenta las solicitudes pendientes.
+	page, err = repo.List(ctx, recipient, 1, 0)
+	if err != nil || page.PendingFollowRequests != 2 || len(page.Data) != 1 {
+		t.Fatalf("pending follow requests: %+v (%v)", page, err)
+	}
+	// Aceptar avisa a quien pidió, una sola vez, con el username de quien aceptó.
+	if _, err := db.ExecContext(ctx, `DELETE FROM follow_requests WHERE requester_id=$1`, requester); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if err := repo.NotifyFollowAccepted(ctx, recipient, requester); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var acceptedCount int
+	var acceptedUsername string
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*),MAX(data->>'username') FROM notifications WHERE user_id=$1 AND type='social.follow_accepted'`, requester).Scan(&acceptedCount, &acceptedUsername); err != nil ||
+		acceptedCount != 1 || acceptedUsername != "fan_test" {
+		t.Fatalf("follow accepted notification: count=%d username=%q err=%v", acceptedCount, acceptedUsername, err)
+	}
+	if page, err = repo.List(ctx, recipient, 1, 0); err != nil || page.PendingFollowRequests != 1 {
+		t.Fatalf("pending after accepting: %+v (%v)", page, err)
 	}
 }
