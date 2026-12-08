@@ -99,7 +99,7 @@ func (i *Importer) FindTicketPage(ctx context.Context, ev Event) (*TicketResult,
 			}
 			continue
 		}
-		if page.Article || !page.Matches(ev.Title) || !page.MentionsVenueOrDate(ev.VenueName, ev.StartsAt) {
+		if page.Article || !page.Matches(ev.Title) || !page.MentionsVenueOrDate(ev.VenueName, ev.StartsAt) || dateConflict(page, ev) != "" {
 			log.Printf("%q: %s se leyó pero no coincide con el evento (%q)", ev.Title, raw, page.Title)
 			continue
 		}

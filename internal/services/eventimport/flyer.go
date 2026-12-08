@@ -27,6 +27,10 @@ func (i *Importer) FlyerFromPages(ctx context.Context, ev Event, urls []string) 
 			log.Printf("%q: %s ya no habla de este evento (%q)", ev.Title, raw, page.Title)
 			continue
 		}
+		if why := dateConflict(page, ev); why != "" {
+			log.Printf("%q: %s es de otra fecha (%s)", ev.Title, raw, why)
+			continue
+		}
 		if res := i.firstFlyer(ctx, ev, page); res != nil {
 			return res, nil
 		}

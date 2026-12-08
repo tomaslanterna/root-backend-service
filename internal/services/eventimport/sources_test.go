@@ -382,3 +382,35 @@ func TestGenericImageLooksAtTheFileNameOnly(t *testing.T) {
 		}
 	}
 }
+
+func TestPromoterPathsAreDropped(t *testing.T) {
+	for raw, want := range map[string]string{
+		"https://cobraticket.uy/e/somos-phonetec-915720/amador-ibanez-894806":    "https://cobraticket.uy/e/somos-phonetec-915720",
+		"https://www.passline.com/eventos/primero-sol-huma/fran-paverini-880501": "https://www.passline.com/eventos/primero-sol-huma",
+		"https://cobraticket.uy/e/croqueta-join-the-experience-590567":           "https://cobraticket.uy/e/croqueta-join-the-experience-590567",
+		"https://venti.live/evento/la-finquita/otra":                             "https://venti.live/evento/la-finquita/otra",
+	} {
+		if got := cleanURL(raw); got != want {
+			t.Errorf("%s: got %s", raw, got)
+		}
+	}
+}
+
+func TestPagesOfAnotherDateAreRefused(t *testing.T) {
+	ev := Event{Title: "Reveillon Punta del Este", StartsAt: time.Date(2027, 1, 2, 23, 0, 0, 0, time.UTC)}
+	byURL := &Page{FinalURL: "https://www.logintkt.com/eventos/reveillon-punta-del-este-maca-2026-12-31/378scx258"}
+	if dateConflict(byURL, ev) == "" {
+		t.Error("a URL dated 31 December is not the page of a 2 January event")
+	}
+	byLD := &Page{FinalURL: "https://x.com/e/reveillon", Events: []LDEvent{{Name: "Reveillon", StartDate: "2026-12-31T23:00:00-03:00"}}}
+	if dateConflict(byLD, ev) == "" {
+		t.Error("the page's own event date counts")
+	}
+	same := &Page{FinalURL: "https://x.com/e/reveillon-2027-01-02", Events: []LDEvent{{Name: "Reveillon", StartDate: "2027-01-03T01:00:00-03:00"}}}
+	if why := dateConflict(same, ev); why != "" {
+		t.Errorf("same night: %s", why)
+	}
+	if dateConflict(&Page{FinalURL: "https://x.com/e/reveillon"}, ev) != "" {
+		t.Error("a page with no date is not a conflict")
+	}
+}

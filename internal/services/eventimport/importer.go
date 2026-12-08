@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"net/url"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -473,6 +474,33 @@ var ticketHosts = []string{
 	"passline.com", "tickantel.com.uy", "redtickets.uy", "entraste.com", "eventbrite.com", "eventbrite.com.uy",
 	"eventbrite.com.ar", "vamoseventos.com", "ticketek.com.uy", "venti.com.uy", "venti.live", "mientrada.com.uy",
 	"mi-entrada.com.uy", "get-in.com", "ticketfacil.com.uy", "wearebombo.com", "cobraticket.uy", "cobraticket.com",
+	"logintkt.com",
+}
+
+// validDate is true for a date the importer can read (an unreadable one is no evidence).
+func validDate(s string) bool {
+	if _, err := parseLocal(s); err == nil {
+		return true
+	}
+	_, err := time.Parse("2006-01-02", s)
+	return err == nil
+}
+
+var isoDateInURL = regexp.MustCompile(`(20[0-9]{2})-([01][0-9])-([0-3][0-9])`)
+
+// dateConflict explains why a page is about another date than ev: the event
+// the page declares (JSON-LD) or a full date in its URL falls on another day.
+// A page with no date at all is not a conflict.
+func dateConflict(page *Page, ev Event) string {
+	if ld := page.Event(); ld != nil && validDate(ld.StartDate) && !sameDay(ld.StartDate, ev.StartsAt) {
+		return "la página dice " + ld.StartDate
+	}
+	if u, err := url.Parse(page.FinalURL); err == nil {
+		if m := isoDateInURL.FindString(u.Path); m != "" && !sameDay(m, ev.StartsAt) {
+			return "la URL dice " + m
+		}
+	}
+	return ""
 }
 
 func isTicketURL(raw string) bool {
@@ -545,6 +573,10 @@ func (i *Importer) verify(ctx context.Context, ev Event, ticketURLs, pageURLs, s
 		}
 		if !page.Matches(ev.Title) {
 			log.Printf("%q: %s no habla de este evento (título de la página: %q)", ev.Title, raw, page.Title)
+			continue
+		}
+		if why := dateConflict(page, ev); why != "" {
+			log.Printf("%q: %s es de otra fecha (%s)", ev.Title, raw, why)
 			continue
 		}
 		pages = append(pages, page)

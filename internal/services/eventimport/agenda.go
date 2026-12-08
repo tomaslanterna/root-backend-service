@@ -76,6 +76,8 @@ func sameDay(startDate string, stored time.Time) bool {
 		day = time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC)
 	} else if t, err := time.Parse("2006-01-02", startDate); err == nil {
 		day = t
+	} else if t, err := parseLocal(startDate); err == nil { // "2027-01-07 23:59:00" (Cobra Ticket)
+		day = time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC)
 	} else {
 		return false
 	}

@@ -96,6 +96,7 @@ func cleanURL(raw string) string {
 		return ""
 	}
 	u.Fragment = ""
+	dropReferralPath(u)
 	q := u.Query()
 	for key := range q {
 		if isTrackingParam(strings.ToLower(key)) {
@@ -137,4 +138,20 @@ func isTrackingParam(key string) bool {
 		return true
 	}
 	return false
+}
+
+// referralPaths are ticket sellers whose promoters (RRPP) share the event page
+// with their own code as an extra path segment: passline.com/eventos/<evento>/<rrpp>
+// and cobraticket.uy/e/<evento>/<rrpp>. The stored link must not credit them.
+var referralPaths = map[string]string{"passline.com": "/eventos/", "cobraticket.uy": "/e/"}
+
+func dropReferralPath(u *url.URL) {
+	prefix, ok := referralPaths[strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.")]
+	if !ok || !strings.HasPrefix(u.Path, prefix) {
+		return
+	}
+	rest := strings.Trim(strings.TrimPrefix(u.Path, prefix), "/")
+	if event, _, found := strings.Cut(rest, "/"); found && event != "" {
+		u.Path, u.RawPath = prefix+event, ""
+	}
 }
