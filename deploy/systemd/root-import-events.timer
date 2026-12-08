@@ -1,0 +1,12 @@
+# Lunes y jueves a las 06:00 de Uruguay. Persistent: si la EC2 estaba apagada a esa hora, corre al arrancar.
+[Unit]
+Description=root: importador de eventos, lunes y jueves 06:00 (Uruguay)
+
+[Timer]
+OnCalendar=Mon,Thu *-*-* 06:00:00 America/Montevideo
+Persistent=true
+RandomizedDelaySec=5min
+Unit=root-import-events.service
+
+[Install]
+WantedBy=timers.target

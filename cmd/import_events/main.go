@@ -4,9 +4,8 @@
 // schema.org data), then searches the web with Gemini for the rest.
 //
 // It runs once and exits (exit code 1 if a site, a search, an upload or an
-// insert failed), so it is scheduled as a cron job: render.yaml declares one
-// for Mondays 09:00 UTC (06:00 in Uruguay), using the same Docker image as the
-// API (/import_events). By hand:
+// insert failed). In production a systemd timer on the EC2 runs it on Mondays
+// and Thursdays at 06:00 Uruguay time (deploy/systemd/). By hand:
 //
 //	go build -o bin/import_events ./cmd/import_events
 //	./bin/import_events --dry-run

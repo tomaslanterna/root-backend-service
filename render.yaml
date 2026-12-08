@@ -35,28 +35,3 @@ services:
         value: "false"
       - key: APNS_ENABLED
         value: "false"
-
-  # Importador semanal de eventos (cmd/import_events): lunes 06:00 de Uruguay (09:00 UTC). Usa la misma imagen
-  # que la API. Termina con error si falló una fuente, una búsqueda, una subida o un INSERT: Render lo marca
-  # como corrida fallida. Los cron jobs de Render no tienen plan gratis (se cobran por minuto de ejecución).
-  - type: cron
-    name: root-import-events-staging
-    runtime: docker
-    plan: starter
-    region: oregon
-    branch: main
-    schedule: "0 9 * * 1"
-    dockerCommand: /import_events
-    envVars:
-      - key: DATABASE_URL          # la misma rama de Neon que la API de este ambiente
-        sync: false
-      - key: GEMINI_API_KEY
-        sync: false
-      - key: AWS_REGION
-        sync: false
-      - key: AWS_BUCKET_NAME
-        sync: false
-      - key: AWS_ACCESS_KEY_ID
-        sync: false
-      - key: AWS_SECRET_ACCESS_KEY
-        sync: false
