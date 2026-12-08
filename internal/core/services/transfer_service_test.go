@@ -179,6 +179,8 @@ func (f *fakeTransferPublisher) Publish(_ context.Context, in domain.Notificatio
 	return nil
 }
 func (f *fakeTransferPublisher) NotifyFollow(context.Context, string, string) error   { return nil }
+func (f *fakeTransferPublisher) NotifyFollowRequest(context.Context, string, string) error   { return nil }
+func (f *fakeTransferPublisher) NotifyFollowAccepted(context.Context, string, string) error   { return nil }
 func (f *fakeTransferPublisher) NotifyPostLike(context.Context, string, string) error { return nil }
 func (f *fakeTransferPublisher) NotifyPostComment(context.Context, string, string, string) error {
 	return nil

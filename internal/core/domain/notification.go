@@ -30,7 +30,23 @@ type NotificationPage struct {
 	Data        []Notification `json:"data"`
 	Total       int            `json:"total"`
 	UnreadCount int            `json:"unreadCount"`
+	// PendingFollowRequests: solicitudes para seguir el perfil (privado) que esperan respuesta.
+	PendingFollowRequests int `json:"pendingFollowRequests"`
 }
+
+// Solicitudes de seguimiento de perfiles privados.
+const (
+	// FollowRequestNotificationType: alguien pidió seguir tu perfil privado (abre /settings/follow-requests).
+	FollowRequestNotificationType = "social.follow_request"
+	// FollowAcceptedNotificationType: aceptaron tu solicitud (abre el perfil de quien aceptó).
+	FollowAcceptedNotificationType = "social.follow_accepted"
+)
+
+// FollowRequestDedupeKey: una sola notificación por quien pide, aunque cancele y vuelva a pedir.
+func FollowRequestDedupeKey(requesterID string) string { return "follow_request:" + requesterID }
+
+// FollowAcceptedDedupeKey: una sola notificación por perfil que te aceptó.
+func FollowAcceptedDedupeKey(ownerID string) string { return "follow_accepted:" + ownerID }
 
 type NotificationPreferences struct {
 	Messages    bool `json:"messages"`

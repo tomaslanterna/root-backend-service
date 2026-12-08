@@ -47,6 +47,14 @@ func (s *NotificationService) NotifyFollow(ctx context.Context, actorID, targetU
 	return s.repo.NotifyFollow(ctx, actorID, targetUserID)
 }
 
+func (s *NotificationService) NotifyFollowRequest(ctx context.Context, actorID, targetUserID string) error {
+	return s.repo.NotifyFollowRequest(ctx, actorID, targetUserID)
+}
+
+func (s *NotificationService) NotifyFollowAccepted(ctx context.Context, ownerID, requesterID string) error {
+	return s.repo.NotifyFollowAccepted(ctx, ownerID, requesterID)
+}
+
 func (s *NotificationService) NotifyPostLike(ctx context.Context, actorID, postID string) error {
 	return s.repo.NotifyPostLike(ctx, actorID, postID)
 }

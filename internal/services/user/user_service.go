@@ -98,6 +98,10 @@ func (s *userService) FollowUser(ctx context.Context, currentUserID, targetUsern
 		if err := s.userRepo.CreateFollowRequest(ctx, currentUserID, targetUser.ID); err != nil {
 			return "", err
 		}
+		// Aviso (centro + push) al dueño. La dedupe_key evita repetirlo si cancela y vuelve a pedir.
+		if s.notifications != nil {
+			_ = s.notifications.NotifyFollowRequest(ctx, currentUserID, targetUser.ID)
+		}
 		return domain.FollowStatusRequested, nil
 	}
 
@@ -164,7 +168,9 @@ func (s *userService) CanViewProfile(ctx context.Context, viewerID, targetUserna
 }
 
 // SetPrivacy cambia el perfil entre público y privado. Al volverlo público, las solicitudes pendientes
-// pasan a ser seguidores (ya no hay nada que aprobar).
+// pasan a ser seguidores (ya no hay nada que aprobar). A propósito no se notifica a esas personas: nadie
+// aceptó su solicitud (decir "aceptó" sería falso), puede ser una tanda grande de avisos de golpe y les
+// avisaría a quienes el dueño estaba ignorando. Se enteran al entrar al perfil, que ya es público.
 func (s *userService) SetPrivacy(ctx context.Context, userID string, isPrivate bool) error {
 	if err := s.userRepo.SetPrivate(ctx, userID, isPrivate); err != nil {
 		return err
@@ -205,7 +211,14 @@ func (s *userService) AcceptFollowRequest(ctx context.Context, userID, requester
 	if !existed {
 		return domain.ErrFollowRequestNotFound
 	}
-	return s.userRepo.AddFollower(ctx, requester.ID, userID)
+	if err := s.userRepo.AddFollower(ctx, requester.ID, userID); err != nil {
+		return err
+	}
+	// Aviso a quien pidió (el repositorio no notifica si hay un bloqueo de por medio).
+	if s.notifications != nil {
+		_ = s.notifications.NotifyFollowAccepted(ctx, userID, requester.ID)
+	}
+	return nil
 }
 
 // RejectFollowRequest borra la solicitud de requesterUsername sin seguir.
