@@ -1,7 +1,11 @@
 // Package eventimport finds upcoming electronic-music events in Uruguay and
 // loads them into the events table with flyer, venue, coordinates, lineup and
-// ticket info. Everything an LLM returns is treated as untrusted input: dates,
-// URLs, images and coordinates are verified by code before anything is stored.
+// ticket info. Events come from two places: sites read directly by code
+// (agendaelectronica.uy and the ticket sellers Entraste, MiEntrada, Venti and
+// Cobra Ticket, through their sitemaps and schema.org data) and a web search
+// with Gemini for the rest. Everything an LLM returns is treated as untrusted
+// input: dates, URLs, images and coordinates are verified by code before
+// anything is stored.
 package eventimport
 
 import "time"
@@ -80,6 +84,7 @@ type Existing struct {
 	Location  string
 	Date      time.Time
 	SourceURL string
+	TicketURL string
 }
 
 // KnownVenue is a venue we already have coordinates for.

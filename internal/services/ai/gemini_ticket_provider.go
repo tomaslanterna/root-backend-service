@@ -42,12 +42,23 @@ func (p *geminiTicketProvider) FetchEventTickets(ctx context.Context, title, dat
 		return nil, fmt.Errorf("error fetching ticket url: %w", err)
 	}
 	defer respHttp.Body.Close()
+	if respHttp.StatusCode != http.StatusOK {
+		// A 403/404/challenge page has no prices: don't send it to Gemini.
+		return nil, fmt.Errorf("ticket url respondió %d", respHttp.StatusCode)
+	}
 
 	htmlBytes, err := io.ReadAll(io.LimitReader(respHttp.Body, 500*1024)) // Limit to 500KB to save tokens
 	if err != nil {
 		return nil, fmt.Errorf("error reading ticket url body: %w", err)
 	}
-	pageContent := string(htmlBytes)
+	return ExtractTickets(ctx, p.gemini, title, date, location, country, ticketURL, string(htmlBytes))
+}
+
+// ExtractTickets reads the ticket tiers out of a ticket page's content (its
+// HTML, or its text and structured data) with Gemini. The event importer uses
+// it with pages it already read, so it doesn't fetch them a second time.
+func ExtractTickets(ctx context.Context, gemini *GeminiClient, title, date, location, country, ticketURL, pageContent string) (*ports.TicketInfoResult, error) {
+	p := &geminiTicketProvider{gemini: gemini}
 
 	// 2. Setup Gemini
 	model, err := p.gemini.Model("gemini-2.5-flash")

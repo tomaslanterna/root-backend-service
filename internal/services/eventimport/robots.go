@@ -2,12 +2,14 @@ package eventimport
 
 import (
 	"regexp"
+	"strconv"
 	"strings"
+	"time"
 )
 
 // inlineDirective finds directives glued onto one line, like
 // "User-agent: * Disallow: /", which we read as separate lines.
-var inlineDirective = regexp.MustCompile(`(?i)\s+(user-agent|disallow|allow|sitemap)\s*:`)
+var inlineDirective = regexp.MustCompile(`(?i)\s+(user-agent|disallow|allow|sitemap|crawl-delay)\s*:`)
 
 type robotsRule struct {
 	allow bool
@@ -15,8 +17,9 @@ type robotsRule struct {
 }
 
 type robotsRules struct {
-	denyAll bool
-	rules   []robotsRule
+	denyAll    bool
+	rules      []robotsRule
+	crawlDelay time.Duration
 }
 
 // parseRobots keeps the rules that apply to RootEventsBot, or to every bot
@@ -41,6 +44,19 @@ func parseRobots(body string) *robotsRules {
 				agents, inRules = nil, false
 			}
 			agents = append(agents, strings.ToLower(value))
+		case "crawl-delay":
+			inRules = true
+			secs, err := strconv.ParseFloat(value, 64)
+			if err != nil || secs <= 0 {
+				continue
+			}
+			for _, agent := range agents {
+				if agent == "*" {
+					all.crawlDelay = time.Duration(secs * float64(time.Second))
+				} else if agent != "" && strings.Contains(strings.ToLower(UserAgent), agent) {
+					own.crawlDelay = time.Duration(secs * float64(time.Second))
+				}
+			}
 		case "allow", "disallow":
 			inRules = true
 			rule := robotsRule{allow: key == "allow", path: value}
@@ -53,7 +69,7 @@ func parseRobots(body string) *robotsRules {
 			}
 		}
 	}
-	if len(own.rules) > 0 {
+	if len(own.rules) > 0 || own.crawlDelay > 0 {
 		return own
 	}
 	return all

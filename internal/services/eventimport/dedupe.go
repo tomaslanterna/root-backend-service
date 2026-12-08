@@ -3,12 +3,12 @@ package eventimport
 import "time"
 
 // Duplicate reports whether ev is already stored, and which event it matches.
-// Same source URL always matches; otherwise the event must fall within a day
+// Same source URL (or the stored ticket URL) always matches; otherwise the event must fall within a day
 // of an existing one and look like it by title, or share the venue and a
 // word that identifies the party.
 func Duplicate(ev Event, sourceURL string, existing []Existing) (bool, string) {
 	for _, e := range existing {
-		if sourceURL != "" && e.SourceURL == sourceURL {
+		if sourceURL != "" && (e.SourceURL == sourceURL || e.TicketURL == sourceURL) {
 			return true, e.Title
 		}
 		gap := ev.StartsAt.Sub(e.Date)

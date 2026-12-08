@@ -3,7 +3,9 @@ package eventimport
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"html"
 	"log"
 	"regexp"
 	"strings"
@@ -72,7 +74,45 @@ func (d *GeminiDiscoverer) Discover(ctx context.Context, w Window) ([]Candidate,
 	if calls > 0 && failures == calls {
 		return nil, fmt.Errorf("todas las búsquedas fallaron")
 	}
+	if failures > 0 {
+		return all, &PartialError{Problems: []string{fmt.Sprintf("%d de %d búsquedas con Gemini fallaron", failures, calls)}}
+	}
 	return all, nil
+}
+
+// PartialError is returned with partial results: the run goes on with what was
+// found, and the command exits with an error so the failure is noticed.
+type PartialError struct{ Problems []string }
+
+func (e *PartialError) Error() string { return strings.Join(e.Problems, "; ") }
+
+// generate calls Gemini, waiting and retrying (twice) when it answers 429 or 503.
+func generate(ctx context.Context, client *genai.Client, model, prompt string, cfg *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
+	for attempt := 0; ; attempt++ {
+		resp, err := client.Models.GenerateContent(ctx, model, genai.Text(prompt), cfg)
+		if err == nil || attempt >= 2 || !retryableGemini(err) {
+			return resp, err
+		}
+		delay := time.Duration(10*(attempt+1)) * time.Second
+		log.Printf("Gemini respondió %v; reintento en %s", err, delay)
+		select {
+		case <-time.After(delay):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+}
+
+func retryableGemini(err error) bool {
+	var v genai.APIError
+	if errors.As(err, &v) {
+		return v.Code == 429 || v.Code == 503
+	}
+	var p *genai.APIError
+	if errors.As(err, &p) && p != nil {
+		return p.Code == 429 || p.Code == 503
+	}
+	return false
 }
 
 func (d *GeminiDiscoverer) search(ctx context.Context, month, region string, w Window) ([]Candidate, error) {
@@ -81,11 +121,11 @@ func (d *GeminiDiscoverer) search(ctx context.Context, month, region string, w W
 
 	prompt := fmt.Sprintf(`Buscá en internet fiestas y eventos de música electrónica (techno, house, tech house, melodic, trance, drum and bass, etc.) en %s, Uruguay, durante %s.
 Solo eventos entre el %s y el %s. Ignorá eventos pasados, cancelados o sin fecha confirmada.
-Para cada evento informá: nombre, fecha y hora de inicio en hora de Uruguay, lugar (nombre del venue), dirección o barrio, ciudad, line-up de DJs/artistas, género, una descripción breve, y la URL real de la página del evento o de la venta de entradas (Tickantel, Redtickets, Passline, entraste, Eventbrite, el sitio del productor, etc.).
+Para cada evento informá: nombre, fecha y hora de inicio en hora de Uruguay, lugar (nombre del venue), dirección o barrio, ciudad, line-up de DJs/artistas, género, una descripción breve, y la URL real de la página del evento o de la venta de entradas (Tickantel, Redtickets, Passline, entraste, Venti, MiEntrada, Cobra Ticket, Eventbrite, el sitio del productor, etc.).
 Escribí "desconocido" en lo que no encuentres. No inventes datos ni URLs: solo lo que hayas visto en los resultados.`,
 		region, month, w.From.Format("2006-01-02"), w.To.Format("2006-01-02"))
 
-	resp, err := d.Client.Models.GenerateContent(ctx, d.Model, genai.Text(prompt), &genai.GenerateContentConfig{
+	resp, err := generate(ctx, d.Client, d.Model, prompt, &genai.GenerateContentConfig{
 		Tools:       []*genai.Tool{{GoogleSearch: &genai.GoogleSearch{}}},
 		Temperature: genai.Ptr[float32](0.1),
 	})
@@ -160,7 +200,7 @@ HALLAZGOS:
 FUENTES CONSULTADAS:
 %s`, w.From.Format("2006-01-02"), w.To.Format("2006-01-02"), findings, strings.Join(sources, "\n"))
 
-	resp, err := d.Client.Models.GenerateContent(ctx, d.Model, genai.Text(prompt), &genai.GenerateContentConfig{
+	resp, err := generate(ctx, d.Client, d.Model, prompt, &genai.GenerateContentConfig{
 		ResponseMIMEType: "application/json",
 		ResponseSchema:   schema,
 		Temperature:      genai.Ptr[float32](0),
@@ -205,14 +245,25 @@ func (d *GeminiDiscoverer) realURL(ctx context.Context, raw string, cache map[st
 
 var urlInText = regexp.MustCompile(`https?://[^\s)\]>"'*]+`)
 
+// trimFoundURL cleans a URL cut out of free text: HTML entities are decoded
+// first, so an escaped quote ("&quot;") ends the URL instead of being kept as
+// "&quot" after the trailing ";" is trimmed.
+func trimFoundURL(raw string) string {
+	raw = html.UnescapeString(raw)
+	if i := strings.IndexAny(raw, "\"'<>` "); i >= 0 {
+		raw = raw[:i]
+	}
+	return strings.TrimRight(raw, ".,;:!?")
+}
+
 // FindPages searches for the ticket page or official page of one event and
 // returns every real URL the search consulted or mentioned.
 func (d *GeminiDiscoverer) FindPages(ctx context.Context, ev Event) ([]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
-	prompt := fmt.Sprintf(`Buscá la página de venta de entradas (Passline, Tickantel, Redtickets, entraste, Eventbrite, Vamos Eventos, etc.) o la página oficial del evento "%s" en %s, Uruguay, el %s. Respondé con las URLs de esas páginas.`,
+	prompt := fmt.Sprintf(`Buscá la página de venta de entradas (Passline, Tickantel, Redtickets, entraste, Venti, MiEntrada, Cobra Ticket, Eventbrite, Vamos Eventos, etc.) o la página oficial del evento "%s" en %s, Uruguay, el %s. Respondé con las URLs de esas páginas.`,
 		ev.Title, ev.VenueName, ev.StartsAt.Format("2006-01-02"))
-	resp, err := d.Client.Models.GenerateContent(ctx, d.Model, genai.Text(prompt), &genai.GenerateContentConfig{
+	resp, err := generate(ctx, d.Client, d.Model, prompt, &genai.GenerateContentConfig{
 		Tools:       []*genai.Tool{{GoogleSearch: &genai.GoogleSearch{}}},
 		Temperature: genai.Ptr[float32](0),
 	})
@@ -222,7 +273,7 @@ func (d *GeminiDiscoverer) FindPages(ctx context.Context, ev Event) ([]string, e
 	urls := d.sources(ctx, resp)
 	cache := map[string]string{}
 	for _, raw := range urlInText.FindAllString(resp.Text(), 10) {
-		if real := d.realURL(ctx, strings.TrimRight(raw, ".,;"), cache); real != "" {
+		if real := d.realURL(ctx, trimFoundURL(raw), cache); real != "" {
 			urls = append(urls, real)
 		}
 	}

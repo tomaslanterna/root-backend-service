@@ -2,6 +2,7 @@ package eventimport
 
 import (
 	"fmt"
+	"html"
 	"net/url"
 	"strings"
 	"time"
@@ -83,8 +84,14 @@ func clean(s string, max int) string {
 }
 
 // cleanURL keeps only plain http(s) URLs, without fragments or tracking params.
+// HTML entities are decoded and anything after a quote or bracket is dropped,
+// so a URL copied out of HTML never keeps a trailing "&quot".
 func cleanURL(raw string) string {
-	u, err := url.Parse(strings.TrimSpace(raw))
+	raw = strings.TrimSpace(html.UnescapeString(raw))
+	if i := strings.IndexAny(raw, "\"'<> "); i >= 0 {
+		raw = raw[:i]
+	}
+	u, err := url.Parse(raw)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil {
 		return ""
 	}
