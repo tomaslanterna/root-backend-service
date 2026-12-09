@@ -277,6 +277,21 @@ func (r *NotificationRepository) ScheduleEventReminders(ctx context.Context) err
   jsonb_build_object('event_id',e.id::text),'event.soon:'||e.id::text,NOW()
  FROM event_rsvps r JOIN events e ON e.id=r.event_id
  WHERE r.status='going' AND ` + eventStartsAt + `>NOW() AND ` + eventStartsAt + `<=NOW()+INTERVAL '3 hours' ON CONFLICT DO NOTHING`,
+		// "¿Ya llegaste?": una hora después del inicio, a quien marcó "voy" y todavía no quedó confirmado en el lugar.
+		// iOS frena la app con el teléfono bloqueado y la llegada recién se detecta al abrirla; abrirla al llegar
+		// hace que los pasos empiecen a sumar (el backend acepta hasta 60 min antes de la confirmación, ver
+		// ports.DanceArrivalLookback). Una por fiesta (dedupe) y repartida en 10 minutos para no despertar a miles de
+		// teléfonos en el mismo segundo. No sale si la fiesta ya terminó ni pasadas 3 h del inicio.
+		`INSERT INTO notifications(id,user_id,type,category,title,body,data,dedupe_key,scheduled_at)
+ SELECT gen_random_uuid(),r.user_id,'event.arrival_nudge','events','¿Ya llegaste a la fiesta?',
+  'Abrí root al llegar a '||left(e.title,200)||' para que tus pasos sumen al ranking.',
+  jsonb_build_object('event_id',e.id::text),'event.arrival:'||e.id::text,
+  NOW()+random()*INTERVAL '10 minutes'
+ FROM event_rsvps r JOIN events e ON e.id=r.event_id
+ WHERE r.status='going' AND ` + eventStartsAt + `<=NOW()-INTERVAL '60 minutes'
+ AND ` + eventStartsAt + `>NOW()-INTERVAL '3 hours' AND ` + eventEndsAt + `>NOW()
+ AND NOT EXISTS (SELECT 1 FROM event_attendance a WHERE a.user_id=r.user_id AND a.event_id=e.id)
+ ON CONFLICT DO NOTHING`,
 		// Encuesta para quien estuvo: 10 h después de que terminó el evento (nunca mientras está en curso).
 		`INSERT INTO notifications(id,user_id,type,category,title,body,data,dedupe_key,scheduled_at)
  SELECT gen_random_uuid(),a.user_id,'event.review','events','¿Cómo estuvo esa noche?',

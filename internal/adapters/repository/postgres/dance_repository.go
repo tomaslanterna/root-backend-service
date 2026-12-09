@@ -73,16 +73,20 @@ func (r *danceRepository) InitSchema(ctx context.Context) error {
 
 // SaveDanceSession suma pasos a la única sesión de la persona en la fiesta, con dos topes que se
 // aplican en la base (atómicos aunque lleguen dos sincronizaciones juntas):
-//   - ritmo: no más de MaxDanceStepsPerMinute por minuto desde el inicio de la fiesta;
+//   - ritmo: no más de MaxDanceStepsPerMinute por minuto desde que llegaste (ver danceCountingStartSQL);
 //   - total: no más de MaxDanceStepsPerSession por fiesta.
 //
-// El inicio y el fin los pone el servidor (inicio de la fiesta y NOW()), nunca el cliente.
+// El inicio y el fin los pone el servidor (tu llegada y NOW()), nunca el cliente. La llegada es la primera
+// confirmación por geocerca (event_attendance.confirmed_at): los pasos de antes de llegar no cuentan.
 // Lo que exceda los topes se descarta sin error: el cliente sigue funcionando y el ranking no se infla.
+// Pasado el fin de la fiesta más DanceSyncGraceAfterEnd no se guarda nada y devuelve ports.ErrDanceEventClosed.
 func (r *danceRepository) SaveDanceSession(ctx context.Context, session *domain.DanceSession) error {
 	upsertQuery := `
 		WITH ev AS (
-			SELECT CASE WHEN current_schema() LIKE 'badges_test_%' THEN e.date ELSE e.date AT TIME ZONE 'America/Montevideo' END AS start_at
-			FROM events e WHERE e.id = $3::uuid
+			SELECT ` + danceCountingStartSQL + ` AS start_at
+			FROM events e
+			LEFT JOIN event_attendance a ON a.event_id = e.id AND a.user_id = $2::uuid
+			WHERE e.id = $3::uuid AND ` + danceWindowOpenSQL("$9") + `
 		)
 		INSERT INTO dance_sessions (id, user_id, event_id, steps_count, start_time, end_time, is_validated, created_at)
 		SELECT $1::uuid, $2::uuid, $3::uuid, LEAST($4::int, $8::int,
@@ -100,11 +104,20 @@ func (r *danceRepository) SaveDanceSession(ctx context.Context, session *domain.
 			end_time = NOW(),
 			is_validated = dance_sessions.is_validated OR EXCLUDED.is_validated
 	`
-	_, err := r.db.ExecContext(ctx, upsertQuery,
+	result, err := r.db.ExecContext(ctx, upsertQuery,
 		session.ID, session.UserID, session.EventID, session.StepsCount,
-		session.IsValidated, session.CreatedAt, ports.MaxDanceStepsPerMinute, ports.MaxDanceStepsPerSession)
+		session.IsValidated, session.CreatedAt, ports.MaxDanceStepsPerMinute, ports.MaxDanceStepsPerSession,
+		fmt.Sprintf("%d seconds", int(ports.DanceSyncGraceAfterEnd.Seconds())))
 	if err != nil {
 		return fmt.Errorf("saving dance session: %w", err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("checking saved dance session: %w", err)
+	}
+	if affected == 0 {
+		// El evento existe (el servicio ya lo buscó): lo que filtró la consulta es la ventana.
+		return ports.ErrDanceEventClosed
 	}
 	return nil
 }

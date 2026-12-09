@@ -221,6 +221,17 @@ func (s *EventService) GetTodayGoingEvent(ctx context.Context, userID string) (*
 	return nil, nil
 }
 
+// GetDanceArrival: la llegada de userID a la fiesta, desde cuándo cuentan sus pasos y cuántos tiene guardados (ver
+// el repositorio). (nil, nil) si no llegó o si el repositorio no lo ofrece.
+func (s *EventService) GetDanceArrival(ctx context.Context, userID, eventID string) (*domain.DanceArrival, error) {
+	if repo, ok := s.eventRepo.(interface {
+		GetDanceArrival(ctx context.Context, userID, eventID string) (*domain.DanceArrival, error)
+	}); ok {
+		return repo.GetDanceArrival(ctx, userID, eventID)
+	}
+	return nil, nil
+}
+
 func (s *EventService) UpdateEventBanner(ctx context.Context, id string, banner string) error {
 	if strings.TrimSpace(id) == "" || strings.TrimSpace(banner) == "" {
 		return fmt.Errorf("id y banner son obligatorios")

@@ -537,11 +537,16 @@ func (h *EventHandler) GetLiveEventStatus(w http.ResponseWriter, r *http.Request
 			}); ok {
 				if todayEvent, todayErr := todayProvider.GetTodayGoingEvent(r.Context(), userID); todayErr == nil && todayEvent != nil {
 					h.enrichEventImage(r.Context(), todayEvent)
+					// Si ya había llegado y ahora está afuera, la app usa la llegada y los pasos guardados para
+					// ponerse al día con lo que contó el teléfono mientras la app estaba cerrada.
+					arrival := h.danceArrival(r.Context(), userID, todayEvent.ID)
 					respondWithJSON(w, http.StatusOK, map[string]interface{}{
 						"isLive":              true,
 						"isAtVenue":           false,
 						"attendanceConfirmed": false,
-						"userSteps":           0,
+						"userSteps":           arrival.steps,
+						"arrivedAt":           arrival.arrivedAt,
+						"countFrom":           arrival.countFrom,
 						"event": map[string]interface{}{
 							"id":        todayEvent.ID,
 							"title":     todayEvent.Title,
@@ -570,12 +575,15 @@ func (h *EventHandler) GetLiveEventStatus(w http.ResponseWriter, r *http.Request
 	}
 
 	h.enrichEventImage(r.Context(), event)
+	arrival := h.danceArrival(r.Context(), userID, event.ID)
 
 	respondWithJSON(w, http.StatusOK, map[string]interface{}{
 		"isLive":              true,
 		"isAtVenue":           isAtVenue,
 		"attendanceConfirmed": true,
 		"userSteps":           userSteps,
+		"arrivedAt":           arrival.arrivedAt,
+		"countFrom":           arrival.countFrom,
 		"event": map[string]interface{}{
 			"id":                   event.ID,
 			"title":                event.Title,
@@ -590,6 +598,41 @@ func (h *EventHandler) GetLiveEventStatus(w http.ResponseWriter, r *http.Request
 			"geofenceRadiusMeters": event.GeofenceRadiusMeters,
 		},
 	})
+}
+
+// danceArrivalFields son los datos de tu llegada que manda live-status (RFC 3339, o nil si todavía no llegaste):
+//   - arrivedAt: la primera vez que el backend te confirmó en la geocerca.
+//   - countFrom: desde cuándo acepta tus pasos (la llegada menos ports.DanceArrivalLookback, nunca antes del inicio,
+//     o el inicio de tu sesión si ya existía). La app cuenta desde acá o, en iOS, desde su estimación de la llegada
+//     con el historial de movimiento, que cae entre countFrom y arrivedAt.
+type danceArrivalFields struct {
+	arrivedAt interface{}
+	countFrom interface{}
+	steps     int
+}
+
+// danceArrival lee tu llegada a la fiesta. Si falla la consulta se responde sin llegada (la app cuenta desde el
+// inicio de la fiesta, como antes, y no se pone al día).
+func (h *EventHandler) danceArrival(ctx context.Context, userID, eventID string) danceArrivalFields {
+	provider, ok := h.eventService.(interface {
+		GetDanceArrival(ctx context.Context, userID, eventID string) (*domain.DanceArrival, error)
+	})
+	if !ok {
+		return danceArrivalFields{}
+	}
+	arrival, err := provider.GetDanceArrival(ctx, userID, eventID)
+	if err != nil {
+		log.Printf("live-status: no se pudo leer la llegada de %s a %s: %v", userID, eventID, err)
+		return danceArrivalFields{}
+	}
+	if arrival == nil {
+		return danceArrivalFields{}
+	}
+	return danceArrivalFields{
+		arrivedAt: arrival.ArrivedAt.UTC().Format(time.RFC3339),
+		countFrom: arrival.CountFrom.UTC().Format(time.RFC3339),
+		steps:     arrival.Steps,
+	}
 }
 
 // BulkCreateEventsCSV lee un archivo CSV subido por multipart form y crea los eventos

@@ -135,14 +135,34 @@ const (
 	MaxDanceStepsPerSession = 60000
 )
 
+// DanceVenueReturnMarginMeters: a quien ya llegó a la fiesta (tiene asistencia confirmada), live-status lo sigue
+// dando en el lugar hasta el radio de la geocerca más este margen. Es el mismo margen que usa la app para no sacarte
+// por una lectura de GPS mala (OUTSIDE_MARGIN_METERS en src/lib/venuePresence.ts): sin él, abrir la app a 222 m de
+// una geocerca de 200 m te daba por afuera y no se recuperaban los pasos que el teléfono ya había contado.
+const DanceVenueReturnMarginMeters = 150
+
+// DanceArrivalLookback: cuánto antes de la confirmación por geocerca pueden empezar a contar los pasos. Quien llega
+// con la app cerrada (iOS la frena con el teléfono bloqueado) recién queda confirmado cuando la abre: sin este margen
+// se perdía todo lo que bailó hasta ese momento. Nunca antes del inicio de la fiesta. La app de iOS lo afina con el
+// historial de movimiento (fin del último tramo en vehículo) dentro de esta ventana; Android y la web la usan entera.
+const DanceArrivalLookback = 60 * time.Minute
+
+// DanceSyncGraceAfterEnd: hasta cuánto después del fin de la fiesta (end_date, o inicio + 15 h como live-status) se
+// aceptan pasos. Cubre syncs en vuelo y la puesta al día al reabrir la app; después, los pasos se rechazan.
+const DanceSyncGraceAfterEnd = 2 * time.Hour
+
 // ErrInvalidDanceSync: la sincronización trae datos imposibles (pasos negativos o enormes, coordenadas inválidas).
 var ErrInvalidDanceSync = errors.New("invalid dance synchronization")
+
+// ErrDanceEventClosed: la fiesta ya terminó (pasó el fin más DanceSyncGraceAfterEnd): los pasos no se suman.
+var ErrDanceEventClosed = errors.New("dance event already closed")
 
 // ErrDanceEventNotFound: la fiesta de la sincronización no existe.
 var ErrDanceEventNotFound = errors.New("event not found")
 
-// SyncDanceRequest es lo que manda la app. StartTime y EndTime se aceptan por compatibilidad pero el
-// servidor los ignora: usa el inicio de la fiesta y la hora de llegada.
+// SyncDanceRequest es lo que manda la app: StepsCount son los pasos nuevos desde el último sync. StartTime y
+// EndTime se aceptan por compatibilidad pero el servidor los ignora: usa tu llegada a la fiesta (la primera
+// confirmación por geocerca) y la hora del pedido.
 type SyncDanceRequest struct {
 	EventID    string    `json:"eventId"`
 	StepsCount int       `json:"stepsCount"`
