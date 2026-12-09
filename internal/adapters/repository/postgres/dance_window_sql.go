@@ -1,0 +1,28 @@
+package postgres
+
+// Fragmentos de SQL que comparten live-status y el sync de pasos para hablar de la misma ventana de la fiesta.
+// Todos esperan la fiesta con alias `e` (events). Los esquemas `badges_test_%` de los tests guardan las fechas
+// como instantes reales; en producción `events.date` es la hora local nominal de Montevideo.
+
+// danceEventStartSQL es el inicio real de la fiesta (timestamptz).
+const danceEventStartSQL = `(CASE WHEN current_schema() LIKE 'badges_test_%' THEN e.date ELSE e.date AT TIME ZONE 'America/Montevideo' END)`
+
+// danceCountingStartSQL es desde cuándo cuentan los pasos de alguien: su llegada (la primera vez que live-status lo
+// confirmó en la geocerca, `a.confirmed_at`) o el inicio de la fiesta si llegó antes. Sin asistencia (`a` nulo), el
+// inicio. Espera `event_attendance` con alias `a` (LEFT JOIN).
+const danceCountingStartSQL = `GREATEST(` + danceEventStartSQL + `, COALESCE(a.confirmed_at, '-infinity'::timestamptz))`
+
+// danceWindowOpenSQL dice si la fiesta todavía acepta pasos: hasta su fin (end_date, o inicio + 15 h, igual que
+// live-status) más el margen `$graceParam` (un interval). `graceParam` es el número de parámetro, por ejemplo "$9".
+func danceWindowOpenSQL(graceParam string) string {
+	return `(CASE
+		WHEN current_schema() LIKE 'badges_test_%' THEN NOW() <= (CASE
+			WHEN e.end_date IS NOT NULL AND e.end_date > e.date THEN e.end_date + INTERVAL '3 hours'
+			ELSE e.date + INTERVAL '15 hours'
+		END) + ` + graceParam + `::interval
+		ELSE (NOW() AT TIME ZONE 'America/Montevideo') <= (CASE
+			WHEN e.end_date IS NOT NULL AND (e.end_date AT TIME ZONE 'UTC') > e.date THEN (e.end_date AT TIME ZONE 'UTC')
+			ELSE e.date + INTERVAL '15 hours'
+		END) + ` + graceParam + `::interval
+	END)`
+}

@@ -537,11 +537,15 @@ func (h *EventHandler) GetLiveEventStatus(w http.ResponseWriter, r *http.Request
 			}); ok {
 				if todayEvent, todayErr := todayProvider.GetTodayGoingEvent(r.Context(), userID); todayErr == nil && todayEvent != nil {
 					h.enrichEventImage(r.Context(), todayEvent)
+					// Si ya había llegado y ahora está afuera, la app usa la llegada y los pasos guardados para
+					// ponerse al día con lo que contó el teléfono mientras la app estaba cerrada.
+					arrivedAt, savedSteps := h.danceArrival(r.Context(), userID, todayEvent.ID)
 					respondWithJSON(w, http.StatusOK, map[string]interface{}{
 						"isLive":              true,
 						"isAtVenue":           false,
 						"attendanceConfirmed": false,
-						"userSteps":           0,
+						"userSteps":           savedSteps,
+						"arrivedAt":           arrivedAt,
 						"event": map[string]interface{}{
 							"id":        todayEvent.ID,
 							"title":     todayEvent.Title,
@@ -570,12 +574,14 @@ func (h *EventHandler) GetLiveEventStatus(w http.ResponseWriter, r *http.Request
 	}
 
 	h.enrichEventImage(r.Context(), event)
+	arrivedAt, _ := h.danceArrival(r.Context(), userID, event.ID)
 
 	respondWithJSON(w, http.StatusOK, map[string]interface{}{
 		"isLive":              true,
 		"isAtVenue":           isAtVenue,
 		"attendanceConfirmed": true,
 		"userSteps":           userSteps,
+		"arrivedAt":           arrivedAt,
 		"event": map[string]interface{}{
 			"id":                   event.ID,
 			"title":                event.Title,
@@ -590,6 +596,27 @@ func (h *EventHandler) GetLiveEventStatus(w http.ResponseWriter, r *http.Request
 			"geofenceRadiusMeters": event.GeofenceRadiusMeters,
 		},
 	})
+}
+
+// danceArrival devuelve desde cuándo cuentan los pasos de la persona en la fiesta (RFC 3339, o nil si todavía no
+// llegó) y los pasos que tiene guardados. La app cuenta desde esa hora, no desde el inicio de la fiesta. Si falla la
+// consulta se responde sin llegada (la app vuelve a contar desde el inicio, como antes).
+func (h *EventHandler) danceArrival(ctx context.Context, userID, eventID string) (interface{}, int) {
+	provider, ok := h.eventService.(interface {
+		GetDanceArrival(ctx context.Context, userID, eventID string) (*time.Time, int, error)
+	})
+	if !ok {
+		return nil, 0
+	}
+	arrivedAt, steps, err := provider.GetDanceArrival(ctx, userID, eventID)
+	if err != nil {
+		log.Printf("live-status: no se pudo leer la llegada de %s a %s: %v", userID, eventID, err)
+		return nil, 0
+	}
+	if arrivedAt == nil {
+		return nil, 0
+	}
+	return arrivedAt.UTC().Format(time.RFC3339), steps
 }
 
 // BulkCreateEventsCSV lee un archivo CSV subido por multipart form y crea los eventos

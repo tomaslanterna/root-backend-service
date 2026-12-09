@@ -873,7 +873,12 @@ func (r *EventRepository) GetLiveEventStatus(ctx context.Context, userID string,
 		        sin(radians($2)) * sin(radians(e.latitude))
 		      ))
 		    )
-		  ) <= COALESCE(e.geofence_radius_meters, 300)
+		  ) <= COALESCE(e.geofence_radius_meters, 300) + CASE
+		      -- Quien ya llegó (asistencia confirmada) sigue adentro hasta el radio más un margen: al reabrir la app
+		      -- con un GPS que salta unos metros no tiene que quedar afuera y perder los pasos que ya contó.
+		      WHEN EXISTS (SELECT 1 FROM event_attendance ea WHERE ea.user_id = $1::uuid AND ea.event_id = e.id) THEN $4::int
+		      ELSE 0
+		  END
 		ORDER BY (
 		    6371000 * acos(
 		      LEAST(1.0, GREATEST(-1.0,
@@ -886,7 +891,7 @@ func (r *EventRepository) GetLiveEventStatus(ctx context.Context, userID string,
 		LIMIT 1
 	`
 
-	rows, err := tx.QueryContext(ctx, query, uuidArg(userID), lat, lng)
+	rows, err := tx.QueryContext(ctx, query, uuidArg(userID), lat, lng, ports.DanceVenueReturnMarginMeters)
 	if err != nil {
 		return nil, 0, fmt.Errorf("querying live event: %w", err)
 	}
@@ -920,7 +925,10 @@ func (r *EventRepository) GetLiveEventStatus(ctx context.Context, userID string,
 			$1,
 			$2,
 			0,
-			(SELECT CASE WHEN current_schema() LIKE 'badges_test_%' THEN e.date ELSE e.date AT TIME ZONE 'America/Montevideo' END FROM events e WHERE e.id = $2),
+			-- Los pasos cuentan desde la llegada (la asistencia se acaba de confirmar arriba), no desde el inicio.
+			(SELECT `+danceCountingStartSQL+` FROM events e
+			 LEFT JOIN event_attendance a ON a.event_id = e.id AND a.user_id = $1
+			 WHERE e.id = $2),
 			NOW(),
 			true,
 			NOW()
@@ -936,6 +944,30 @@ func (r *EventRepository) GetLiveEventStatus(ctx context.Context, userID string,
 	}
 
 	return event, userSteps, nil
+}
+
+// GetDanceArrival devuelve desde cuándo cuentan los pasos de userID en la fiesta (su llegada: la primera
+// confirmación por geocerca, o el inicio si llegó antes) y los pasos que ya tiene guardados. Si ya hay sesión de
+// baile, manda el inicio guardado en ella: el tope por minuto de SaveDanceSession se calcula desde ahí y la app
+// tiene que contar desde el mismo punto. Sin asistencia confirmada devuelve (nil, 0, nil).
+func (r *EventRepository) GetDanceArrival(ctx context.Context, userID, eventID string) (*time.Time, int, error) {
+	var start time.Time
+	var steps int
+	err := r.db.QueryRowContext(ctx, `
+		SELECT COALESCE(ds.start_time, `+danceCountingStartSQL+`), COALESCE(ds.steps_count, 0)
+		FROM event_attendance a
+		JOIN events e ON e.id = a.event_id
+		LEFT JOIN dance_sessions ds ON ds.user_id = a.user_id AND ds.event_id = a.event_id
+		WHERE a.user_id = $1::uuid AND a.event_id = $2::uuid`,
+		uuidArg(userID), uuidArg(eventID),
+	).Scan(&start, &steps)
+	if err == sql.ErrNoRows {
+		return nil, 0, nil
+	}
+	if err != nil {
+		return nil, 0, fmt.Errorf("reading dance arrival: %w", err)
+	}
+	return &start, steps, nil
 }
 
 // GetTodayGoingEvent devuelve el evento del día de hoy (en hora real -03:00) o actualmente en curso

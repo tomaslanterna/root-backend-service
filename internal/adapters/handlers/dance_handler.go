@@ -83,6 +83,8 @@ func (h *DanceHandler) SyncSteps(w http.ResponseWriter, r *http.Request) {
 			respondWithError(w, http.StatusBadRequest, "Datos de pasos inválidos")
 		case errors.Is(err, ports.ErrDanceEventNotFound):
 			respondWithError(w, http.StatusNotFound, "Evento no encontrado")
+		case errors.Is(err, ports.ErrDanceEventClosed):
+			respondWithError(w, http.StatusConflict, "La fiesta ya terminó: estos pasos no suman")
 		default:
 			log.Printf("SyncSteps failed for user %s: %v", userID, err)
 			respondWithError(w, http.StatusInternalServerError, "No se pudieron guardar los pasos")
