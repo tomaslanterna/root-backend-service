@@ -946,28 +946,26 @@ func (r *EventRepository) GetLiveEventStatus(ctx context.Context, userID string,
 	return event, userSteps, nil
 }
 
-// GetDanceArrival devuelve desde cuándo cuentan los pasos de userID en la fiesta (su llegada: la primera
-// confirmación por geocerca, o el inicio si llegó antes) y los pasos que ya tiene guardados. Si ya hay sesión de
-// baile, manda el inicio guardado en ella: el tope por minuto de SaveDanceSession se calcula desde ahí y la app
-// tiene que contar desde el mismo punto. Sin asistencia confirmada devuelve (nil, 0, nil).
-func (r *EventRepository) GetDanceArrival(ctx context.Context, userID, eventID string) (*time.Time, int, error) {
-	var start time.Time
-	var steps int
+// GetDanceArrival devuelve la llegada de userID a la fiesta (la primera confirmación por geocerca), desde cuándo
+// acepta sus pasos el backend y los pasos que ya tiene guardados. Si ya hay sesión de baile, CountFrom es el inicio
+// guardado en ella: el tope por minuto de SaveDanceSession se calcula desde ahí. Sin asistencia devuelve (nil, nil).
+func (r *EventRepository) GetDanceArrival(ctx context.Context, userID, eventID string) (*domain.DanceArrival, error) {
+	var arrival domain.DanceArrival
 	err := r.db.QueryRowContext(ctx, `
-		SELECT COALESCE(ds.start_time, `+danceCountingStartSQL+`), COALESCE(ds.steps_count, 0)
+		SELECT a.confirmed_at, COALESCE(ds.start_time, `+danceCountingStartSQL+`), COALESCE(ds.steps_count, 0)
 		FROM event_attendance a
 		JOIN events e ON e.id = a.event_id
 		LEFT JOIN dance_sessions ds ON ds.user_id = a.user_id AND ds.event_id = a.event_id
 		WHERE a.user_id = $1::uuid AND a.event_id = $2::uuid`,
 		uuidArg(userID), uuidArg(eventID),
-	).Scan(&start, &steps)
+	).Scan(&arrival.ArrivedAt, &arrival.CountFrom, &arrival.Steps)
 	if err == sql.ErrNoRows {
-		return nil, 0, nil
+		return nil, nil
 	}
 	if err != nil {
-		return nil, 0, fmt.Errorf("reading dance arrival: %w", err)
+		return nil, fmt.Errorf("reading dance arrival: %w", err)
 	}
-	return &start, steps, nil
+	return &arrival, nil
 }
 
 // GetTodayGoingEvent devuelve el evento del día de hoy (en hora real -03:00) o actualmente en curso

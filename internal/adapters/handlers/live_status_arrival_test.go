@@ -19,8 +19,7 @@ type arrivalEventService struct {
 	ports.EventService
 	atVenue    *domain.Event
 	today      *domain.Event
-	arrivedAt  *time.Time
-	savedSteps int
+	arrival    *domain.DanceArrival
 	arrivalErr error
 	asked      []string
 }
@@ -39,9 +38,9 @@ func (s *arrivalEventService) GetTodayGoingEvent(context.Context, string) (*doma
 	return s.today, nil
 }
 
-func (s *arrivalEventService) GetDanceArrival(_ context.Context, userID, eventID string) (*time.Time, int, error) {
+func (s *arrivalEventService) GetDanceArrival(_ context.Context, userID, eventID string) (*domain.DanceArrival, error) {
 	s.asked = append(s.asked, userID+"/"+eventID)
-	return s.arrivedAt, s.savedSteps, s.arrivalErr
+	return s.arrival, s.arrivalErr
 }
 
 func liveStatus(t *testing.T, svc ports.EventService) map[string]interface{} {
@@ -56,10 +55,12 @@ func liveStatus(t *testing.T, svc ports.EventService) map[string]interface{} {
 
 func TestLiveStatusAtVenueSendsArrival(t *testing.T) {
 	arrived := time.Date(2026, 12, 6, 20, 51, 57, 0, time.FixedZone("UY", -3*3600))
-	svc := &arrivalEventService{atVenue: &domain.Event{ID: "party"}, arrivedAt: &arrived, savedSteps: 999}
+	svc := &arrivalEventService{atVenue: &domain.Event{ID: "party"}, arrival: &domain.DanceArrival{
+		ArrivedAt: arrived, CountFrom: arrived.Add(-ports.DanceArrivalLookback), Steps: 999,
+	}}
 	body := liveStatus(t, svc)
-	if body["arrivedAt"] != "2026-12-06T23:51:57Z" {
-		t.Fatalf("arrivedAt = %v", body["arrivedAt"])
+	if body["arrivedAt"] != "2026-12-06T23:51:57Z" || body["countFrom"] != "2026-12-06T22:51:57Z" {
+		t.Fatalf("arrivedAt = %v, countFrom = %v", body["arrivedAt"], body["countFrom"])
 	}
 	// En el lugar, los pasos son los que devolvió live-status (no los de la consulta de llegada).
 	if body["userSteps"] != float64(120) || body["isAtVenue"] != true {
@@ -72,12 +73,14 @@ func TestLiveStatusAtVenueSendsArrival(t *testing.T) {
 
 func TestLiveStatusAwayAfterArrivingSendsArrivalAndSavedSteps(t *testing.T) {
 	arrived := time.Date(2026, 12, 6, 23, 51, 57, 0, time.UTC)
-	svc := &arrivalEventService{today: &domain.Event{ID: "party"}, arrivedAt: &arrived, savedSteps: 10715}
+	svc := &arrivalEventService{today: &domain.Event{ID: "party"}, arrival: &domain.DanceArrival{
+		ArrivedAt: arrived, CountFrom: time.Date(2026, 12, 6, 19, 0, 0, 0, time.UTC), Steps: 10715,
+	}}
 	body := liveStatus(t, svc)
 	if body["isAtVenue"] != false || body["attendanceConfirmed"] != false {
 		t.Fatalf("afuera no puede quedar en el lugar: %+v", body)
 	}
-	if body["arrivedAt"] != "2026-12-06T23:51:57Z" || body["userSteps"] != float64(10715) {
+	if body["arrivedAt"] != "2026-12-06T23:51:57Z" || body["countFrom"] != "2026-12-06T19:00:00Z" || body["userSteps"] != float64(10715) {
 		t.Fatalf("falta la llegada o los pasos guardados: %+v", body)
 	}
 }
@@ -88,7 +91,7 @@ func TestLiveStatusAwayWithoutArrivingHasNoArrival(t *testing.T) {
 		"falla la base": {today: &domain.Event{ID: "party"}, arrivalErr: sql.ErrConnDone},
 	} {
 		body := liveStatus(t, svc)
-		if body["arrivedAt"] != nil || body["userSteps"] != float64(0) {
+		if body["arrivedAt"] != nil || body["countFrom"] != nil || body["userSteps"] != float64(0) {
 			t.Fatalf("%s: %+v", name, body)
 		}
 	}

@@ -141,6 +141,12 @@ const (
 // una geocerca de 200 m te daba por afuera y no se recuperaban los pasos que el teléfono ya había contado.
 const DanceVenueReturnMarginMeters = 150
 
+// DanceArrivalLookback: cuánto antes de la confirmación por geocerca pueden empezar a contar los pasos. Quien llega
+// con la app cerrada (iOS la frena con el teléfono bloqueado) recién queda confirmado cuando la abre: sin este margen
+// se perdía todo lo que bailó hasta ese momento. Nunca antes del inicio de la fiesta. La app de iOS lo afina con el
+// historial de movimiento (fin del último tramo en vehículo) dentro de esta ventana; Android y la web la usan entera.
+const DanceArrivalLookback = 60 * time.Minute
+
 // DanceSyncGraceAfterEnd: hasta cuánto después del fin de la fiesta (end_date, o inicio + 15 h como live-status) se
 // aceptan pasos. Cubre syncs en vuelo y la puesta al día al reabrir la app; después, los pasos se rechazan.
 const DanceSyncGraceAfterEnd = 2 * time.Hour

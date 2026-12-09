@@ -1,5 +1,11 @@
 package postgres
 
+import (
+	"strconv"
+
+	"root-backend-service/internal/core/ports"
+)
+
 // Fragmentos de SQL que comparten live-status y el sync de pasos para hablar de la misma ventana de la fiesta.
 // Todos esperan la fiesta con alias `e` (events). Los esquemas `badges_test_%` de los tests guardan las fechas
 // como instantes reales; en producción `events.date` es la hora local nominal de Montevideo.
@@ -8,9 +14,11 @@ package postgres
 const danceEventStartSQL = `(CASE WHEN current_schema() LIKE 'badges_test_%' THEN e.date ELSE e.date AT TIME ZONE 'America/Montevideo' END)`
 
 // danceCountingStartSQL es desde cuándo cuentan los pasos de alguien: su llegada (la primera vez que live-status lo
-// confirmó en la geocerca, `a.confirmed_at`) o el inicio de la fiesta si llegó antes. Sin asistencia (`a` nulo), el
-// inicio. Espera `event_attendance` con alias `a` (LEFT JOIN).
-const danceCountingStartSQL = `GREATEST(` + danceEventStartSQL + `, COALESCE(a.confirmed_at, '-infinity'::timestamptz))`
+// confirmó en la geocerca, `a.confirmed_at`) menos ports.DanceArrivalLookback, porque quien llega con la app cerrada
+// queda confirmado recién al abrirla. Nunca antes del inicio de la fiesta. Sin asistencia (`a` nulo), el inicio.
+// Espera `event_attendance` con alias `a` (LEFT JOIN).
+var danceCountingStartSQL = `GREATEST(` + danceEventStartSQL + `, COALESCE(a.confirmed_at - INTERVAL '` +
+	strconv.Itoa(int(ports.DanceArrivalLookback.Seconds())) + ` seconds', '-infinity'::timestamptz))`
 
 // danceWindowOpenSQL dice si la fiesta todavía acepta pasos: hasta su fin (end_date, o inicio + 15 h, igual que
 // live-status) más el margen `$graceParam` (un interval). `graceParam` es el número de parámetro, por ejemplo "$9".
