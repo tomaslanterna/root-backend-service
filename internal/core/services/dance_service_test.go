@@ -125,6 +125,9 @@ func (f *fakeEventRepoForDance) GetFeaturedEvents(ctx context.Context, country s
 func (f *fakeEventRepoForDance) GetEvents(ctx context.Context, filter domain.EventFilter, currentUserID string) ([]domain.Event, int, error) {
 	return nil, 0, nil
 }
+func (f *fakeEventRepoForDance) GetEventZones(context.Context, string) ([]domain.EventZone, error) {
+	return nil, nil
+}
 func (f *fakeEventRepoForDance) RSVPEvent(ctx context.Context, userID, eventID, status string) (int, int, string, error) {
 	return 0, 0, "", nil
 }

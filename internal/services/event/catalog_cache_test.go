@@ -20,6 +20,7 @@ type catalogRepo struct {
 	listCalls     atomic.Int32
 	featuredCalls atomic.Int32
 	rsvpCalls     atomic.Int32
+	zoneCalls     atomic.Int32
 	gate          chan struct{} // si no es nil, GetEvents espera a que se cierre
 	listErr       error
 
@@ -78,6 +79,11 @@ func (r *catalogRepo) GetFeaturedEvents(context.Context, string) ([]domain.Event
 	events := make([]domain.Event, len(r.events))
 	copy(events, r.events)
 	return events, nil
+}
+
+func (r *catalogRepo) GetEventZones(_ context.Context, country string) ([]domain.EventZone, error) {
+	r.zoneCalls.Add(1)
+	return []domain.EventZone{{Name: "zona " + country, Count: 1}}, nil
 }
 
 func (r *catalogRepo) GetUserRSVPs(_ context.Context, userID string, eventIDs []string) (map[string]string, error) {
@@ -313,13 +319,32 @@ func TestCatalogCacheBoundsItsEntries(t *testing.T) {
 	}
 }
 
+func TestEventZonesAreCachedPerCountry(t *testing.T) {
+	repo := newCatalogRepo()
+	svc, _ := cachedService(repo, 20*time.Second)
+	ctx := context.Background()
+	for _, country := range []string{"UY", "AR", "UY", "AR"} {
+		zones, err := svc.GetEventZones(ctx, country)
+		if err != nil || len(zones) != 1 || zones[0].Name != "zona "+country {
+			t.Fatalf("%s: %+v %v", country, zones, err)
+		}
+	}
+	if calls := repo.zoneCalls.Load(); calls != 2 {
+		t.Fatalf("una consulta por país, hubo %d", calls)
+	}
+	svc.catalog.invalidate()
+	if _, err := svc.GetEventZones(ctx, "UY"); err != nil || repo.zoneCalls.Load() != 3 {
+		t.Fatalf("al invalidar el catálogo se vuelven a pedir: %v, %d", err, repo.zoneCalls.Load())
+	}
+}
+
 func TestEventsCacheKeyCoversEveryFilter(t *testing.T) {
 	price, other := 100.0, 200.0
 	free := true
 	start := time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
 	base := domain.EventFilter{Limit: 12}
 	variants := []domain.EventFilter{
-		{Limit: 12, Genre: "techno"}, {Limit: 12, Location: "UY"}, {Limit: 12, Query: "fiesta"},
+		{Limit: 12, Genre: "techno"}, {Limit: 12, Location: "UY"}, {Limit: 12, Country: "UY"}, {Limit: 12, Country: "AR"}, {Limit: 12, Zone: "UY"}, {Limit: 12, Query: "fiesta"},
 		{Limit: 12, MinPrice: &price}, {Limit: 12, MaxPrice: &other}, {Limit: 12, IsFree: &free},
 		{Limit: 12, StartDate: &start}, {Limit: 12, EndDate: &start}, {Limit: 12, FeaturedOnly: &free},
 		{Limit: 24}, {Limit: 12, Offset: 12},

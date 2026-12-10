@@ -27,6 +27,8 @@ const catalogLoadTimeout = 10 * time.Second
 type catalogPage struct {
 	events []domain.Event
 	total  int
+	// zones solo viene en la entrada de GetEventZones.
+	zones []domain.EventZone
 }
 
 type catalogEntry struct {
@@ -133,8 +135,8 @@ func (c *catalogCache) invalidate() {
 
 // eventsCacheKey identifica una consulta de GET /v1/events: todos los filtros y la paginación.
 func eventsCacheKey(filter domain.EventFilter) string {
-	return fmt.Sprintf("events|g=%q|l=%q|q=%q|min=%s|max=%s|free=%s|from=%s|to=%s|feat=%s|limit=%d|offset=%d",
-		filter.Genre, filter.Location, filter.Query,
+	return fmt.Sprintf("events|c=%q|z=%q|g=%q|l=%q|q=%q|min=%s|max=%s|free=%s|from=%s|to=%s|feat=%s|limit=%d|offset=%d",
+		filter.Country, filter.Zone, filter.Genre, filter.Location, filter.Query,
 		optionalFloat(filter.MinPrice), optionalFloat(filter.MaxPrice), optionalBool(filter.IsFree),
 		optionalTime(filter.StartDate), optionalTime(filter.EndDate), optionalBool(filter.FeaturedOnly),
 		filter.Limit, filter.Offset)
@@ -142,6 +144,10 @@ func eventsCacheKey(filter domain.EventFilter) string {
 
 func featuredCacheKey(country string) string {
 	return fmt.Sprintf("featured|c=%q", country)
+}
+
+func zonesCacheKey(country string) string {
+	return fmt.Sprintf("zones|c=%q", country)
 }
 
 func optionalFloat(v *float64) string {

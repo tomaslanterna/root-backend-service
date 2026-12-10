@@ -118,6 +118,32 @@ func parsePagination(r *http.Request, defaultLimit int) (int, int, error) {
 	return limit, offset, nil
 }
 
+// eventCountry lee ?country= (UY o AR). Sin él vale Uruguay: las apps y copias guardadas que todavía no lo mandan
+// siguen viendo lo mismo. Responde 400 y devuelve false si no es un país con eventos.
+func eventCountry(w http.ResponseWriter, r *http.Request) (string, bool) {
+	country, ok := domain.ParseEventCountry(r.URL.Query().Get("country"))
+	if !ok {
+		respondWithError(w, http.StatusBadRequest, "country debe ser UY o AR")
+	}
+	return country, ok
+}
+
+// GetEventFilters: GET /v1/events/filters?country=AR. Las zonas con eventos próximos en ese país, para el filtro de
+// ubicación. Cada name se manda tal cual en GET /v1/events?zone=.
+func (h *EventHandler) GetEventFilters(w http.ResponseWriter, r *http.Request) {
+	country, ok := eventCountry(w, r)
+	if !ok {
+		return
+	}
+	zones, err := h.eventService.GetEventZones(r.Context(), country)
+	if err != nil {
+		log.Printf("Error getting event zones for %s: %v", country, err)
+		respondWithError(w, http.StatusInternalServerError, "Error obteniendo los filtros")
+		return
+	}
+	respondWithJSON(w, http.StatusOK, map[string]interface{}{"country": country, "zones": zones})
+}
+
 func (h *EventHandler) GetEvents(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	limit, offset, err := parsePagination(r, defaultEventPageSize)
@@ -126,7 +152,14 @@ func (h *EventHandler) GetEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	country, ok := eventCountry(w, r)
+	if !ok {
+		return
+	}
+
 	filter := domain.EventFilter{
+		Country:  country,
+		Zone:     strings.TrimSpace(query.Get("zone")),
 		Genre:    strings.TrimSpace(query.Get("genre")),
 		Location: strings.TrimSpace(query.Get("location")),
 		Query:    strings.TrimSpace(query.Get("query")),
@@ -185,7 +218,11 @@ func (h *EventHandler) GetEvents(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *EventHandler) GetFeaturedEvents(w http.ResponseWriter, r *http.Request) {
-	events, err := h.eventService.GetFeaturedEvents(r.Context(), strings.TrimSpace(r.URL.Query().Get("country")))
+	country, ok := eventCountry(w, r)
+	if !ok {
+		return
+	}
+	events, err := h.eventService.GetFeaturedEvents(r.Context(), country)
 	if err != nil {
 		respondWithError(w, http.StatusInternalServerError, "Error obteniendo eventos destacados")
 		return

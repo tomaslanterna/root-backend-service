@@ -222,7 +222,7 @@ func submissionPushData(id string, extra map[string]string) map[string]string {
 // Publish crea el evento. Decisiones: events.date guarda la hora de Montevideo sin zona (como el resto de los eventos
 // y como lo lee el front); el lugar va en
 // location y la dirección en la descripción; producer_id queda vacío (no se le da al remitente el rango de
-// organizador sin verificarlo); el país es el del remitente o UY.
+// organizador sin verificarlo); el país es el del remitente si es uno con eventos (UY o AR); si no, UY.
 func (r *EventSubmissionRepository) Publish(ctx context.Context, submissionID, adminID string) (string, error) {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -249,7 +249,7 @@ func (r *EventSubmissionRepository) Publish(ctx context.Context, submissionID, a
 	if err := tx.QueryRowContext(ctx, `INSERT INTO events (title, date, location, country, cinematic_banner_url, description,
  lineup, genre, ticket_url, is_featured, created_at)
  VALUES ($1, ($2::timestamptz AT TIME ZONE 'America/Montevideo'), $3,
-  COALESCE((SELECT NULLIF(TRIM(country), '') FROM users WHERE id = $4::uuid), 'UY'), $5, $6, $7, $8, $9, FALSE, NOW())
+  COALESCE((SELECT UPPER(TRIM(country)) FROM users WHERE id = $4::uuid AND UPPER(TRIM(country)) IN ('UY', 'AR')), 'UY'), $5, $6, $7, $8, $9, FALSE, NOW())
  RETURNING id::text`, s.name, s.startsAt, s.venue, s.userID, s.flyer, "Dirección: "+s.address, pq.Array(lineup), genre, ticketURL).Scan(&eventID); err != nil {
 		return "", fmt.Errorf("creating event from submission: %w", err)
 	}

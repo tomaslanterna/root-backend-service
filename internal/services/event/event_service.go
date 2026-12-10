@@ -96,6 +96,21 @@ func (s *EventService) GetEvents(ctx context.Context, filter domain.EventFilter,
 	return events, page.total, nil
 }
 
+// GetEventZones sale de la misma caché que el catálogo: las zonas cambian cuando cambian los eventos.
+func (s *EventService) GetEventZones(ctx context.Context, country string) ([]domain.EventZone, error) {
+	if s.catalog == nil {
+		return s.eventRepo.GetEventZones(ctx, country)
+	}
+	page, err := s.catalog.get(ctx, zonesCacheKey(country), func(ctx context.Context) (catalogPage, error) {
+		zones, err := s.eventRepo.GetEventZones(ctx, country)
+		return catalogPage{zones: zones}, err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return page.zones, nil
+}
+
 // applyUserRSVPs completa userRsvp de quien pide (events ya es una copia propia del pedido).
 func (s *EventService) applyUserRSVPs(ctx context.Context, events []domain.Event, userID string) error {
 	if userID == "" || len(events) == 0 {
@@ -270,7 +285,8 @@ func (s *EventService) BulkCreateFromCSV(ctx context.Context, file io.Reader) (i
 			continue // Omitir si faltan los campos básicos
 		}
 
-		// Fecha_Hora;Nombre;Nombre del lugar;Latitud;Longitud;descripcion;bannerImage
+		// Fecha_Hora,Nombre,Nombre del lugar,Latitud,Longitud,descripcion,bannerImage,Pais,Zona
+		// Pais (UY o AR) y Zona (la opción del filtro de ubicación) son opcionales.
 		dateStr := strings.TrimSpace(record[0])
 		title := strings.TrimSpace(record[1])
 		location := strings.TrimSpace(record[2])
@@ -286,6 +302,14 @@ func (s *EventService) BulkCreateFromCSV(ctx context.Context, file io.Reader) (i
 			banner = strings.TrimSpace(record[6])
 		}
 
+		countryStr, zone := "", ""
+		if len(record) > 7 {
+			countryStr = record[7]
+		}
+		if len(record) > 8 {
+			zone = strings.TrimSpace(record[8])
+		}
+
 		// Remover posibles comillas dobles de la exportacion
 		desc = strings.Trim(desc, "\"")
 		banner = strings.Trim(banner, "\"")
@@ -294,6 +318,17 @@ func (s *EventService) BulkCreateFromCSV(ctx context.Context, file io.Reader) (i
 		if err != nil {
 			log.Printf("Invalid date %s for event %s, skipping", dateStr, title)
 			continue
+		}
+
+		// Un país desconocido no se carga: caería en el listado del país equivocado.
+		country, ok := domain.ParseEventCountry(countryStr)
+		if !ok {
+			log.Printf("Invalid country %q for event %s, skipping", countryStr, title)
+			continue
+		}
+		var department *string
+		if zone != "" {
+			department = &zone
 		}
 
 		var lat, lng *float64
@@ -315,6 +350,8 @@ func (s *EventService) BulkCreateFromCSV(ctx context.Context, file io.Reader) (i
 			Title:              title,
 			Date:               parsedDate,
 			Location:           location,
+			Country:            &country,
+			Department:         department,
 			Latitude:           lat,
 			Longitude:          lng,
 			Description:        desc,

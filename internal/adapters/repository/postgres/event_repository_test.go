@@ -65,6 +65,10 @@ func (c *eventTestConn) QueryContext(_ context.Context, query string, _ []driver
 		return newEventTestRows([]string{"event_id", "status"}, []driver.Value{"11111111-1111-1111-1111-111111111111", "going"}), nil
 	case strings.Contains(normalized, "SELECT EXISTS(SELECT 1 FROM events"):
 		return newEventTestRows([]string{"exists"}, []driver.Value{true}), nil
+	case strings.HasPrefix(normalized, "SELECT TRIM(e.department) AS zone"):
+		rows := newEventTestRows([]string{"zone", "total"}, []driver.Value{"Punta del Este", int64(67)})
+		rows.values = append(rows.values, []driver.Value{"Montevideo", int64(16)})
+		return rows, nil
 	case strings.HasPrefix(normalized, "SELECT COUNT(*) FROM events e"):
 		return newEventTestRows([]string{"count"}, []driver.Value{int64(3)}), nil
 	case strings.HasPrefix(normalized, "SELECT COUNT(*) FROM event_rsvps r"):
@@ -166,6 +170,52 @@ func TestBuildEventWhereCombinesFiltersAndAlwaysExcludesPastEvents(t *testing.T)
 	}
 	if len(args) != 7 {
 		t.Fatalf("expected 7 arguments, got %d", len(args))
+	}
+}
+
+func TestBuildEventWhereFiltersByCountryAndExactZone(t *testing.T) {
+	where, args := buildEventWhere(domain.EventFilter{Country: "AR", Zone: "Córdoba", Query: "techno"}, 2)
+	for _, expected := range []string{
+		// Sin país cargado cuenta como Uruguay.
+		"COALESCE(NULLIF(UPPER(TRIM(e.country)), ''), 'UY') = $2", "TRIM(e.department) = $3", "e.title ILIKE $4",
+	} {
+		if !strings.Contains(where, expected) {
+			t.Fatalf("expected %q in where clause: %s", expected, where)
+		}
+	}
+	if len(args) != 3 || args[0] != "AR" || args[1] != "Córdoba" {
+		t.Fatalf("unexpected arguments: %v", args)
+	}
+	if where, args := buildEventWhere(domain.EventFilter{Query: "techno"}, 1); strings.Contains(where, "e.country") || len(args) != 1 {
+		t.Fatalf("sin país no se filtra por país (búsqueda global): %s %v", where, args)
+	}
+}
+
+func TestGetFeaturedEventsFiltersByCountryInsteadOfText(t *testing.T) {
+	repository, state := newEventRepositoryForTest(t)
+	if _, err := repository.GetFeaturedEvents(context.Background(), "AR"); err != nil {
+		t.Fatal(err)
+	}
+	queries := strings.Join(state.queries, "\n")
+	if !strings.Contains(queries, "UPPER(TRIM(e.country))") || strings.Contains(queries, "e.location ILIKE") {
+		t.Fatalf("featured must filter by country: %s", queries)
+	}
+}
+
+func TestGetEventZonesGroupsUpcomingEventsOfTheCountry(t *testing.T) {
+	repository, state := newEventRepositoryForTest(t)
+	zones, err := repository.GetEventZones(context.Background(), "UY")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(zones) != 2 || zones[0] != (domain.EventZone{Name: "Punta del Este", Count: 67}) || zones[1].Name != "Montevideo" {
+		t.Fatalf("unexpected zones: %+v", zones)
+	}
+	query := strings.Join(state.queries, "\n")
+	for _, expected := range []string{"e.date + INTERVAL '12 hours') >= (NOW()", "UPPER(TRIM(e.country))", "ORDER BY total DESC, zone ASC"} {
+		if !strings.Contains(query, expected) {
+			t.Fatalf("expected %q in %s", expected, query)
+		}
 	}
 }
 

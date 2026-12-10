@@ -182,6 +182,8 @@ func NewRouter(cfg RouterConfig) http.Handler {
 		r.With(OptionalAuthMiddleware).Get("/events", cfg.EventHandler.GetEvents)
 		// Sesión opcional: con sesión, los destacados vienen ordenados según los intereses musicales.
 		r.With(OptionalAuthMiddleware).Get("/events/featured", cfg.EventHandler.GetFeaturedEvents)
+		// Opciones del filtro de ubicación de un país (zonas con eventos próximos).
+		r.Get("/events/filters", cfg.EventHandler.GetEventFilters)
 		r.With(AuthMiddleware).Get("/events/live-status", cfg.EventHandler.GetLiveEventStatus)
 		r.With(OptionalAuthMiddleware).Get("/events/{id}", cfg.EventHandler.GetEventByID)
 		r.With(AuthMiddleware).Post("/events/{id}/rsvp", cfg.EventHandler.RSVPEvent)

@@ -359,6 +359,29 @@ func TestBulkCreateFromCSVParsesRowsAndSkipsInvalidOnes(t *testing.T) {
 	}
 }
 
+func TestBulkCreateFromCSVReadsCountryAndZone(t *testing.T) {
+	csv := strings.Join([]string{
+		"Fecha_Hora,Nombre,Lugar,Latitud,Longitud,descripcion,bannerImage,Pais,Zona",
+		"2026-12-12 23:00:00,Con todo,Crobar,0,0,d,b,ar, CABA y GBA ",
+		"2026-12-12 23:00:00,Formato viejo,Club,0,0,d,b",
+		"2026-12-12 23:00:00,Sin zona,Club,0,0,d,b,UY,",
+		"2026-12-12 23:00:00,Otro país,Club,0,0,d,b,BR,Río",
+	}, "\n")
+	repo := &fakeEventRepo{}
+	n, err := NewEventService(repo, &fakeArtistRepo{}, nil, nil).BulkCreateFromCSV(context.Background(), strings.NewReader(csv))
+	if err != nil || n != 3 {
+		t.Fatalf("se esperaban 3 eventos (el de otro país se saltea): %d %v", n, err)
+	}
+	if e := repo.bulk[0]; *e.Country != "AR" || e.Department == nil || *e.Department != "CABA y GBA" {
+		t.Fatalf("país o zona mal leídos: %+v", e)
+	}
+	for _, e := range repo.bulk[1:] {
+		if *e.Country != "UY" || e.Department != nil {
+			t.Fatalf("sin país es Uruguay y sin zona queda vacía: %+v", e)
+		}
+	}
+}
+
 func TestBulkCreateFromCSVErrors(t *testing.T) {
 	svc := NewEventService(&fakeEventRepo{}, &fakeArtistRepo{}, nil, nil)
 	if _, err := svc.BulkCreateFromCSV(context.Background(), strings.NewReader("")); err == nil {
