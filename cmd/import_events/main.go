@@ -145,6 +145,7 @@ func run(ctx context.Context, cfg config) error {
 		Pages:      web,
 		Tickets:    ticketAdapter{aiservice.NewGeminiClient(apiKey)},
 		Store:      store,
+		Excluded:   eventimport.DefaultExcluded,
 		Options:    eventimport.Options{DryRun: dryRun, AllowNoFlyer: cfg.allowNoFlyer, AllowNoCoords: cfg.allowNoCoords, Max: maxCreate},
 	}
 	if !cfg.noSearch {

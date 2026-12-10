@@ -65,6 +65,7 @@ type Importer struct {
 	Uploader   Uploader
 	Tickets    Tickets
 	Store      Store
+	Excluded   []Exclusion // events deleted on purpose: never created again
 	Options    Options
 	Now        func() time.Time
 
@@ -99,6 +100,11 @@ func (i *Importer) Run(ctx context.Context, w Window) ([]Result, error) {
 			if u = cleanURL(u); u != "" {
 				stored[u] = true
 			}
+		}
+	}
+	for _, x := range i.Excluded {
+		for _, u := range x.URLs {
+			stored[u] = true // not even read
 		}
 	}
 	known := func(u string) bool { return stored[cleanURL(u)] }
@@ -147,6 +153,15 @@ func (i *Importer) Run(ctx context.Context, w Window) ([]Result, error) {
 		res := Result{Title: it.ev.Title, Date: it.ev.StartsAt, Venue: it.ev.VenueName}
 		if i.Options.Max > 0 && created >= i.Options.Max {
 			res.Reason = "límite de eventos por corrida"
+			results = append(results, res)
+			continue
+		}
+		var read []string
+		for _, p := range it.read {
+			read = append(read, p.FinalURL)
+		}
+		if x := exclusionFor(i.Excluded, it.ev, read...); x != nil {
+			res.Reason = x.reason()
 			results = append(results, res)
 			continue
 		}
@@ -234,6 +249,11 @@ func (i *Importer) process(ctx context.Context, it *item, venues map[string]Know
 	}
 	if len(pages) == 0 {
 		return "", "", "", fmt.Errorf("sin página verificable del evento")
+	}
+	for _, p := range pages {
+		if x := exclusionFor(i.Excluded, ev, p.FinalURL); x != nil {
+			return "", "", "", errors.New(x.reason())
+		}
 	}
 	out.SourceURL = cleanURL(pages[0].FinalURL)
 	if dup, with := Duplicate(ev, out.SourceURL, existing); dup {
