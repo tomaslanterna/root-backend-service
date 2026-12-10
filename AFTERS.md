@@ -127,7 +127,7 @@ EventSubmission = { id, name, startsAt, venueName, venueAddress, flyerUrl, ticke
 |---|---|---|
 | `GET /events/:id` | opcional | El evento suma `afters: {total, preview: AfterSummary[] (máx 3), viewerAfterIds}` en la **misma consulta SQL** del detalle (subconsulta), sin otro request y sin N+1 |
 | `GET /events/:id/afters?limit&offset` | opcional | `{data: AfterSummary[], meta:{total,limit,offset,hasMore}}`; 404 `event_not_found` |
-| `GET /afters?from&until&zone&limit&offset` | opcional | Próximos o en curso que se solapan con `[from, until]` (`from` = ahora por defecto), `zone` por substring sin mayúsculas, orden `startsAt` ASC, `limit` 20 por defecto y 50 como máximo |
+| `GET /afters?from&until&zone&country&limit&offset` | opcional | Próximos o en curso que se solapan con `[from, until]` (`from` = ahora por defecto), `zone` por substring sin mayúsculas, `country` (`UY` o `AR`; sin él vale `UY`; otro valor, 400) según el país del evento o, sin evento, el del perfil del host, orden `startsAt` ASC, `limit` 20 por defecto y 50 como máximo |
 | `GET /afters/:id` | JWT opcional (con sesión, +18) | `AfterDetail`. Archivado u oculto: 404 `not_found` (el host sí lo ve, con su `status`). Eliminado: 404 para todos |
 | `POST /afters/cover` (multipart `image`) | **[KYC]** | `{key, url}`; ≤ 8 MB; JPG, PNG o WebP detectado por el contenido; clave `afters/<userId>/<ts>.<ext>` |
 | `POST /afters` | **[KYC]** | `201 AfterDetail` |
@@ -202,7 +202,7 @@ EventSubmission = { id, name, startsAt, venueName, venueAddress, flyerUrl, ticke
 
 `POST /event-submissions`:
 
-- Body: `{name(1-120), startsAt, venueName(1-120), venueAddress(1-200), flyerKey, ticketUrl?(https), lineup?(≤300, texto o lista de textos), genres[](≤5), submitterRole, contact(1-120), rightsConfirmed: true}`.
+- Body: `{name(1-120), startsAt, venueName(1-120), venueAddress(1-200), country?(UY o AR), flyerKey, ticketUrl?(https), lineup?(≤300, texto o lista de textos), genres[](≤5), submitterRole, contact(1-120), rightsConfirmed: true}`.
 - `startsAt` puede ir desde una hora atrás hasta un año adelante.
 - `flyerKey` tiene que estar bajo `event-submissions/<tu userId>/`.
 
@@ -228,7 +228,7 @@ Cómo publicar crea el evento (**decisiones**):
 | `lineup` | el texto separado por `,` `/` `;` o saltos de línea |
 | `genre` | los géneros unidos por coma (≤ 100) |
 | `ticket_url` | `ticketUrl` |
-| `country` | el del remitente, o `UY` |
+| `country` | el que se eligió en el envío; si no vino (apps anteriores), el del remitente si es `UY` o `AR`; si no, `UY` |
 | `producer_id` | vacío: no se le da al remitente el rango de organizador (ni los afters oficiales) sin verificarlo. Un ADMIN lo puede cargar después |
 
 No se crean filas en `event_artists`.

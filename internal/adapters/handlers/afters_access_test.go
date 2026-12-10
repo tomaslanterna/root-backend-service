@@ -37,6 +37,13 @@ type afterServiceFake struct {
 	ports.AfterService
 	calls        int
 	detailViewer *string
+	listFilter   domain.AfterFilter
+}
+
+func (f *afterServiceFake) List(_ context.Context, filter domain.AfterFilter, _ string) (domain.AfterPage, error) {
+	f.calls++
+	f.listFilter = filter
+	return domain.AfterPage{Data: []domain.AfterSummary{}}, nil
 }
 
 func (f *afterServiceFake) Detail(_ context.Context, _ string, viewerID string) (*domain.AfterDetail, error) {
@@ -307,5 +314,21 @@ func TestPatchFieldDistinguishesNullFromMissing(t *testing.T) {
 	}
 	if !body.Price.Set || body.Price.Value == nil || string(*body.Price.Value) != "500" || *body.Notice.Value != "hola" {
 		t.Fatalf("price as number and notice: %+v", body)
+	}
+}
+
+// Los afters se listan por país como los eventos: sin ?country= vale Uruguay y solo se aceptan UY y AR.
+func TestAftersListCountry(t *testing.T) {
+	for query, want := range map[string]string{"": "UY", "?country=ar": "AR", "?country=UY": "UY"} {
+		afters := &afterServiceFake{}
+		rec := doRequest(t, newAftersTestRouter(afters, &submissionServiceFake{}), http.MethodGet, "/v1/afters"+query, "", false)
+		if rec.Code != http.StatusOK || afters.listFilter.Country != want {
+			t.Fatalf("%q: %d, country %q (want %q)", query, rec.Code, afters.listFilter.Country, want)
+		}
+	}
+	afters := &afterServiceFake{}
+	rec := doRequest(t, newAftersTestRouter(afters, &submissionServiceFake{}), http.MethodGet, "/v1/afters?country=BR", "", false)
+	if rec.Code != http.StatusBadRequest || decodeAPIError(t, rec).Code != "invalid_request" || afters.calls != 0 {
+		t.Fatalf("unknown country: %d %s", rec.Code, rec.Body.String())
 	}
 }

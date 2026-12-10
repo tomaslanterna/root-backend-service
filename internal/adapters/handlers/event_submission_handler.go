@@ -84,6 +84,7 @@ func (h *EventSubmissionHandler) Create(w http.ResponseWriter, r *http.Request) 
 		StartsAt        *time.Time  `json:"startsAt"`
 		VenueName       string      `json:"venueName"`
 		VenueAddress    string      `json:"venueAddress"`
+		Country         string      `json:"country"`
 		FlyerKey        string      `json:"flyerKey"`
 		TicketURL       *string     `json:"ticketUrl"`
 		Lineup          lineupField `json:"lineup"`
@@ -96,7 +97,7 @@ func (h *EventSubmissionHandler) Create(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	input := domain.EventSubmissionInput{
-		Name: body.Name, VenueName: body.VenueName, VenueAddress: body.VenueAddress, FlyerKey: body.FlyerKey,
+		Name: body.Name, VenueName: body.VenueName, VenueAddress: body.VenueAddress, Country: body.Country, FlyerKey: body.FlyerKey,
 		TicketURL: body.TicketURL, Lineup: body.Lineup.value, Genres: body.Genres, SubmitterRole: body.SubmitterRole,
 		Contact: body.Contact, RightsConfirmed: body.RightsConfirmed,
 	}

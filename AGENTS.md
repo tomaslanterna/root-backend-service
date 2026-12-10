@@ -61,4 +61,5 @@ The application is built with **Go (Golang)**.
   - **Filtro de ubicación:** `GET /v1/events/filters?country=AR` → `{"country":"AR","zones":[{"name","count"}]}`, las zonas (`events.department`) con eventos próximos, de más a menos. Cada `name` se manda tal cual en `GET /v1/events?zone=` (coincidencia exacta). `location=` sigue siendo la búsqueda de texto suelto. Los eventos sin zona salen en el listado pero no en los filtros.
   - **Argentina:** `events.department` guarda la zona que se muestra ("CABA y GBA", "Mar del Plata", "Córdoba"), no la provincia.
   - **CSV (`POST /v1/events/bulk-csv`):** dos columnas opcionales al final, `Pais` (UY o AR; vacío = UY; otro país saltea la fila) y `Zona`.
-  - **Eventos enviados por usuarios:** toman el país de quien los manda solo si es UY o AR; si no, UY.
+  - **Eventos enviados por usuarios:** `event_submissions.country` es el país que se eligió en el formulario (migración 00007). Si no vino (apps anteriores), al publicar se usa el de quien lo manda si es UY o AR; si no, UY.
+  - **Afters:** `GET /v1/afters?country=UY|AR` (sin él, Uruguay) filtra por el país del evento; un after sin evento usa el del perfil del host si es UY o AR; si no, UY.

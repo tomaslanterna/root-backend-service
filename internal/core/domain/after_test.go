@@ -189,10 +189,18 @@ func TestNormalizeSubmission(t *testing.T) {
 	if got, err := NormalizeSubmission(valid, user, now); err != nil || got.SubmitterRole != SubmitterOrganizer {
 		t.Fatalf("valid submission: %+v %v", got, err)
 	}
+	for sent, want := range map[string]string{"": "", "ar": CountryArgentina, " UY ": CountryUruguay} {
+		in := valid
+		in.Country = sent
+		if got, err := NormalizeSubmission(in, user, now); err != nil || got.Country != want {
+			t.Fatalf("country %q: %q %v", sent, got.Country, err)
+		}
+	}
 	for name, mutate := range map[string]func(*EventSubmissionInput){
 		"sin derechos":   func(in *EventSubmissionInput) { in.RightsConfirmed = false },
 		"flyer ajeno":    func(in *EventSubmissionInput) { in.FlyerKey = "event-submissions/otro/1.jpg" },
 		"rol inválido":   func(in *EventSubmissionInput) { in.SubmitterRole = "dj" },
+		"país inválido":  func(in *EventSubmissionInput) { in.Country = "BR" },
 		"pasado":         func(in *EventSubmissionInput) { in.StartsAt = now.Add(-48 * time.Hour) },
 		"ticket http":    func(in *EventSubmissionInput) { in.TicketURL = ptr("http://x.example") },
 		"sin contacto":   func(in *EventSubmissionInput) { in.Contact = " " },
