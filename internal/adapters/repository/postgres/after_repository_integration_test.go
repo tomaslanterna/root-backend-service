@@ -111,6 +111,10 @@ func TestAftersPostgresIntegration(t *testing.T) {
 			t.Fatalf("submissions schema (run %d): %v", i, err)
 		}
 	}
+	// Migración 00007 (país de los eventos enviados).
+	if _, err := db.ExecContext(ctx, `ALTER TABLE event_submissions ADD COLUMN IF NOT EXISTS country TEXT CHECK (country IN ('UY', 'AR'))`); err != nil {
+		t.Fatal(err)
+	}
 	if ready, err := r.SchemaReady(ctx); err != nil || !ready {
 		t.Fatalf("schema ready: %v %v", ready, err)
 	}
@@ -395,6 +399,43 @@ func TestAftersPostgresIntegration(t *testing.T) {
 	if zoned, _ := r.List(ctx, domain.AfterFilter{From: time.Now(), Zone: "vieja", Limit: 50}, guest); zoned.Meta.Total != 1 || zoned.Data[0].ID != freeAfter {
 		t.Fatalf("zone filter: %+v", zoned.Meta)
 	}
+	// País: el del evento; sin evento, el del perfil del host; sin dato, Uruguay.
+	inCountry := func(country string) bool {
+		t.Helper()
+		page, err := r.List(ctx, domain.AfterFilter{From: time.Now(), Zone: "vieja", Country: country, Limit: 50}, guest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return page.Meta.Total == 1
+	}
+	var afterEvent sql.NullString
+	if err := db.QueryRowContext(ctx, `SELECT event_id FROM afters WHERE id = $1`, freeAfter).Scan(&afterEvent); err != nil {
+		t.Fatal(err)
+	}
+	countryEvent := uuid.NewString()
+	mustExec(`INSERT INTO events(id, title, date) VALUES($1, 'Fiesta por país', NOW())`, countryEvent)
+	mustExec(`UPDATE afters SET event_id = $2 WHERE id = $1`, freeAfter, countryEvent)
+	for _, c := range []struct {
+		event, host interface{}
+		want        string
+	}{{"AR", "UY", "AR"}, {" ar ", nil, "AR"}, {"UY", "AR", "UY"}, {nil, "AR", "UY"}, {"", nil, "UY"}} {
+		mustExec(`UPDATE events SET country = $2 WHERE id = $1`, countryEvent, c.event)
+		mustExec(`UPDATE users SET country = $2 WHERE id = $1`, host, c.host)
+		if inCountry("UY") != (c.want == "UY") || inCountry("AR") != (c.want == "AR") {
+			t.Fatalf("after of an event in %v should be listed only in %s", c.event, c.want)
+		}
+	}
+	mustExec(`UPDATE afters SET event_id = NULL WHERE id = $1`, freeAfter)
+	for _, c := range []struct {
+		host interface{}
+		want string
+	}{{"AR", "AR"}, {"UY", "UY"}, {"BR", "UY"}, {nil, "UY"}} {
+		mustExec(`UPDATE users SET country = $2 WHERE id = $1`, host, c.host)
+		if inCountry("UY") != (c.want == "UY") || inCountry("AR") != (c.want == "AR") {
+			t.Fatalf("after without event of a host from %v should be listed only in %s", c.host, c.want)
+		}
+	}
+	mustExec(`UPDATE afters SET event_id = $2 WHERE id = $1`, freeAfter, afterEvent)
 	blocker := newUser("Blocker", "USER")
 	mustExec(`INSERT INTO user_blocks(blocker_id, blocked_id) VALUES($1, $2)`, host, blocker)
 	if blocked, _ := r.List(ctx, domain.AfterFilter{From: time.Now(), Zone: "vieja", Limit: 50}, blocker); blocked.Meta.Total != 0 {
@@ -521,7 +562,29 @@ func TestAftersPostgresIntegration(t *testing.T) {
 		t.Fatalf("tonight's afters should use the starts index:\n%s", p)
 	}
 
-	// ---- Mandanos tu evento
+	// ---- Mandanos tu evento: el país es el elegido en el envío; si no vino, el del perfil (UY o AR) o Uruguay
+	for i, c := range []struct {
+		chosen  string
+		profile interface{}
+		want    string
+	}{{"AR", "UY", "AR"}, {"UY", "AR", "UY"}, {"", "AR", "AR"}, {"", "BR", "UY"}, {"", nil, "UY"}} {
+		sender := newUser("Sender"+string(rune('A'+i)), "USER")
+		mustExec(`UPDATE users SET country = $2 WHERE id = $1`, sender, c.profile)
+		created, err := subs.Create(ctx, sender, domain.EventSubmissionInput{Name: "Fiesta con país", StartsAt: now.Add(96 * time.Hour),
+			VenueName: "Club", VenueAddress: "Calle 1", Country: c.chosen, FlyerKey: "event-submissions/" + sender + "/1.jpg",
+			Genres: []string{"techno"}, SubmitterRole: domain.SubmitterFan, Contact: "@x", RightsConfirmed: true})
+		if err != nil || (created.Country == nil) != (c.chosen == "") || (created.Country != nil && *created.Country != c.chosen) {
+			t.Fatalf("submission country %q: %+v %v", c.chosen, created.Country, err)
+		}
+		publishedID, err := subs.Publish(ctx, created.ID, adminID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if count(`SELECT COUNT(*) FROM events WHERE id = $1 AND country = $2`, publishedID, c.want) != 1 {
+			t.Fatalf("event sent with %q by someone from %v should be in %s", c.chosen, c.profile, c.want)
+		}
+	}
+
 	submitter := newUser("Submitter", "USER")
 	input := func(name string) domain.EventSubmissionInput {
 		ticket, lineup := "https://entradas.example/fiesta", "DJ Uno, DJ Dos"

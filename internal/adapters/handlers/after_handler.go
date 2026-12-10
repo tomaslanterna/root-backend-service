@@ -142,7 +142,13 @@ func (h *AfterHandler) ListForEvent(w http.ResponseWriter, r *http.Request) {
 // GET /v1/afters?from&until&zone&limit&offset — JWT opcional.
 func (h *AfterHandler) List(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
-	filter := domain.AfterFilter{Zone: query.Get("zone"), Limit: intQuery(r, "limit"), Offset: intQuery(r, "offset")}
+	// Como en los eventos: sin ?country= vale Uruguay (apps y copias guardadas que todavía no lo mandan).
+	country, ok := domain.ParseEventCountry(query.Get("country"))
+	if !ok {
+		respondWithAPIError(w, http.StatusBadRequest, "invalid_request", "country must be UY or AR")
+		return
+	}
+	filter := domain.AfterFilter{Zone: query.Get("zone"), Country: country, Limit: intQuery(r, "limit"), Offset: intQuery(r, "offset")}
 	from, err := parseOptionalDate(query.Get("from"), "from", false)
 	if err != nil {
 		respondWithAPIError(w, http.StatusBadRequest, "invalid_request", err.Error())

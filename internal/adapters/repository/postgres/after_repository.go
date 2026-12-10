@@ -36,6 +36,11 @@ var (
 	afterArchiveExpr = `(a.starts_at + ` + hoursInterval(domain.AfterArchiveAfter) + `)`
 	// Próximo o en curso (y no archivado), con status active.
 	afterUpcomingExpr = `(a.status = 'active' AND NOW() < ` + afterEndExpr + ` AND NOW() < ` + afterArchiveExpr + `)`
+	// País de un after: el de su evento (sin país cargado, Uruguay). Sin evento, el del perfil del host si es uno con
+	// eventos (UY o AR); si no, Uruguay.
+	afterCountryExpr = `COALESCE(NULLIF(UPPER(TRIM(ev.country)), ''),
+  CASE WHEN ev.id IS NULL AND UPPER(TRIM(hu.country)) IN ('` + domain.CountryUruguay + `', '` + domain.CountryArgentina + `') THEN UPPER(TRIM(hu.country)) END,
+  '` + domain.DefaultEventCountry + `')`
 	// Oficial: atado a un evento y subido por su organizador (events.producer_id) o por un RRPP del evento
 	// (event_rrpps, con el rol RRPP vigente, igual que la lista de RRPPs del detalle).
 	afterOfficialExpr = `(a.event_id IS NOT NULL AND ev.id IS NOT NULL AND (ev.producer_id = a.host_user_id OR EXISTS (
@@ -247,6 +252,10 @@ func (r *AfterRepository) List(ctx context.Context, filter domain.AfterFilter, v
 	if filter.Zone != "" {
 		args = append(args, "%"+escapeLike(filter.Zone)+"%")
 		where += fmt.Sprintf(` AND a.zone ILIKE $%d`, len(args))
+	}
+	if filter.Country != "" {
+		args = append(args, filter.Country)
+		where += fmt.Sprintf(` AND `+afterCountryExpr+` = $%d`, len(args))
 	}
 	return r.queryAfterPage(ctx, where, `a.starts_at, a.id`, args, filter.Limit, filter.Offset)
 }

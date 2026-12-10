@@ -45,6 +45,8 @@ type EventSubmission struct {
 	StartsAt     time.Time `json:"startsAt"`
 	VenueName    string    `json:"venueName"`
 	VenueAddress string    `json:"venueAddress"`
+	// Country es el país del evento (UY o AR). Sin él (envíos de apps anteriores) se usa el del perfil al publicar.
+	Country *string `json:"country"`
 	// FlyerURL sale del repositorio como clave S3; el handler la firma.
 	FlyerURL      *string   `json:"flyerUrl"`
 	TicketURL     *string   `json:"ticketUrl"`
@@ -65,10 +67,12 @@ type AdminEventSubmission struct {
 }
 
 type EventSubmissionInput struct {
-	Name            string
-	StartsAt        time.Time
-	VenueName       string
-	VenueAddress    string
+	Name         string
+	StartsAt     time.Time
+	VenueName    string
+	VenueAddress string
+	// Country: UY o AR; vacío si la app todavía no lo manda.
+	Country         string
 	FlyerKey        string
 	TicketURL       *string
 	Lineup          *string
@@ -90,6 +94,13 @@ func NormalizeSubmission(in EventSubmissionInput, userID string, now time.Time) 
 	out.TicketURL = trimOptional(in.TicketURL)
 	out.Lineup = trimOptional(in.Lineup)
 	out.StartsAt = in.StartsAt.UTC()
+	if out.Country = strings.TrimSpace(in.Country); out.Country != "" {
+		country, ok := ParseEventCountry(out.Country)
+		if !ok {
+			return out, invalid("country must be UY or AR")
+		}
+		out.Country = country
+	}
 	switch {
 	case out.Name == "" || runeLen(out.Name) > SubmissionNameMax:
 		return out, invalid("name must have between 1 and 120 characters")

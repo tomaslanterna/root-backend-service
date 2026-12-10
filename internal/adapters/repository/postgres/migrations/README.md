@@ -12,6 +12,7 @@ espera y después no encuentra nada pendiente.
 | 1 | `baseline.go` | El esquema que antes cada repositorio aplicaba en cada arranque con `InitSchema`, en el mismo orden. Todo es idempotente: en una base que ya lo tenía no cambia nada, solo registra la versión. |
 | 2 | `sql/00002_event_rrpps.sql` | Tabla `event_rrpps` (su `InitSchema` nunca se llamaba al arrancar). |
 | 3 | `sql/00003_indices_rendimiento.sql` | Índices para el ranking en vivo, comentarios de posts, feed global, posts de un perfil, lista de chats y bloqueos. `CREATE INDEX CONCURRENTLY` fuera de transacción. |
+| 7 | `sql/00007_event_submissions_country.sql` | Columna `country` en `event_submissions`: el país que se elige al mandar un evento. |
 
 Las tablas base (`users`, `events`, `squads`, `chats`, `messages`, `posts`, `communities`, …) se crearon
 a mano antes de que el esquema viviera en el código, así que el baseline asume que existen. Para poder

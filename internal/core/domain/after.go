@@ -301,11 +301,13 @@ type AfterPage struct {
 
 // AfterFilter es GET /v1/afters: afters próximos o en curso que se solapan con [From, Until].
 type AfterFilter struct {
-	From   time.Time
-	Until  *time.Time
-	Zone   string
-	Limit  int
-	Offset int
+	From  time.Time
+	Until *time.Time
+	Zone  string
+	// Country es un país ya normalizado (ver ParseEventCountry). Vacío = todos.
+	Country string
+	Limit   int
+	Offset  int
 }
 
 type AfterRequest struct {

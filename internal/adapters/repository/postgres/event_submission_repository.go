@@ -69,17 +69,18 @@ func (r *EventSubmissionRepository) InitSchema(ctx context.Context) error {
 }
 
 const submissionColumns = `s.id, s.name, s.starts_at, s.venue_name, s.venue_address, s.flyer_key, s.ticket_url, s.lineup,
- s.genres, s.submitter_role, s.status, s.reject_reason, s.published_event_id, s.created_at`
+ s.genres, s.submitter_role, s.status, s.reject_reason, s.published_event_id, s.created_at, s.country`
 
 func scanSubmission(scan func(...interface{}) error, extra ...interface{}) (domain.EventSubmission, error) {
 	var (
 		s                                          domain.EventSubmission
 		flyer                                      string
 		ticketURL, lineup, rejectReason, publishID sql.NullString
+		country                                    sql.NullString
 		genres                                     pq.StringArray
 	)
 	dest := append([]interface{}{&s.ID, &s.Name, &s.StartsAt, &s.VenueName, &s.VenueAddress, &flyer, &ticketURL, &lineup,
-		&genres, &s.SubmitterRole, &s.Status, &rejectReason, &publishID, &s.CreatedAt}, extra...)
+		&genres, &s.SubmitterRole, &s.Status, &rejectReason, &publishID, &s.CreatedAt, &country}, extra...)
 	if err := scan(dest...); err != nil {
 		return s, err
 	}
@@ -92,6 +93,7 @@ func scanSubmission(scan func(...interface{}) error, extra ...interface{}) (doma
 	}
 	s.FlyerURL = &flyer
 	s.TicketURL, s.Lineup, s.RejectReason, s.EventID = str(ticketURL), str(lineup), str(rejectReason), str(publishID)
+	s.Country = str(country)
 	s.Genres = []string(genres)
 	if s.Genres == nil {
 		s.Genres = []string{}
@@ -117,10 +119,10 @@ func (r *EventSubmissionRepository) Create(ctx context.Context, userID string, i
 		return domain.EventSubmission{}, domain.ErrTooManyPendingSubmissions
 	}
 	row := tx.QueryRowContext(ctx, `INSERT INTO event_submissions AS s (id, submitter_user_id, name, starts_at, venue_name, venue_address,
- flyer_key, ticket_url, lineup, genres, submitter_role, contact, rights_confirmed, status)
- VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, TRUE, 'pending') RETURNING `+submissionColumns,
+ flyer_key, ticket_url, lineup, genres, submitter_role, contact, rights_confirmed, status, country)
+ VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, TRUE, 'pending', NULLIF($13, '')) RETURNING `+submissionColumns,
 		uuid.NewString(), userID, in.Name, in.StartsAt, in.VenueName, in.VenueAddress, in.FlyerKey, nullableString(in.TicketURL),
-		nullableString(in.Lineup), genresArray(in.Genres), in.SubmitterRole, in.Contact)
+		nullableString(in.Lineup), genresArray(in.Genres), in.SubmitterRole, in.Contact, in.Country)
 	created, err := scanSubmission(row.Scan)
 	if err != nil {
 		return created, fmt.Errorf("inserting event submission: %w", err)
@@ -178,15 +180,15 @@ func (r *EventSubmissionRepository) AdminList(ctx context.Context, status string
 type lockedSubmission struct {
 	userID, name, venue, address, flyer, status string
 	startsAt                                    time.Time
-	ticketURL, lineup                           sql.NullString
+	ticketURL, lineup, country                  sql.NullString
 	genres                                      pq.StringArray
 }
 
 func lockSubmission(ctx context.Context, tx *sql.Tx, id string) (lockedSubmission, error) {
 	var s lockedSubmission
 	err := tx.QueryRowContext(ctx, `SELECT submitter_user_id, name, venue_name, venue_address, flyer_key, status, starts_at,
- ticket_url, lineup, genres FROM event_submissions WHERE id = $1::uuid FOR UPDATE`, id).Scan(&s.userID, &s.name, &s.venue,
-		&s.address, &s.flyer, &s.status, &s.startsAt, &s.ticketURL, &s.lineup, &s.genres)
+ ticket_url, lineup, genres, country FROM event_submissions WHERE id = $1::uuid FOR UPDATE`, id).Scan(&s.userID, &s.name, &s.venue,
+		&s.address, &s.flyer, &s.status, &s.startsAt, &s.ticketURL, &s.lineup, &s.genres, &s.country)
 	if errors.Is(err, sql.ErrNoRows) {
 		return s, domain.ErrSubmissionNotFound
 	}
@@ -222,7 +224,8 @@ func submissionPushData(id string, extra map[string]string) map[string]string {
 // Publish crea el evento. Decisiones: events.date guarda la hora de Montevideo sin zona (como el resto de los eventos
 // y como lo lee el front); el lugar va en
 // location y la dirección en la descripción; producer_id queda vacío (no se le da al remitente el rango de
-// organizador sin verificarlo); el país es el del remitente si es uno con eventos (UY o AR); si no, UY.
+// organizador sin verificarlo); el país es el que se eligió en el envío y, si no vino (apps anteriores), el del
+// remitente si es uno con eventos (UY o AR); si no, UY.
 func (r *EventSubmissionRepository) Publish(ctx context.Context, submissionID, adminID string) (string, error) {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -249,8 +252,8 @@ func (r *EventSubmissionRepository) Publish(ctx context.Context, submissionID, a
 	if err := tx.QueryRowContext(ctx, `INSERT INTO events (title, date, location, country, cinematic_banner_url, description,
  lineup, genre, ticket_url, is_featured, created_at)
  VALUES ($1, ($2::timestamptz AT TIME ZONE 'America/Montevideo'), $3,
-  COALESCE((SELECT UPPER(TRIM(country)) FROM users WHERE id = $4::uuid AND UPPER(TRIM(country)) IN ('UY', 'AR')), 'UY'), $5, $6, $7, $8, $9, FALSE, NOW())
- RETURNING id::text`, s.name, s.startsAt, s.venue, s.userID, s.flyer, "Dirección: "+s.address, pq.Array(lineup), genre, ticketURL).Scan(&eventID); err != nil {
+  COALESCE($10, (SELECT UPPER(TRIM(country)) FROM users WHERE id = $4::uuid AND UPPER(TRIM(country)) IN ('UY', 'AR')), 'UY'), $5, $6, $7, $8, $9, FALSE, NOW())
+ RETURNING id::text`, s.name, s.startsAt, s.venue, s.userID, s.flyer, "Dirección: "+s.address, pq.Array(lineup), genre, ticketURL, s.country).Scan(&eventID); err != nil {
 		return "", fmt.Errorf("creating event from submission: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE event_submissions SET status = 'published', published_event_id = $2::uuid,
