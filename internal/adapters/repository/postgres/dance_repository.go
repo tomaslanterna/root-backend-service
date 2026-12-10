@@ -382,6 +382,73 @@ func (r *danceRepository) SetCrewVisibility(ctx context.Context, squadID, userID
 	return nil
 }
 
+// DeleteCrew borra una crew permanente o temporal. Solo el host (quien la creó); las del matcher por swipe
+// (event_match) vencen solas y no se borran a mano. Va todo en una transacción: solicitudes, eventos asociados,
+// integrantes, la crew y su chat (mensajes y participantes). Los borrados son explícitos porque en producción
+// no todas las FK hacia squads/chats tienen ON DELETE CASCADE. Las sesiones de baile son de cada persona y no
+// se tocan: el ranking de la crew se calcula a partir de ellas y simplemente deja de existir.
+func (r *danceRepository) DeleteCrew(ctx context.Context, squadID, userID string) error {
+	if _, err := uuid.Parse(squadID); err != nil {
+		return sql.ErrNoRows
+	}
+	if _, err := uuid.Parse(userID); err != nil {
+		return ports.ErrNotCrewHost
+	}
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin delete crew tx: %w", err)
+	}
+	defer tx.Rollback()
+
+	var chatRoomID sql.NullString
+	var isHost bool
+	err = tx.QueryRowContext(ctx, `
+		SELECT s.chat_room_id::text, EXISTS(
+			SELECT 1 FROM squad_members m WHERE m.squad_id = s.id AND m.user_id = $2::uuid AND m.role = 'host'
+		)
+		FROM squads s
+		WHERE s.id = $1::uuid AND COALESCE(s.type, 'permanent') IN ('permanent', 'temporary')
+		FOR UPDATE OF s
+	`, squadID, userID).Scan(&chatRoomID, &isHost)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return sql.ErrNoRows
+		}
+		return fmt.Errorf("checking crew host: %w", err)
+	}
+	if !isHost {
+		return ports.ErrNotCrewHost
+	}
+
+	statements := []string{
+		`DELETE FROM crew_join_requests WHERE crew_id = $1::uuid`,
+		`DELETE FROM squad_events WHERE squad_id = $1::uuid`,
+		`DELETE FROM squad_members WHERE squad_id = $1::uuid`,
+		`DELETE FROM squads WHERE id = $1::uuid`,
+	}
+	for _, stmt := range statements {
+		if _, err := tx.ExecContext(ctx, stmt, squadID); err != nil {
+			return fmt.Errorf("deleting crew: %w", err)
+		}
+	}
+	if chatRoomID.Valid && chatRoomID.String != "" {
+		chatStatements := []string{
+			`DELETE FROM messages WHERE chat_id = $1::uuid`,
+			`DELETE FROM chat_participants WHERE chat_id = $1::uuid`,
+			`DELETE FROM chats WHERE id = $1::uuid`,
+		}
+		for _, stmt := range chatStatements {
+			if _, err := tx.ExecContext(ctx, stmt, chatRoomID.String); err != nil {
+				return fmt.Errorf("deleting crew chat: %w", err)
+			}
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("committing delete crew tx: %w", err)
+	}
+	return nil
+}
+
 func (r *danceRepository) AddCrewMembers(ctx context.Context, squadID string, memberIDs []string, actorUserID string) (map[string]interface{}, error) {
 	if _, err := uuid.Parse(squadID); err != nil {
 		return nil, errors.New("invalid crew ID")

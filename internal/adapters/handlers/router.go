@@ -343,6 +343,7 @@ func NewRouter(cfg RouterConfig) http.Handler {
 			r.With(AuthMiddleware).Post("/{id}/members", cfg.DanceHandler.AddCrewMembers)
 			r.With(AuthMiddleware).Post("/{id}/join", cfg.DanceHandler.JoinPublicCrew)
 			r.With(AuthMiddleware).Patch("/{id}", cfg.DanceHandler.UpdateCrewVisibility)
+			r.With(AuthMiddleware).Delete("/{id}", cfg.DanceHandler.DeleteCrew)
 			r.With(OptionalAuthMiddleware).Get("/{id}", cfg.DanceHandler.GetCrewByID)
 			r.With(OptionalAuthMiddleware).Get("/{id}/rankings", cfg.DanceHandler.GetCrewLeaderboards)
 			r.With(OptionalAuthMiddleware).Get("/{id}/events", cfg.DanceHandler.GetCrewEvents)

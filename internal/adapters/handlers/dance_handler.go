@@ -440,6 +440,28 @@ func (h *DanceHandler) UpdateCrewVisibility(w http.ResponseWriter, r *http.Reque
 	}
 }
 
+// DeleteCrew borra la crew (DELETE /v1/crews/{id}). Solo quien la creó; borra también su chat.
+func (h *DanceHandler) DeleteCrew(w http.ResponseWriter, r *http.Request) {
+	userID, ok := r.Context().Value(UserIDKey).(string)
+	if !ok || userID == "" {
+		respondWithError(w, http.StatusUnauthorized, "User not authenticated")
+		return
+	}
+	squadID := strings.TrimSpace(chi.URLParam(r, "id"))
+	err := h.danceService.DeleteCrew(r.Context(), squadID, userID)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		respondWithError(w, http.StatusNotFound, "Crew not found")
+	case errors.Is(err, ports.ErrNotCrewHost):
+		respondWithError(w, http.StatusForbidden, "Solo quien creó la crew puede eliminarla")
+	case err != nil:
+		log.Printf("delete crew %s: %v", squadID, err)
+		respondWithError(w, http.StatusInternalServerError, "No se pudo eliminar la crew")
+	default:
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
 // hideInviteCode saca el código de invitación de una crew: solo lo ven los miembros.
 func hideInviteCode(crew map[string]interface{}) {
 	delete(crew, "inviteCode")
