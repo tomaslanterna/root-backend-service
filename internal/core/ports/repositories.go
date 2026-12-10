@@ -156,6 +156,7 @@ type DanceRepository interface {
 	JoinPermanentCrew(ctx context.Context, userID, codeOrID string) (map[string]interface{}, error)
 	JoinPublicCrew(ctx context.Context, userID, squadID string) (map[string]interface{}, error)
 	SetCrewVisibility(ctx context.Context, squadID, userID string, isPublic bool) error
+	DeleteCrew(ctx context.Context, squadID, userID string) error
 	AddCrewMembers(ctx context.Context, squadID string, memberIDs []string, actorUserID string) (map[string]interface{}, error)
 	AddCrewEvent(ctx context.Context, squadID, eventID, userID string) error
 	GetCrewLeaderboardAllTime(ctx context.Context, squadID string) ([]map[string]interface{}, error)

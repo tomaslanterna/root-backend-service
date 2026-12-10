@@ -48,6 +48,10 @@ func (f *fakeDanceRepo) SetCrewVisibility(ctx context.Context, squadID, userID s
 	return nil
 }
 
+func (f *fakeDanceRepo) DeleteCrew(ctx context.Context, squadID, userID string) error {
+	return nil
+}
+
 func (f *fakeDanceRepo) AddCrewMembers(ctx context.Context, squadID string, memberIDs []string, actorUserID string) (map[string]interface{}, error) {
 	return map[string]interface{}{"id": squadID, "member_ids": memberIDs}, nil
 }

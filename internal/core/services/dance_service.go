@@ -123,6 +123,11 @@ func (s *danceService) JoinPublicCrew(ctx context.Context, userID, squadID strin
 	return s.danceRepo.JoinPublicCrew(ctx, userID, squadID)
 }
 
+// DeleteCrew borra la crew (permanente o temporal), su chat y sus solicitudes. Solo quien la creó.
+func (s *danceService) DeleteCrew(ctx context.Context, squadID, userID string) error {
+	return s.danceRepo.DeleteCrew(ctx, squadID, userID)
+}
+
 // SetCrewVisibility cambia una crew entre pública y privada. Solo quien la creó.
 func (s *danceService) SetCrewVisibility(ctx context.Context, squadID, userID string, isPublic bool) error {
 	return s.danceRepo.SetCrewVisibility(ctx, squadID, userID, isPublic)

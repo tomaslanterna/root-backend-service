@@ -197,6 +197,8 @@ type DanceService interface {
 	JoinPermanentCrew(ctx context.Context, userID, codeOrID string) (map[string]interface{}, error)
 	JoinPublicCrew(ctx context.Context, userID, squadID string) (map[string]interface{}, error)
 	SetCrewVisibility(ctx context.Context, squadID, userID string, isPublic bool) error
+	// DeleteCrew borra una crew permanente o temporal con su chat. Solo quien la creó (ErrNotCrewHost).
+	DeleteCrew(ctx context.Context, squadID, userID string) error
 	AddCrewMembers(ctx context.Context, squadID string, memberIDs []string, actorUserID string) (map[string]interface{}, error)
 	AddCrewEvent(ctx context.Context, squadID, eventID, userID string) error
 	GetCrewLeaderboards(ctx context.Context, squadID string, eventID *string) (map[string]interface{}, error)
