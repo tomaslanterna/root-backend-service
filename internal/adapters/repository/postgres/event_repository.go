@@ -133,7 +133,7 @@ func (r *EventRepository) InitSchema(ctx context.Context) error {
 
 func (r *EventRepository) GetFeaturedEvents(ctx context.Context, country string) ([]domain.Event, error) {
 	isFeatured := true
-	filter := domain.EventFilter{FeaturedOnly: &isFeatured, Location: country, Limit: 20}
+	filter := domain.EventFilter{FeaturedOnly: &isFeatured, Country: country, Limit: 20}
 	events, _, err := r.GetEvents(ctx, filter, "")
 	return events, err
 }
@@ -162,6 +162,13 @@ func buildEventWhere(filter domain.EventFilter, startArg int) (string, []interfa
 		clauses = append(clauses, "(e.location ILIKE "+placeholder+" OR COALESCE(e.department, '') ILIKE "+placeholder+" OR COALESCE(e.country, '') ILIKE "+placeholder+")")
 		args = append(args, "%"+filter.Location+"%")
 		argIdx++
+	}
+	if filter.Country != "" {
+		// Un evento sin país cargado cuenta como del país por defecto.
+		add("COALESCE(NULLIF(UPPER(TRIM(e.country)), ''), '"+domain.DefaultEventCountry+"') = $%d", filter.Country)
+	}
+	if filter.Zone != "" {
+		add("TRIM(e.department) = $%d", filter.Zone)
 	}
 	if filter.MinPrice != nil {
 		add("e.price >= $%d", *filter.MinPrice)
@@ -245,6 +252,34 @@ func (r *EventRepository) GetEvents(ctx context.Context, filter domain.EventFilt
 		return nil, 0, err
 	}
 	return events, total, nil
+}
+
+// GetEventZones agrupa los eventos próximos de un país por events.department: son las opciones del filtro de
+// ubicación, así que usa las mismas condiciones que el listado (EventFilter.Zone busca por ese valor exacto). Los
+// eventos sin zona no suman a ninguna.
+func (r *EventRepository) GetEventZones(ctx context.Context, country string) ([]domain.EventZone, error) {
+	where, args := buildEventWhere(domain.EventFilter{Country: country}, 1)
+	rows, err := r.db.QueryContext(ctx, `SELECT TRIM(e.department) AS zone, COUNT(*) AS total FROM events e`+where+`
+		AND TRIM(COALESCE(e.department, '')) <> ''
+		GROUP BY 1
+		ORDER BY total DESC, zone ASC`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("querying event zones: %w", err)
+	}
+	defer rows.Close()
+
+	zones := make([]domain.EventZone, 0)
+	for rows.Next() {
+		var zone domain.EventZone
+		if err := rows.Scan(&zone.Name, &zone.Count); err != nil {
+			return nil, fmt.Errorf("scanning event zone: %w", err)
+		}
+		zones = append(zones, zone)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading event zones: %w", err)
+	}
+	return zones, nil
 }
 
 // GetUserRSVPs lee solo las respuestas de una persona para una página de eventos: usa el índice único
@@ -1023,8 +1058,8 @@ func (r *EventRepository) BulkCreateEvents(ctx context.Context, events []domain.
 	defer tx.Rollback()
 
 	stmt, err := tx.PrepareContext(ctx, `
-		INSERT INTO events (id, title, date, location, latitude, longitude, cinematic_banner_url, description, lineup, is_featured, created_at)
-		VALUES (gen_random_uuid(), $1, $2, $3, $4, $5, $6, $7, $8, $9, NOW())
+		INSERT INTO events (id, title, date, location, latitude, longitude, cinematic_banner_url, description, lineup, is_featured, country, department, created_at)
+		VALUES (gen_random_uuid(), $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NOW())
 	`)
 	if err != nil {
 		return fmt.Errorf("preparing bulk insert statement: %w", err)
@@ -1045,6 +1080,8 @@ func (r *EventRepository) BulkCreateEvents(ctx context.Context, events []domain.
 			event.Description,
 			pq.Array(event.Lineup),
 			event.IsFeatured,
+			event.Country,
+			event.Department,
 		)
 		if err != nil {
 			return fmt.Errorf("inserting event %s: %w", event.Title, err)

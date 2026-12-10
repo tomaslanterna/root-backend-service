@@ -72,8 +72,13 @@ type EventComment struct {
 }
 
 type EventFilter struct {
-	Genre        string
-	Location     string
+	Genre string
+	// Location busca el texto suelto dentro del lugar, la zona o el país.
+	Location string
+	// Country es un país ya normalizado (ver ParseEventCountry). Vacío = todos.
+	Country string
+	// Zone es una zona exacta de events.department, tal cual la devuelve GET /v1/events/filters. Vacío = todas.
+	Zone         string
 	MinPrice     *float64
 	MaxPrice     *float64
 	IsFree       *bool

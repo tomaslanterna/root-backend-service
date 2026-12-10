@@ -75,6 +75,8 @@ type EventGeofenceReader interface {
 type EventRepository interface {
 	GetFeaturedEvents(ctx context.Context, country string) ([]domain.Event, error)
 	GetEvents(ctx context.Context, filter domain.EventFilter, currentUserID string) ([]domain.Event, int, error)
+	// GetEventZones devuelve las zonas de un país con eventos próximos, de la que más tiene a la que menos; nunca nil.
+	GetEventZones(ctx context.Context, country string) ([]domain.EventZone, error)
 	// GetUserRSVPs devuelve la respuesta de userID ("going"/"not_going") para esos eventos, por id de evento.
 	// Los eventos sin respuesta no aparecen. Es la parte personal del listado cacheado (userRsvp).
 	GetUserRSVPs(ctx context.Context, userID string, eventIDs []string) (map[string]string, error)

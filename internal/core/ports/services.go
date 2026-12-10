@@ -69,6 +69,8 @@ type TransferService interface {
 type EventService interface {
 	GetFeaturedEvents(ctx context.Context, country string) ([]domain.Event, error)
 	GetEvents(ctx context.Context, filter domain.EventFilter, currentUserID string) ([]domain.Event, int, error)
+	// GetEventZones: las opciones del filtro de ubicación de un país (zonas con eventos próximos).
+	GetEventZones(ctx context.Context, country string) ([]domain.EventZone, error)
 	GetEventByID(ctx context.Context, id string, currentUserID string) (*domain.Event, error)
 	RSVPEvent(ctx context.Context, userID, eventID, status string) (goingCount int, notGoingCount int, userRsvp string, err error)
 	ClearRSVP(ctx context.Context, userID, eventID string) (goingCount int, notGoingCount int, err error)

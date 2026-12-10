@@ -56,3 +56,9 @@ The application is built with **Go (Golang)**.
   - **Margen para quien ya llegó:** quien tiene asistencia sigue adentro hasta el radio + `DanceVenueReturnMarginMeters` (150 m, el mismo margen que usa la app).
   - **Fin de la ventana:** `POST /v1/dance/sync` responde 409 (`ErrDanceEventClosed`) pasado el fin de la fiesta (`end_date`, o inicio + 15 h) más `DanceSyncGraceAfterEnd` (2 h).
   - **Origen:** caso del 6/12, pasos congelados al reabrir la app a 222 m de una geocerca de 200 m.
+- **Eventos por país y zona (Dic 2026):**
+  - **País:** `GET /v1/events`, `/v1/events/featured` y `/v1/events/filters` aceptan `?country=UY|AR` (`domain.ParseEventCountry`; otro valor = 400). **Sin `country` vale Uruguay**, para que las apps y copias guardadas que no lo mandan no vean eventos de Argentina. Un evento con `country` vacío cuenta como Uruguay. El detalle, el buscador, "voy", pasos y avisos no filtran por país.
+  - **Filtro de ubicación:** `GET /v1/events/filters?country=AR` → `{"country":"AR","zones":[{"name","count"}]}`, las zonas (`events.department`) con eventos próximos, de más a menos. Cada `name` se manda tal cual en `GET /v1/events?zone=` (coincidencia exacta). `location=` sigue siendo la búsqueda de texto suelto. Los eventos sin zona salen en el listado pero no en los filtros.
+  - **Argentina:** `events.department` guarda la zona que se muestra ("CABA y GBA", "Mar del Plata", "Córdoba"), no la provincia.
+  - **CSV (`POST /v1/events/bulk-csv`):** dos columnas opcionales al final, `Pais` (UY o AR; vacío = UY; otro país saltea la fila) y `Zona`.
+  - **Eventos enviados por usuarios:** toman el país de quien los manda solo si es UY o AR; si no, UY.

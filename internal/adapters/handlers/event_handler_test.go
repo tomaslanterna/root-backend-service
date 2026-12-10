@@ -32,10 +32,24 @@ type eventServiceStub struct {
 	bannerEventID    string
 	banner           string
 	clearErr         error
+	featuredCountry  string
+	zonesCountry     string
+	zonesErr         error
 }
 
-func (s *eventServiceStub) GetFeaturedEvents(context.Context, string) ([]domain.Event, error) {
+func (s *eventServiceStub) GetFeaturedEvents(_ context.Context, country string) ([]domain.Event, error) {
+	s.featuredCountry = country
+	s.serviceCalls++
 	return nil, nil
+}
+
+func (s *eventServiceStub) GetEventZones(_ context.Context, country string) ([]domain.EventZone, error) {
+	s.zonesCountry = country
+	s.serviceCalls++
+	if s.zonesErr != nil {
+		return nil, s.zonesErr
+	}
+	return []domain.EventZone{{Name: "CABA y GBA", Count: 102}, {Name: "Mar del Plata", Count: 32}}, nil
 }
 
 func (s *eventServiceStub) GetEvents(_ context.Context, filter domain.EventFilter, userID string) ([]domain.Event, int, error) {
