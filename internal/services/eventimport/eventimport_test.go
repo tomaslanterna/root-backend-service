@@ -580,3 +580,11 @@ func TestFromPriceIgnoresUnknownPrices(t *testing.T) {
 		t.Fatalf("from price = %v, want 900", got)
 	}
 }
+
+func TestStoredDepartment(t *testing.T) {
+	for in, want := range map[string]string{"Maldonado": "Punta del Este", "Montevideo": "Montevideo", "": ""} {
+		if got := storedDepartment(in); got != want {
+			t.Errorf("storedDepartment(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

@@ -87,6 +87,16 @@ func (s *SQLStore) Venues(ctx context.Context) (map[string]KnownVenue, error) {
 	return out, rows.Err()
 }
 
+// storedDepartment is the name events.department uses for a department. The
+// location filter of the app matches that column, and there Maldonado goes by
+// "Punta del Este".
+func storedDepartment(department string) string {
+	if department == "Maldonado" {
+		return "Punta del Este"
+	}
+	return department
+}
+
 func (s *SQLStore) Insert(ctx context.Context, ev NewEvent) (string, error) {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -107,7 +117,7 @@ func (s *SQLStore) Insert(ctx context.Context, ev NewEvent) (string, error) {
 	var lat, lng, dept, city any
 	if ev.HasPlace {
 		lat, lng = ev.Place.Lat, ev.Place.Lng
-		dept, city = nullIfEmpty(ev.Place.Department), nullIfEmpty(firstNonEmpty(ev.Place.City, ev.City))
+		dept, city = nullIfEmpty(storedDepartment(ev.Place.Department)), nullIfEmpty(firstNonEmpty(ev.Place.City, ev.City))
 	} else {
 		city = nullIfEmpty(ev.City)
 	}
