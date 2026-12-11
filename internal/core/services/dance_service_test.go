@@ -11,6 +11,7 @@ import (
 )
 
 type fakeDanceRepo struct {
+	nights int
 	savedSession *domain.DanceSession
 	allTime      []map[string]interface{}
 	byEvent      map[string][]map[string]interface{}
@@ -66,6 +67,10 @@ func (f *fakeDanceRepo) GetCrewLeaderboardAllTime(ctx context.Context, squadID s
 
 func (f *fakeDanceRepo) GetCrewLeaderboardByEvent(ctx context.Context, squadID, eventID string) ([]map[string]interface{}, error) {
 	return f.byEvent[eventID], nil
+}
+
+func (f *fakeDanceRepo) CountCrewNightsWithSteps(ctx context.Context, squadID string) (int, error) {
+	return f.nights, nil
 }
 
 func (f *fakeDanceRepo) GetUserCrews(ctx context.Context, userID string) ([]map[string]interface{}, error) {
@@ -292,6 +297,7 @@ func TestGetCrewLeaderboardsResolvesLatestCrewEventWhenNoneProvided(t *testing.T
 			},
 		},
 	}
+	danceRepo.nights = 3
 	svc := NewDanceService(danceRepo, &fakeEventRepoForDance{})
 
 	res, err := svc.GetCrewLeaderboards(context.Background(), "crew-1", nil)
@@ -304,6 +310,9 @@ func TestGetCrewLeaderboardsResolvesLatestCrewEventWhenNoneProvided(t *testing.T
 	byEvent, ok := res["byEvent"].([]map[string]interface{})
 	if !ok || len(byEvent) != 2 {
 		t.Fatalf("expected 2 members in byEvent leaderboard, got %+v", res["byEvent"])
+	}
+	if res["eventTotalSteps"] != 900 || res["allTimeTotalSteps"] != 1500 || res["nightsWithSteps"] != 3 {
+		t.Fatalf("totales = event %v, allTime %v, noches %v", res["eventTotalSteps"], res["allTimeTotalSteps"], res["nightsWithSteps"])
 	}
 }
 

@@ -672,6 +672,26 @@ func (r *danceRepository) GetCrewLeaderboardByEvent(ctx context.Context, squadID
 	return leaderboard, nil
 }
 
+// CountCrewNightsWithSteps cuenta los eventos distintos en los que algún integrante sumó pasos que cuentan para
+// la crew (crewStepsScope): así "N noches con la crew" coincide con el ranking general.
+func (r *danceRepository) CountCrewNightsWithSteps(ctx context.Context, squadID string) (int, error) {
+	if _, err := uuid.Parse(squadID); err != nil {
+		return 0, nil
+	}
+	var nights int
+	err := r.db.QueryRowContext(ctx, `
+		SELECT COUNT(DISTINCT ds.event_id)
+		FROM squad_members sm
+		JOIN squads s ON s.id = sm.squad_id
+		JOIN dance_sessions ds ON ds.user_id = sm.user_id AND `+crewStepsScope+`
+		WHERE sm.squad_id = $1::uuid AND ds.event_id IS NOT NULL AND ds.steps_count > 0
+	`, squadID).Scan(&nights)
+	if err != nil {
+		return 0, fmt.Errorf("counting crew nights with steps: %w", err)
+	}
+	return nights, nil
+}
+
 func (r *danceRepository) GetUserCrews(ctx context.Context, userID string) ([]map[string]interface{}, error) {
 	if _, err := uuid.Parse(userID); err != nil {
 		return []map[string]interface{}{}, nil

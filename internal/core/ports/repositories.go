@@ -161,6 +161,8 @@ type DanceRepository interface {
 	AddCrewEvent(ctx context.Context, squadID, eventID, userID string) error
 	GetCrewLeaderboardAllTime(ctx context.Context, squadID string) ([]map[string]interface{}, error)
 	GetCrewLeaderboardByEvent(ctx context.Context, squadID, eventID string) ([]map[string]interface{}, error)
+	// CountCrewNightsWithSteps cuenta los eventos en los que la crew sumó pasos, con el mismo criterio que el ranking.
+	CountCrewNightsWithSteps(ctx context.Context, squadID string) (int, error)
 	GetUserCrews(ctx context.Context, userID string) ([]map[string]interface{}, error)
 	GetAllCrews(ctx context.Context) ([]map[string]interface{}, error)
 	GetUserDanceSessions(ctx context.Context, userID string) ([]map[string]interface{}, error)
