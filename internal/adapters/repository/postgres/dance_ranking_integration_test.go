@@ -243,6 +243,10 @@ func TestDanceRankingPermanentCrewCountsOnlySessionsAfterJoining(t *testing.T) {
 			t.Fatalf("pasos de %s = %v", row["name"], row["steps"])
 		}
 	}
+	// Noches: A y B (los 5000 pasos de la nueva en A son de antes de unirse, pero la fundadora sí bailó ahí).
+	if nights, err := repo.CountCrewNightsWithSteps(ctx, crew); err != nil || nights != 2 {
+		t.Fatalf("noches con pasos = %d, %v; se esperaba 2", nights, err)
+	}
 	if allTime[0]["role"] != "host" {
 		t.Fatalf("rol de la fundadora = %v", allTime[0]["role"])
 	}

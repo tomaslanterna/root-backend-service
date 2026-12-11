@@ -159,8 +159,16 @@ func (s *danceService) GetCrewLeaderboards(ctx context.Context, squadID string, 
 		return nil, err
 	}
 
+	nights, err := s.danceRepo.CountCrewNightsWithSteps(ctx, squadID)
+	if err != nil {
+		return nil, err
+	}
+
+	// Totales calculados con el mismo criterio que el ranking, para que la app no los derive de otro lado.
 	response := map[string]interface{}{
-		"allTime": allTime,
+		"allTime":           allTime,
+		"allTimeTotalSteps": sumLeaderboardSteps(allTime),
+		"nightsWithSteps":   nights,
 	}
 
 	targetEventID := ""
@@ -180,10 +188,26 @@ func (s *danceService) GetCrewLeaderboards(ctx context.Context, squadID string, 
 		if err == nil {
 			response["byEvent"] = byEvent
 			response["eventId"] = targetEventID
+			response["eventTotalSteps"] = sumLeaderboardSteps(byEvent)
 		}
 	}
 
 	return response, nil
+}
+
+func sumLeaderboardSteps(rows []map[string]interface{}) int {
+	total := 0
+	for _, row := range rows {
+		switch v := row["steps"].(type) {
+		case int:
+			total += v
+		case int64:
+			total += int(v)
+		case float64:
+			total += int(v)
+		}
+	}
+	return total
 }
 
 func (s *danceService) GetUserCrews(ctx context.Context, userID string) ([]map[string]interface{}, error) {
