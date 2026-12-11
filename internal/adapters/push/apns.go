@@ -140,8 +140,8 @@ func (a *APNS) getAuthToken() (string, error) {
 }
 
 func (a *APNS) Send(ctx context.Context, job domain.PushJob) error {
-	title := notificationPreview(job.SenderName, "Nuevo mensaje", 80)
-	bodyText := "Tenés un mensaje nuevo."
+	var title, bodyText string
+	threadID := ""
 	custom := map[string]any{}
 	if job.NotificationType != "" {
 		title = notificationPreview(job.Title, "root", 120)
@@ -153,28 +153,27 @@ func (a *APNS) Send(ctx context.Context, job domain.PushJob) error {
 			custom[key] = value
 		}
 	} else {
-		switch job.MessageType {
-		case domain.MessageTypeText:
-			bodyText = notificationPreview(job.Content, bodyText, 240)
-		case domain.MessageTypeImage:
-			bodyText = "📷 Envió una foto"
-		}
+		title, bodyText = chatMessageAlert(job)
+		// iOS apila los avisos con el mismo thread-id: uno por conversación, como WhatsApp.
+		threadID = "chat:" + job.ChatID
 		custom["type"] = "chat.message"
 		custom["chat_id"] = job.ChatID
 		custom["message_id"] = job.MessageID
 		custom["recipient_id"] = job.UserID
 	}
 
-	payload := map[string]any{
-		"aps": map[string]any{
-			"alert": map[string]string{
-				"title": title,
-				"body":  bodyText,
-			},
-			"sound": "default",
-			"badge": 1,
+	aps := map[string]any{
+		"alert": map[string]string{
+			"title": title,
+			"body":  bodyText,
 		},
+		"sound": "default",
+		"badge": 1,
 	}
+	if threadID != "" {
+		aps["thread-id"] = threadID
+	}
+	payload := map[string]any{"aps": aps}
 	for key, value := range custom {
 		payload[key] = value
 	}
