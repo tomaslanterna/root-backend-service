@@ -151,6 +151,11 @@ func (r *BadgeRepository) GrantManual(ctx context.Context, userID string, eventI
 
 // Rank the whole collection BEFORE filtering/pagination. Calendar years use the
 // same Montevideo timezone as the collection; ties favor latest attendance, then ID.
+// badgeArchiveOrder ordena el archivo de insignias. Las de geocerca van por la llegada real; las asignadas
+// a mano por la fecha del evento, porque su confirmed_at es el día en que se asignaron (la app agrupa
+// por mes con el mismo criterio, badgeMonthDate).
+const badgeArchiveOrder = `CASE WHEN a.source='manual' THEN e.date ELSE a.confirmed_at END DESC,a.event_id DESC`
+
 func badgeSelect(ownerFilter string, danceAvailable bool) string {
 	steps := `SELECT event_id,SUM(steps_count)::bigint AS steps FROM dance_sessions
  WHERE user_id=(SELECT id FROM owner) AND is_validated=true AND steps_count>=0 GROUP BY event_id`
@@ -213,7 +218,7 @@ func (r *BadgeRepository) List(ctx context.Context, username, viewer string, lim
 	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM event_attendance a JOIN users u ON u.id=a.user_id WHERE u.username=$1`, username).Scan(&total); err != nil {
 		return nil, 0, err
 	}
-	rows, err := r.db.QueryContext(ctx, badgeSelect(`username=$1`, r.danceAvailable)+`ORDER BY a.confirmed_at DESC,a.event_id DESC LIMIT $3 OFFSET $4`, username, viewer, limit, offset)
+	rows, err := r.db.QueryContext(ctx, badgeSelect(`username=$1`, r.danceAvailable)+`ORDER BY `+badgeArchiveOrder+` LIMIT $3 OFFSET $4`, username, viewer, limit, offset)
 	if err != nil {
 		return nil, 0, err
 	}
