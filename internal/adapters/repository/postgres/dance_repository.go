@@ -1086,10 +1086,12 @@ func (r *danceRepository) GetCrewEvents(ctx context.Context, squadID string) ([]
 		)
 		SELECT e.id, e.title, e.date, e.location, e.price, e.cinematic_banner_url,
 		       COALESCE((
+		           -- Mismo alcance que el ranking (crewStepsScope): no suma pasos de antes de unirse.
 		           SELECT SUM(ds.steps_count)
 		           FROM dance_sessions ds
 		           JOIN squad_members sm ON sm.user_id = ds.user_id
-		           WHERE sm.squad_id = $1::uuid AND ds.event_id = e.id
+		           JOIN squads s ON s.id = sm.squad_id
+		           WHERE sm.squad_id = $1::uuid AND ds.event_id = e.id AND `+crewStepsScope+`
 		       ), 0) AS crew_steps,
 		       COALESCE((
 		           SELECT COUNT(*)
