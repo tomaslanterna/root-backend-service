@@ -13,6 +13,7 @@ espera y después no encuentra nada pendiente.
 | 2 | `sql/00002_event_rrpps.sql` | Tabla `event_rrpps` (su `InitSchema` nunca se llamaba al arrancar). |
 | 3 | `sql/00003_indices_rendimiento.sql` | Índices para el ranking en vivo, comentarios de posts, feed global, posts de un perfil, lista de chats y bloqueos. `CREATE INDEX CONCURRENTLY` fuera de transacción. |
 | 7 | `sql/00007_event_submissions_country.sql` | Columna `country` en `event_submissions`: el país que se elige al mandar un evento. |
+| 8 | `sql/00008_notificaciones_de_chat_agrupadas.sql` | Notificaciones de chat agrupadas: una fila por persona y chat (`dedupe_key` `chat:<id>`) que cada mensaje actualiza y sube; junta las filas viejas (una por mensaje). |
 
 Las tablas base (`users`, `events`, `squads`, `chats`, `messages`, `posts`, `communities`, …) se crearon
 a mano antes de que el esquema viviera en el código, así que el baseline asume que existen. Para poder

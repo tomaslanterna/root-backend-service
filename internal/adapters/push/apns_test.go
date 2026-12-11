@@ -50,8 +50,9 @@ func TestAPNSPayloadAndHeaders(t *testing.T) {
 						Title string `json:"title"`
 						Body  string `json:"body"`
 					} `json:"alert"`
-					Sound string `json:"sound"`
-					Badge int    `json:"badge"`
+					Sound    string `json:"sound"`
+					Badge    int    `json:"badge"`
+					ThreadID string `json:"thread-id"`
 				} `json:"aps"`
 				Type        string `json:"type"`
 				ChatID      string `json:"chat_id"`
@@ -68,6 +69,9 @@ func TestAPNSPayloadAndHeaders(t *testing.T) {
 			}
 			if body.Aps.Alert.Body != "Nos vemos en la pista 🔥" {
 				t.Errorf("expected body 'Nos vemos en la pista 🔥', got %q", body.Aps.Alert.Body)
+			}
+			if body.Aps.ThreadID != "chat:chat-123" {
+				t.Errorf("expected thread-id per chat, got %q", body.Aps.ThreadID)
 			}
 			if body.Aps.Sound != "default" || body.Aps.Badge != 1 {
 				t.Errorf("unexpected aps settings: %+v", body.Aps)

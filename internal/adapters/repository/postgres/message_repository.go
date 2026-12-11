@@ -197,6 +197,15 @@ func (r *messageRepository) AcknowledgeMessages(ctx context.Context, chatID, use
 	if err != nil {
 		return fmt.Errorf("acknowledging messages: %w", err)
 	}
+	if !read {
+		return nil
+	}
+	// La notificación agrupada del chat (migración 00008) queda leída cuando se lee su último mensaje.
+	if _, err := r.db.ExecContext(ctx, `UPDATE notifications SET read_at=NOW()
+ WHERE user_id=$2 AND dedupe_key='chat:'||$1::text AND read_at IS NULL AND data->>'message_id'=ANY($3::text[])`,
+		chatID, userID, pq.Array(ids)); err != nil {
+		return fmt.Errorf("marking chat notification read: %w", err)
+	}
 	return nil
 }
 
@@ -204,5 +213,13 @@ func (r *messageRepository) MarkMessagesRead(ctx context.Context, chatID, userID
 	_, err := r.db.ExecContext(ctx, `INSERT INTO message_receipts(message_id,user_id,delivered_at,read_at)
  SELECT id,$2,NOW(),NOW() FROM messages WHERE chat_id=$1 AND sender_id<>$2
  ON CONFLICT(message_id,user_id) DO UPDATE SET read_at=EXCLUDED.read_at WHERE message_receipts.read_at IS NULL`, chatID, userID)
-	return err
+	if err != nil {
+		return fmt.Errorf("marking messages read: %w", err)
+	}
+	// Leer el chat entero también marca leída su notificación agrupada (migración 00008).
+	if _, err := r.db.ExecContext(ctx, `UPDATE notifications SET read_at=NOW()
+ WHERE user_id=$2 AND dedupe_key='chat:'||$1::text AND read_at IS NULL`, chatID, userID); err != nil {
+		return fmt.Errorf("marking chat notification read: %w", err)
+	}
+	return nil
 }

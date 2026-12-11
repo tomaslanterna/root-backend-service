@@ -117,7 +117,8 @@ func (r *PushRepository) ClaimJobs(ctx context.Context) ([]domain.PushJob, error
  WHERE j.id=next.id AND m.id=j.message_id AND d.id=j.device_id
  RETURNING j.id,j.attempts,j.device_id,j.user_id,j.token,d.platform,j.message_id,m.chat_id,
  LEFT(COALESCE(NULLIF(TRIM(sender.name),''),NULLIF(TRIM(sender.username),''),'Nuevo mensaje'),81),
- CASE WHEN m.type='text' THEN LEFT(COALESCE(m.content,''),241) ELSE '' END,COALESCE(m.type,'')`)
+ CASE WHEN m.type='text' THEN LEFT(COALESCE(m.content,''),241) ELSE '' END,COALESCE(m.type,''),
+ COALESCE((SELECT LEFT(TRIM(s.name),81) FROM squads s WHERE s.chat_room_id=m.chat_id ORDER BY s.id LIMIT 1),'')`)
 	if err != nil {
 		return nil, err
 	}
@@ -126,7 +127,7 @@ func (r *PushRepository) ClaimJobs(ctx context.Context) ([]domain.PushJob, error
 	for rows.Next() {
 		var job domain.PushJob
 		if err := rows.Scan(&job.ID, &job.Attempt, &job.DeviceID, &job.UserID, &job.Token, &job.Platform, &job.MessageID, &job.ChatID,
-			&job.SenderName, &job.Content, &job.MessageType); err != nil {
+			&job.SenderName, &job.Content, &job.MessageType, &job.ChatName); err != nil {
 			return nil, err
 		}
 		jobs = append(jobs, job)

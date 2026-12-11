@@ -52,6 +52,23 @@ func notificationPreview(value, fallback string, limit int) string {
 	return value
 }
 
+// chatMessageAlert arma título y cuerpo de un mensaje de chat. En una crew, como en un grupo de
+// WhatsApp: el título es la crew y el cuerpo "Quien: mensaje"; en un chat directo, quien lo manda.
+func chatMessageAlert(job domain.PushJob) (string, string) {
+	bodyText := "Tenés un mensaje nuevo."
+	switch job.MessageType {
+	case domain.MessageTypeText:
+		bodyText = notificationPreview(job.Content, bodyText, 240)
+	case domain.MessageTypeImage:
+		// Do not expose private image URLs in notifications.
+		bodyText = "📷 Envió una foto"
+	}
+	if crew := notificationPreview(job.ChatName, "", 80); crew != "" {
+		return crew, notificationPreview(job.SenderName, "Alguien", 80) + ": " + bodyText
+	}
+	return notificationPreview(job.SenderName, "Nuevo mensaje", 80), bodyText
+}
+
 func (f *FCM) Send(ctx context.Context, job domain.PushJob) error {
 	if job.NotificationType != "" {
 		data := make(map[string]string, len(job.Data)+5)
@@ -74,15 +91,7 @@ func (f *FCM) Send(ctx context.Context, job domain.PushJob) error {
 		}}
 		return f.send(ctx, payload)
 	}
-	title := notificationPreview(job.SenderName, "Nuevo mensaje", 80)
-	bodyText := "Tenés un mensaje nuevo."
-	switch job.MessageType {
-	case domain.MessageTypeText:
-		bodyText = notificationPreview(job.Content, bodyText, 240)
-	case domain.MessageTypeImage:
-		// Do not expose private image URLs in notifications.
-		bodyText = "📷 Envió una foto"
-	}
+	title, bodyText := chatMessageAlert(job)
 	payload := map[string]any{"message": map[string]any{
 		"token": job.Token,
 		// The native Android service renders the bundled Root logo even in the

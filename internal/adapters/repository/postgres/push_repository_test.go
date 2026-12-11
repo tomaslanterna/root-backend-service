@@ -72,6 +72,7 @@ func TestPushPostgresIntegration(t *testing.T) {
 		`CREATE TABLE messages(id UUID PRIMARY KEY,chat_id UUID NOT NULL,sender_id UUID NOT NULL,content TEXT,type TEXT)`,
 		`CREATE TABLE chat_participants(chat_id UUID,user_id UUID,PRIMARY KEY(chat_id,user_id))`,
 		`CREATE TABLE message_receipts(message_id UUID,user_id UUID,read_at TIMESTAMPTZ)`,
+		`CREATE TABLE squads(id UUID PRIMARY KEY,name TEXT,chat_room_id UUID)`,
 	}
 	for _, statement := range ddl {
 		if _, err := db.ExecContext(ctx, statement); err != nil {
