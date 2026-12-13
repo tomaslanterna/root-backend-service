@@ -149,7 +149,7 @@ const DanceVenueReturnMarginMeters = 150
 // historial de movimiento (fin del último tramo en vehículo) dentro de esta ventana; Android y la web la usan entera.
 const DanceArrivalLookback = 60 * time.Minute
 
-// DanceSyncGraceAfterEnd: hasta cuánto después del fin de la fiesta (end_date, o inicio + 15 h como live-status) se
+// DanceSyncGraceAfterEnd: hasta cuánto después del fin de la fiesta (end_date, o inicio + 7 h como live-status) se
 // aceptan pasos. Cubre syncs en vuelo y la puesta al día al reabrir la app; después, los pasos se rechazan.
 const DanceSyncGraceAfterEnd = 2 * time.Hour
 

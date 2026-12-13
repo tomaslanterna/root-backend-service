@@ -322,7 +322,7 @@ func (r *AfterRepository) Detail(ctx context.Context, afterID, viewerID string) 
 func (r *AfterRepository) EventWindow(ctx context.Context, eventID string) (domain.AfterEventWindow, error) {
 	window := domain.AfterEventWindow{ID: eventID}
 	err := r.db.QueryRowContext(ctx, `SELECT e.date AT TIME ZONE 'America/Montevideo',
- COALESCE((e.end_date AT TIME ZONE 'UTC') AT TIME ZONE 'America/Montevideo', (e.date AT TIME ZONE 'America/Montevideo') + `+hoursInterval(domain.EventDefaultDuration)+`)
+ COALESCE((e.end_date AT TIME ZONE 'UTC') AT TIME ZONE 'America/Montevideo', (e.date AT TIME ZONE 'America/Montevideo') + `+eventDefaultEndSQL+`)
  FROM events e WHERE e.id = $1::uuid`, eventID).Scan(&window.StartsAt, &window.EndsAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return window, domain.ErrEventNotFound

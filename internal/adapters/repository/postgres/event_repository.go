@@ -141,7 +141,7 @@ func (r *EventRepository) GetFeaturedEvents(ctx context.Context, country string)
 func buildEventWhere(filter domain.EventFilter, startArg int) (string, []interface{}) {
 	// events.date es la hora de Montevideo sin zona y end_date la misma hora guardada como UTC (igual que en
 	// live-status). Contra NOW() a secas el evento desaparecía del listado unas 3 horas antes de terminar.
-	clauses := []string{"COALESCE(e.end_date AT TIME ZONE 'UTC', e.date + INTERVAL '12 hours') >= (NOW() AT TIME ZONE 'America/Montevideo')"}
+	clauses := []string{"COALESCE(e.end_date AT TIME ZONE 'UTC', e.date + " + eventDefaultEndSQL + ") >= (NOW() AT TIME ZONE 'America/Montevideo')"}
 	args := make([]interface{}, 0, 8)
 	argIdx := startArg
 
@@ -893,11 +893,11 @@ func (r *EventRepository) GetLiveEventStatus(ctx context.Context, userID string,
 		  AND CASE
 		      WHEN current_schema() LIKE 'badges_test_%' THEN NOW() <= CASE
 		          WHEN e.end_date IS NOT NULL AND e.end_date > e.date THEN e.end_date + INTERVAL '3 hours'
-		          ELSE e.date + INTERVAL '15 hours'
+		          ELSE e.date + ` + eventDefaultEndSQL + `
 		      END
 		      ELSE (NOW() AT TIME ZONE 'America/Montevideo') <= CASE
 		          WHEN e.end_date IS NOT NULL AND (e.end_date AT TIME ZONE 'UTC') > e.date THEN (e.end_date AT TIME ZONE 'UTC')
-		          ELSE e.date + INTERVAL '15 hours'
+		          ELSE e.date + ` + eventDefaultEndSQL + `
 		      END
 		  END
 		  AND (
@@ -1021,7 +1021,7 @@ func (r *EventRepository) GetTodayGoingEvent(ctx context.Context, userID string)
 		  -- La hora guardada en la DB ya es la hora local del evento: se compara tal cual con la hora local de ahora.
 		  AND (NOW() AT TIME ZONE 'America/Montevideo') <= CASE
 		      WHEN e.end_date IS NOT NULL AND (e.end_date AT TIME ZONE 'UTC') > e.date THEN (e.end_date AT TIME ZONE 'UTC')
-		      ELSE e.date + INTERVAL '15 hours'
+		      ELSE e.date + ` + eventDefaultEndSQL + `
 		  END
 		  AND (
 		      e.date::date = (NOW() AT TIME ZONE 'America/Montevideo')::date
