@@ -149,7 +149,7 @@ const DanceVenueReturnMarginMeters = 150
 // historial de movimiento (fin del último tramo en vehículo) dentro de esta ventana; Android y la web la usan entera.
 const DanceArrivalLookback = 60 * time.Minute
 
-// DanceSyncGraceAfterEnd: hasta cuánto después del fin de la fiesta (end_date, o inicio + 15 h como live-status) se
+// DanceSyncGraceAfterEnd: hasta cuánto después del fin de la fiesta (end_date, o inicio + 7 h como live-status) se
 // aceptan pasos. Cubre syncs en vuelo y la puesta al día al reabrir la app; después, los pasos se rechazan.
 const DanceSyncGraceAfterEnd = 2 * time.Hour
 
@@ -172,6 +172,63 @@ type SyncDanceRequest struct {
 	EndTime    time.Time `json:"endTime"`
 	Lat        float64   `json:"lat"`
 	Lng        float64   `json:"lng"`
+}
+
+// --- Llegada registrada por la app nativa y puesta al día después de la fiesta ---
+//
+// La app nativa pide live-status apenas se abre, antes de que cargue la página. Si en ese momento no hay red pero
+// el GPS te pone dentro de la geocerca, guarda la lectura (hora, punto, precisión) y la manda cuando vuelve la señal
+// con POST /v1/dance/arrival: el backend la valida igual que live-status (RSVP "voy", horario y geocerca), pero con
+// la hora en que se tomó. Después de la fiesta, POST /v1/dance/catch-up recibe el TOTAL de pasos del sensor en tu
+// ventana (no un delta): es idempotente, se puede reintentar sin duplicar.
+
+// DanceArrivalMaxAge: cuánto después de tomada se acepta una lectura guardada sin conexión.
+const DanceArrivalMaxAge = 7 * 24 * time.Hour
+
+// DanceArrivalMaxFutureSkew: tolerancia para relojes de teléfono un poco adelantados.
+const DanceArrivalMaxFutureSkew = 2 * time.Minute
+
+// DanceArrivalMaxAccuracyMeters: una lectura con más error que esto no prueba que estabas adentro.
+const DanceArrivalMaxAccuracyMeters = 250
+
+// DanceCatchUpMaxAge: hasta cuánto después del fin de la fiesta se acepta la puesta al día (iOS guarda 7 días de
+// historial en CMPedometer; Health Connect y HealthKit, más).
+const DanceCatchUpMaxAge = 7 * 24 * time.Hour
+
+// ErrDanceArrivalRejected: la lectura no te pone en la fiesta (sin RSVP "voy", fuera de horario o de la geocerca).
+var ErrDanceArrivalRejected = errors.New("dance arrival rejected")
+
+// ErrDanceCatchUpNotAllowed: no hay puesta al día posible para esa fiesta (sin asistencia, todavía en curso o vencida).
+var ErrDanceCatchUpNotAllowed = errors.New("dance catch-up not allowed")
+
+// ErrDanceRecoveryUnavailable: el repositorio no implementa la llegada diferida ni la puesta al día.
+var ErrDanceRecoveryUnavailable = errors.New("dance recovery not available")
+
+// ReportDanceArrivalRequest es una lectura de GPS tomada por la app (a veces sin conexión) para una fiesta.
+type ReportDanceArrivalRequest struct {
+	EventID    string    `json:"eventId"`
+	Lat        float64   `json:"lat"`
+	Lng        float64   `json:"lng"`
+	Accuracy   float64   `json:"accuracy"`
+	ObservedAt time.Time `json:"observedAt"`
+}
+
+// DanceCatchUpRequest: TotalSteps son todos los pasos del sensor desde que cuentan (countFrom) hasta To (o el fin de
+// la fiesta si To no viene o es posterior). El backend guarda el mayor entre lo que ya tenía y ese total, con topes.
+type DanceCatchUpRequest struct {
+	EventID    string     `json:"eventId"`
+	TotalSteps int        `json:"totalSteps"`
+	To         *time.Time `json:"to,omitempty"`
+}
+
+// DanceCatchUp es una fiesta terminada (hace menos de DanceCatchUpMaxAge) en la que estuviste: la app lee el sensor
+// entre CountFrom y EndsAt y manda el total.
+type DanceCatchUp struct {
+	EventID   string    `json:"eventId"`
+	Title     string    `json:"title"`
+	CountFrom time.Time `json:"countFrom"`
+	EndsAt    time.Time `json:"endsAt"`
+	Steps     int       `json:"steps"`
 }
 
 // ErrNotCrewHost: la acción es solo para quien creó la crew.
@@ -211,6 +268,12 @@ type DanceService interface {
 	GetCrewInvitePreview(ctx context.Context, inviteCode, viewerID string) (map[string]interface{}, error)
 	GetCrewEvents(ctx context.Context, squadID string) ([]map[string]interface{}, error)
 	GetEventLiveRanking(ctx context.Context, eventID string) (map[string]interface{}, error)
+	// ReportArrival registra tu llegada con una lectura tomada antes (ErrDanceArrivalRejected si no te pone ahí).
+	ReportArrival(ctx context.Context, userID string, req ReportDanceArrivalRequest) (*domain.DanceArrival, error)
+	// PendingCatchUps lista las fiestas terminadas hace poco en las que estuviste.
+	PendingCatchUps(ctx context.Context, userID string) ([]DanceCatchUp, error)
+	// CatchUpSteps guarda el total de pasos de una fiesta terminada y devuelve los que quedaron.
+	CatchUpSteps(ctx context.Context, userID string, req DanceCatchUpRequest) (int, error)
 }
 
 type TicketInfoResult struct {

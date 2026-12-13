@@ -61,8 +61,8 @@ const (
 	AfterStartGrace = 15 * time.Minute
 	// AfterEventGrace: se puede atar un after a un evento hasta 12 h después de que terminó.
 	AfterEventGrace = 12 * time.Hour
-	// EventDefaultDuration: un evento sin endDate termina 12 h después de empezar (igual que el resto del backend).
-	EventDefaultDuration = 12 * time.Hour
+	// EventDefaultDuration: un evento sin endDate termina 7 h después de empezar (igual que el resto del backend y la app).
+	EventDefaultDuration = 7 * time.Hour
 	// AftersMaxActivePerHost: afters activos (status active y todavía no terminados) por host.
 	AftersMaxActivePerHost = 3
 	// AfterReportsToHide: con esta cantidad de denuncias de usuarios distintos el after pasa a 'hidden'.

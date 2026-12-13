@@ -26,11 +26,11 @@ const (
 	joinRequestsPerHour  = 20
 )
 
-// El evento terminó al llegar endDate o, si no hay, 12 h después de su inicio. Desde ahí la crew sigue en la app
+// El evento terminó al llegar endDate o, si no hay, 7 h después de su inicio. Desde ahí la crew sigue en la app
 // (chat, integrantes y pasos) pero ya no admite a nadie.
 // e.date es la hora de Montevideo sin zona y end_date esa hora etiquetada como UTC: se pasan a instantes sin depender
 // de la zona horaria de la sesión (con e.date::timestamptz y end_date crudo la crew cerraba horas antes).
-const eventEndedExpr = `(COALESCE((e.end_date AT TIME ZONE 'UTC') AT TIME ZONE 'America/Montevideo', (e.date AT TIME ZONE 'America/Montevideo') + INTERVAL '12 hours') < NOW())`
+const eventEndedExpr = `(COALESCE((e.end_date AT TIME ZONE 'UTC') AT TIME ZONE 'America/Montevideo', (e.date AT TIME ZONE 'America/Montevideo') + ` + eventDefaultEndSQL + `) < NOW())`
 
 type TempCrewRepository struct{ db *sql.DB }
 

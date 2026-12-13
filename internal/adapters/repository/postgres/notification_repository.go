@@ -237,11 +237,11 @@ func (r *NotificationRepository) FinishDelivery(ctx context.Context, job domain.
 // cargó: para mostrarla se formatea directo (to_char(e.date,...)) y para compararla con NOW() se pasa a instante con
 // AT TIME ZONE 'America/Montevideo'. events.end_date es TIMESTAMPTZ pero guarda la hora local como si fuera UTC
 // (23:00 -> 06:00+00 es "termina a las 6"), igual que lo leen el front y /events/live-status. Sin fin válido, se
-// toma el inicio + 12 h. Antes se hacía al revés (date AT TIME ZONE para mostrar y date crudo para comparar) y con la
+// toma el inicio + 7 h. Antes se hacía al revés (date AT TIME ZONE para mostrar y date crudo para comparar) y con la
 // sesión de Postgres en GMT una fiesta de las 23:30 decía "empieza a las 02:30".
 const (
 	eventStartsAt  = `(e.date AT TIME ZONE 'America/Montevideo')`
-	eventEndsLocal = `(CASE WHEN e.end_date IS NOT NULL AND (e.end_date AT TIME ZONE 'UTC') > e.date THEN (e.end_date AT TIME ZONE 'UTC') ELSE e.date + INTERVAL '12 hours' END)`
+	eventEndsLocal = `(CASE WHEN e.end_date IS NOT NULL AND (e.end_date AT TIME ZONE 'UTC') > e.date THEN (e.end_date AT TIME ZONE 'UTC') ELSE e.date + ` + eventDefaultEndSQL + ` END)`
 	eventEndsAt    = `(` + eventEndsLocal + ` AT TIME ZONE 'America/Montevideo')`
 	montevideoDay  = `(NOW() AT TIME ZONE 'America/Montevideo')::date`
 )

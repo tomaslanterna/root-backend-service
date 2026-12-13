@@ -160,7 +160,7 @@ func TestBuildEventWhereCombinesFiltersAndAlwaysExcludesPastEvents(t *testing.T)
 	}, 1)
 
 	for _, expected := range []string{
-		"COALESCE(e.end_date AT TIME ZONE 'UTC', e.date + INTERVAL '12 hours') >= (NOW() AT TIME ZONE 'America/Montevideo')", "e.genre ILIKE $1", "e.location ILIKE $2",
+		"COALESCE(e.end_date AT TIME ZONE 'UTC', e.date + INTERVAL '7 hours') >= (NOW() AT TIME ZONE 'America/Montevideo')", "e.genre ILIKE $1", "e.location ILIKE $2",
 		"e.price >= $3", "e.price <= $4", "e.price > 0",
 		"e.date >= $5", "e.date <= $6", "e.title ILIKE $7",
 	} {
@@ -212,7 +212,7 @@ func TestGetEventZonesGroupsUpcomingEventsOfTheCountry(t *testing.T) {
 		t.Fatalf("unexpected zones: %+v", zones)
 	}
 	query := strings.Join(state.queries, "\n")
-	for _, expected := range []string{"e.date + INTERVAL '12 hours') >= (NOW()", "UPPER(TRIM(e.country))", "ORDER BY total DESC, zone ASC"} {
+	for _, expected := range []string{"e.date + INTERVAL '7 hours') >= (NOW()", "UPPER(TRIM(e.country))", "ORDER BY total DESC, zone ASC"} {
 		if !strings.Contains(query, expected) {
 			t.Fatalf("expected %q in %s", expected, query)
 		}

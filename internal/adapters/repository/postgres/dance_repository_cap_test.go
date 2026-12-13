@@ -55,7 +55,9 @@ func TestSaveDanceSessionCaps(t *testing.T) {
 	defer db.Close()
 
 	for _, stmt := range []string{
-		`CREATE TABLE events (id UUID PRIMARY KEY, date TIMESTAMP NOT NULL)`,
+		`CREATE TABLE events (id UUID PRIMARY KEY, date TIMESTAMP NOT NULL, end_date TIMESTAMPTZ)`,
+		`CREATE TABLE event_attendance (user_id UUID NOT NULL, event_id UUID NOT NULL, confirmed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+			PRIMARY KEY (user_id, event_id))`,
 		`CREATE TABLE dance_sessions (id UUID PRIMARY KEY, user_id UUID NOT NULL, event_id UUID NOT NULL REFERENCES events(id),
 			steps_count INTEGER NOT NULL DEFAULT 0, start_time TIMESTAMPTZ, end_time TIMESTAMPTZ, is_validated BOOLEAN DEFAULT false,
 			created_at TIMESTAMPTZ DEFAULT NOW(), UNIQUE (user_id, event_id))`,
