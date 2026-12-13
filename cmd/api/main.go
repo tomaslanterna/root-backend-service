@@ -486,6 +486,7 @@ func main() {
 		AIHandler:           aiHandler,
 		MatchHandler:        matchHandler,
 		DanceHandler:        danceHandler,
+		AppHandler:          handlers.NewAppHandler(eventHandler, danceService),
 		TempCrewHandler:     tempCrewHandler,
 		// Afters y "Mandanos tu evento" (AFTERS.md).
 		AfterHandler:           handlers.NewAfterHandler(afterService, s3Service),

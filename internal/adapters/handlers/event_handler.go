@@ -530,113 +530,119 @@ func (h *EventHandler) GetLiveEventStatus(w http.ResponseWriter, r *http.Request
 	}
 
 	hasLocation := r.URL.Query().Get("hasLocation") != "false"
-	latStr := r.URL.Query().Get("lat")
-	lngStr := r.URL.Query().Get("lng")
-
 	var lat, lng float64
 	if hasLocation {
-		if latStr == "" || lngStr == "" {
+		var present, valid bool
+		lat, lng, present, valid = parseLatLngQuery(r)
+		if !present {
 			respondWithError(w, http.StatusBadRequest, "lat y lng son requeridos")
 			return
 		}
-
-		var errLat, errLng error
-		lat, errLat = strconv.ParseFloat(latStr, 64)
-		lng, errLng = strconv.ParseFloat(lngStr, 64)
-
-		if errLat != nil || errLng != nil || math.IsNaN(lat) || math.IsNaN(lng) || math.IsInf(lat, 0) || math.IsInf(lng, 0) || lat < -90 || lat > 90 || lng < -180 || lng > 180 {
+		if !valid {
 			respondWithError(w, http.StatusBadRequest, "lat y lng deben ser números válidos")
 			return
 		}
 	}
 
+	body, err := h.liveStatusBody(r.Context(), userID, hasLocation, lat, lng)
+	if err != nil {
+		respondWithError(w, http.StatusInternalServerError, "Error obteniendo el estado en vivo")
+		return
+	}
+	respondWithJSON(w, http.StatusOK, body)
+}
+
+// parseLatLngQuery lee ?lat=&lng=. present: vinieron los dos; valid: son coordenadas posibles.
+func parseLatLngQuery(r *http.Request) (lat, lng float64, present, valid bool) {
+	latStr := r.URL.Query().Get("lat")
+	lngStr := r.URL.Query().Get("lng")
+	if latStr == "" || lngStr == "" {
+		return 0, 0, false, false
+	}
+	var errLat, errLng error
+	lat, errLat = strconv.ParseFloat(latStr, 64)
+	lng, errLng = strconv.ParseFloat(lngStr, 64)
+	if errLat != nil || errLng != nil || math.IsNaN(lat) || math.IsNaN(lng) || math.IsInf(lat, 0) || math.IsInf(lng, 0) || lat < -90 || lat > 90 || lng < -180 || lng > 180 {
+		return 0, 0, true, false
+	}
+	return lat, lng, true, true
+}
+
+// liveStatusBody arma la respuesta de live-status (la usan GET /v1/events/live-status y GET /v1/app/bootstrap).
+// Devuelve error solo si falló la consulta principal.
+func (h *EventHandler) liveStatusBody(ctx context.Context, userID string, hasLocation bool, lat, lng float64) (map[string]interface{}, error) {
 	var (
 		event     *domain.Event
 		userSteps int
 		err       error
-		isAtVenue bool
 	)
-
 	if hasLocation {
-		event, userSteps, err = h.eventService.GetLiveEventStatus(r.Context(), userID, lat, lng)
-		if err == nil && event != nil {
-			isAtVenue = true
+		event, userSteps, err = h.eventService.GetLiveEventStatus(ctx, userID, lat, lng)
+		if err == nil && event == nil {
+			err = sql.ErrNoRows
 		}
 	} else {
 		err = sql.ErrNoRows
 	}
 
 	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			// Si no está en el predio (o aún no arrancó la ventana geofence), buscar si tiene un evento HOY con RSVP 'going'
-			if todayProvider, ok := h.eventService.(interface {
-				GetTodayGoingEvent(ctx context.Context, userID string) (*domain.Event, error)
-			}); ok {
-				if todayEvent, todayErr := todayProvider.GetTodayGoingEvent(r.Context(), userID); todayErr == nil && todayEvent != nil {
-					h.enrichEventImage(r.Context(), todayEvent)
-					// Si ya había llegado y ahora está afuera, la app usa la llegada y los pasos guardados para
-					// ponerse al día con lo que contó el teléfono mientras la app estaba cerrada.
-					arrival := h.danceArrival(r.Context(), userID, todayEvent.ID)
-					respondWithJSON(w, http.StatusOK, map[string]interface{}{
-						"isLive":              true,
-						"isAtVenue":           false,
-						"attendanceConfirmed": false,
-						"userSteps":           arrival.steps,
-						"arrivedAt":           arrival.arrivedAt,
-						"countFrom":           arrival.countFrom,
-						"event": map[string]interface{}{
-							"id":        todayEvent.ID,
-							"title":     todayEvent.Title,
-							"date":      todayEvent.Date,
-							"endDate":   todayEvent.EndDate,
-							"location":  todayEvent.Location,
-							"lineup":    todayEvent.Lineup,
-							"genre":     todayEvent.Genre,
-							"bannerUrl": todayEvent.CinematicBannerURL,
-							"latitude":  todayEvent.Latitude,
-							"longitude": todayEvent.Longitude,
-							// La app nativa la guarda para saber, sin conexión, si una lectura de GPS te pone adentro.
-							"geofenceRadiusMeters": todayEvent.GeofenceRadiusMeters,
-						},
-					})
-					return
-				}
-			}
-
-			respondWithJSON(w, http.StatusOK, map[string]interface{}{
-				"isLive": false,
-				"event":  nil,
-			})
-			return
+		if !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
 		}
-		respondWithError(w, http.StatusInternalServerError, "Error obteniendo el estado en vivo")
-		return
+		// Si no está en el predio (o aún no arrancó la ventana geofence), buscar si tiene un evento HOY con RSVP 'going'
+		if todayProvider, ok := h.eventService.(interface {
+			GetTodayGoingEvent(ctx context.Context, userID string) (*domain.Event, error)
+		}); ok {
+			if todayEvent, todayErr := todayProvider.GetTodayGoingEvent(ctx, userID); todayErr == nil && todayEvent != nil {
+				h.enrichEventImage(ctx, todayEvent)
+				// Si ya había llegado y ahora está afuera, la app usa la llegada y los pasos guardados para
+				// ponerse al día con lo que contó el teléfono mientras la app estaba cerrada.
+				arrival := h.danceArrival(ctx, userID, todayEvent.ID)
+				return map[string]interface{}{
+					"isLive":              true,
+					"isAtVenue":           false,
+					"attendanceConfirmed": false,
+					"userSteps":           arrival.steps,
+					"arrivedAt":           arrival.arrivedAt,
+					"countFrom":           arrival.countFrom,
+					"event":               liveStatusEvent(todayEvent),
+				}, nil
+			}
+		}
+		return map[string]interface{}{
+			"isLive": false,
+			"event":  nil,
+		}, nil
 	}
 
-	h.enrichEventImage(r.Context(), event)
-	arrival := h.danceArrival(r.Context(), userID, event.ID)
-
-	respondWithJSON(w, http.StatusOK, map[string]interface{}{
+	h.enrichEventImage(ctx, event)
+	arrival := h.danceArrival(ctx, userID, event.ID)
+	return map[string]interface{}{
 		"isLive":              true,
-		"isAtVenue":           isAtVenue,
+		"isAtVenue":           true,
 		"attendanceConfirmed": true,
 		"userSteps":           userSteps,
 		"arrivedAt":           arrival.arrivedAt,
 		"countFrom":           arrival.countFrom,
-		"event": map[string]interface{}{
-			"id":                   event.ID,
-			"title":                event.Title,
-			"date":                 event.Date,
-			"endDate":              event.EndDate,
-			"location":             event.Location,
-			"lineup":               event.Lineup,
-			"genre":                event.Genre,
-			"bannerUrl":            event.CinematicBannerURL,
-			"latitude":             event.Latitude,
-			"longitude":            event.Longitude,
-			"geofenceRadiusMeters": event.GeofenceRadiusMeters,
-		},
-	})
+		"event":               liveStatusEvent(event),
+	}, nil
+}
+
+func liveStatusEvent(event *domain.Event) map[string]interface{} {
+	return map[string]interface{}{
+		"id":        event.ID,
+		"title":     event.Title,
+		"date":      event.Date,
+		"endDate":   event.EndDate,
+		"location":  event.Location,
+		"lineup":    event.Lineup,
+		"genre":     event.Genre,
+		"bannerUrl": event.CinematicBannerURL,
+		"latitude":  event.Latitude,
+		"longitude": event.Longitude,
+		// La app nativa la guarda para saber, sin conexión, si una lectura de GPS te pone adentro.
+		"geofenceRadiusMeters": event.GeofenceRadiusMeters,
+	}
 }
 
 // danceArrivalFields son los datos de tu llegada que manda live-status (RFC 3339, o nil si todavía no llegaste):

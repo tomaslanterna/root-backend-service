@@ -236,6 +236,17 @@ func (s *EventService) GetTodayGoingEvent(ctx context.Context, userID string) (*
 	return nil, nil
 }
 
+// ListUpcomingGoingEvents: fiestas con "voy" en curso o que empiezan dentro de `within` (ver el repositorio).
+// (nil, nil) si el repositorio no lo ofrece.
+func (s *EventService) ListUpcomingGoingEvents(ctx context.Context, userID string, within time.Duration) ([]domain.Event, error) {
+	if repo, ok := s.eventRepo.(interface {
+		ListUpcomingGoingEvents(ctx context.Context, userID string, within time.Duration) ([]domain.Event, error)
+	}); ok {
+		return repo.ListUpcomingGoingEvents(ctx, userID, within)
+	}
+	return nil, nil
+}
+
 // GetDanceArrival: la llegada de userID a la fiesta, desde cuándo cuentan sus pasos y cuántos tiene guardados (ver
 // el repositorio). (nil, nil) si no llegó o si el repositorio no lo ofrece.
 func (s *EventService) GetDanceArrival(ctx context.Context, userID, eventID string) (*domain.DanceArrival, error) {

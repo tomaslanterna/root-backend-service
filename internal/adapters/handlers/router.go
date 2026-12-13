@@ -27,6 +27,7 @@ type RouterConfig struct {
 	AIHandler           *AIHandler
 	MatchHandler        *MatchHandler
 	DanceHandler        *DanceHandler
+	AppHandler          *AppHandler
 	TempCrewHandler     *TempCrewHandler
 	ChatRealtime        *ChatRealtime
 	PushHandler         *PushHandler
@@ -185,6 +186,10 @@ func NewRouter(cfg RouterConfig) http.Handler {
 		// Opciones del filtro de ubicación de un país (zonas con eventos próximos).
 		r.Get("/events/filters", cfg.EventHandler.GetEventFilters)
 		r.With(AuthMiddleware).Get("/events/live-status", cfg.EventHandler.GetLiveEventStatus)
+		if cfg.AppHandler != nil {
+			// Lo pide la app nativa al abrirse (live-status + próximas fiestas + puestas al día).
+			r.With(AuthMiddleware).Get("/app/bootstrap", cfg.AppHandler.Bootstrap)
+		}
 		r.With(OptionalAuthMiddleware).Get("/events/{id}", cfg.EventHandler.GetEventByID)
 		r.With(AuthMiddleware).Post("/events/{id}/rsvp", cfg.EventHandler.RSVPEvent)
 		r.With(AuthMiddleware).Delete("/events/{id}/rsvp", cfg.EventHandler.ClearRSVP)
