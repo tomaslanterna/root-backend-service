@@ -332,6 +332,9 @@ func NewRouter(cfg RouterConfig) http.Handler {
 		// Dance Ranker
 		r.Route("/dance", func(r chi.Router) {
 			r.With(AuthMiddleware).Post("/sync", cfg.DanceHandler.SyncSteps)
+			r.With(AuthMiddleware).Post("/arrival", cfg.DanceHandler.ReportArrival)
+			r.With(AuthMiddleware).Get("/catch-up", cfg.DanceHandler.PendingCatchUps)
+			r.With(AuthMiddleware).Post("/catch-up", cfg.DanceHandler.CatchUpSteps)
 			r.With(AuthMiddleware).Get("/sessions", cfg.DanceHandler.GetMyDanceSessions)
 			r.With(OptionalAuthMiddleware).Get("/events/{id}/ranking", cfg.DanceHandler.GetEventLiveRanking)
 		})

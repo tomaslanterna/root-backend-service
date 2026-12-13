@@ -1012,7 +1012,8 @@ func (r *EventRepository) GetTodayGoingEvent(ctx context.Context, userID string)
 			COALESCE(e.lineup, '{}'), e.genre, e.price,
 			COALESCE(e.is_featured, false), COALESCE(e.created_at, NOW()),
 			0 AS going_count, 0 AS not_going_count, er.status,
-			e.ticket_tiers, e.ticket_source, e.ticket_url, e.ticket_info_fetched_at, e.slug
+			e.ticket_tiers, e.ticket_source, e.ticket_url, e.ticket_info_fetched_at,
+			e.geofence_radius_meters, e.slug
 		FROM events e
 		JOIN event_rsvps er ON e.id = er.event_id
 		WHERE er.user_id = $1::uuid

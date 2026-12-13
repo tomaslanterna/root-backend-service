@@ -595,6 +595,8 @@ func (h *EventHandler) GetLiveEventStatus(w http.ResponseWriter, r *http.Request
 							"bannerUrl": todayEvent.CinematicBannerURL,
 							"latitude":  todayEvent.Latitude,
 							"longitude": todayEvent.Longitude,
+							// La app nativa la guarda para saber, sin conexión, si una lectura de GPS te pone adentro.
+							"geofenceRadiusMeters": todayEvent.GeofenceRadiusMeters,
 						},
 					})
 					return

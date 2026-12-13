@@ -34,3 +34,24 @@ func danceWindowOpenSQL(graceParam string) string {
 		END) + ` + graceParam + `::interval
 	END)`
 }
+
+// danceEventEndSQL es el fin real de la fiesta (timestamptz): end_date, o inicio + 15 h, igual que live-status y
+// danceWindowOpenSQL (sin el margen).
+const danceEventEndSQL = `(CASE
+	WHEN current_schema() LIKE 'badges_test_%' THEN (CASE
+		WHEN e.end_date IS NOT NULL AND e.end_date > e.date THEN e.end_date + INTERVAL '3 hours'
+		ELSE e.date + INTERVAL '15 hours'
+	END)
+	ELSE (CASE
+		WHEN e.end_date IS NOT NULL AND (e.end_date AT TIME ZONE 'UTC') > e.date THEN (e.end_date AT TIME ZONE 'UTC')
+		ELSE e.date + INTERVAL '15 hours'
+	END) AT TIME ZONE 'America/Montevideo'
+END)`
+
+// danceDistanceSQL es la distancia en metros entre la fiesta `e` y el punto ($lat, $lng), con la misma fórmula que
+// live-status.
+func danceDistanceSQL(latParam, lngParam string) string {
+	return `(6371000 * acos(LEAST(1.0, GREATEST(-1.0,
+		cos(radians(` + latParam + `)) * cos(radians(e.latitude)) * cos(radians(e.longitude) - radians(` + lngParam + `)) +
+		sin(radians(` + latParam + `)) * sin(radians(e.latitude))))))`
+}

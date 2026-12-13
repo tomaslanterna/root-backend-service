@@ -2,6 +2,8 @@ package ports
 
 import (
 	"context"
+	"time"
+
 	"root-backend-service/internal/core/domain"
 )
 
@@ -147,6 +149,17 @@ type CommunityRepository interface {
 	GetPromotedEvents(ctx context.Context, communityID string) ([]domain.Event, error)
 	UpdatePromotedEvents(ctx context.Context, communityID string, eventIDs []string) ([]domain.Event, error)
 	GetActiveCommunityMemberIDs(ctx context.Context, communityID string) ([]string, error)
+}
+
+// DanceRecoveryRepository: llegada diferida y puesta al día después de la fiesta (ver ReportDanceArrivalRequest).
+// Aparte de DanceRepository para no obligar a todos los dobles de test a implementarla.
+type DanceRecoveryRepository interface {
+	// ReportArrival valida la lectura (RSVP "voy", horario y geocerca de la fiesta a esa hora) y registra la asistencia
+	// con esa hora, o la adelanta si ya existía. Crea la sesión de baile si falta. ErrDanceArrivalRejected si no pasa.
+	ReportArrival(ctx context.Context, userID string, req ReportDanceArrivalRequest) (*domain.DanceArrival, error)
+	ListPendingCatchUps(ctx context.Context, userID string, maxAge time.Duration) ([]DanceCatchUp, error)
+	// CatchUpSteps: ErrDanceCatchUpNotAllowed si no hay asistencia, la fiesta sigue o pasó maxAge desde el fin.
+	CatchUpSteps(ctx context.Context, userID string, req DanceCatchUpRequest, maxAge time.Duration) (int, error)
 }
 
 type DanceRepository interface {
