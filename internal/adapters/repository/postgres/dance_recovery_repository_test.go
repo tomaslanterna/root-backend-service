@@ -166,9 +166,13 @@ func TestDanceRecoveryPostgresIntegration(t *testing.T) {
 
 	t.Run("puesta al día después de la fiesta", func(t *testing.T) {
 		user := uuid.NewString()
-		ended := newEvent(10*time.Hour, -time.Hour)
+		// Terminó hace 3 h: el sync en vivo ya cerró (fin + 2 h), se acepta la puesta al día.
+		ended := newEvent(12*time.Hour, -3*time.Hour)
+		// Terminó hace 1 h: el sync en vivo todavía suma deltas; un total ahora se contaría dos veces.
+		recentlyEnded := newEvent(8*time.Hour, -time.Hour)
 		ongoing := newEvent(time.Hour, 5*time.Hour)
 		going(user, ended)
+		going(user, recentlyEnded)
 		going(user, ongoing)
 		// La lectura sin conexión de hace 8 h llega recién ahora, con la fiesta terminada: igual cuenta.
 		if err := arrive(user, ended, now.Add(-8*time.Hour), lat, lng); err != nil {
@@ -177,23 +181,30 @@ func TestDanceRecoveryPostgresIntegration(t *testing.T) {
 		if err := arrive(user, ongoing, now.Add(-10*time.Minute), lat, lng); err != nil {
 			t.Fatal(err)
 		}
+		if err := arrive(user, recentlyEnded, now.Add(-5*time.Hour), lat, lng); err != nil {
+			t.Fatal(err)
+		}
 
 		pending, err := repo.ListPendingCatchUps(ctx, user, ports.DanceCatchUpMaxAge)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if len(pending) != 1 || pending[0].EventID != ended || pending[0].Title != "Fiesta" {
-			t.Fatalf("pending = %+v, want only the ended event", pending)
+			t.Fatalf("pending = %+v, want only the event whose live sync already closed", pending)
 		}
-		if d := pending[0].EndsAt.Sub(now.Add(-time.Hour)); d > time.Second || d < -time.Second {
-			t.Fatalf("endsAt = %v, want an hour ago", pending[0].EndsAt)
+		if d := pending[0].EndsAt.Sub(now.Add(-3 * time.Hour)); d > time.Second || d < -time.Second {
+			t.Fatalf("endsAt = %v, want three hours ago", pending[0].EndsAt)
 		}
 
 		catchUp := func(eventID string, total int, to *time.Time) (int, error) {
 			return repo.CatchUpSteps(ctx, user, ports.DanceCatchUpRequest{EventID: eventID, TotalSteps: total, To: to}, ports.DanceCatchUpMaxAge)
 		}
-		if _, err := catchUp(ongoing, 1000, nil); !errors.Is(err, ports.ErrDanceCatchUpNotAllowed) {
-			t.Fatalf("ongoing event: err = %v, want ErrDanceCatchUpNotAllowed", err)
+		// Todavía no (no es definitivo: 425 y la app reintenta): la fiesta sigue o el sync en vivo no cerró.
+		if _, err := catchUp(ongoing, 1000, nil); !errors.Is(err, ports.ErrDanceCatchUpTooEarly) {
+			t.Fatalf("ongoing event: err = %v, want ErrDanceCatchUpTooEarly", err)
+		}
+		if _, err := catchUp(recentlyEnded, 1000, nil); !errors.Is(err, ports.ErrDanceCatchUpTooEarly) {
+			t.Fatalf("live sync still open: err = %v, want ErrDanceCatchUpTooEarly", err)
 		}
 		steps, err := catchUp(ended, 12000, nil)
 		if err != nil || steps != 12000 {

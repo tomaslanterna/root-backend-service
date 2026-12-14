@@ -87,7 +87,9 @@ func (r *danceRepository) ReportArrival(ctx context.Context, userID string, req 
 }
 
 // ListPendingCatchUps devuelve las fiestas que terminaron hace menos de maxAge en las que tenés asistencia, con desde
-// cuándo cuentan tus pasos y los que ya tiene guardados el backend. Como mucho 5, la más reciente primero.
+// cuándo cuentan tus pasos y los que ya tiene guardados el backend. Como mucho 5, la más reciente primero. Solo las
+// que ya cerraron el sync en vivo (fin + ports.DanceCatchUpOpensAfterEnd): así ni las apps que esperan menos piden
+// una puesta al día antes de tiempo.
 func (r *danceRepository) ListPendingCatchUps(ctx context.Context, userID string, maxAge time.Duration) ([]ports.DanceCatchUp, error) {
 	rows, err := r.db.QueryContext(ctx, `
 		SELECT e.id, COALESCE(e.title, ''), COALESCE(ds.start_time, `+danceCountingStartSQL+`), `+danceEventEndSQL+`,
@@ -98,11 +100,11 @@ func (r *danceRepository) ListPendingCatchUps(ctx context.Context, userID string
 		WHERE a.user_id = $1::uuid
 		  -- Acota por el índice (user_id, confirmed_at): una fiesta dura menos de 2 días.
 		  AND a.confirmed_at >= NOW() - $2::interval - INTERVAL '2 days'
-		  AND NOW() > `+danceEventEndSQL+`
+		  AND NOW() > `+danceEventEndSQL+` + $3::interval
 		  AND NOW() <= `+danceEventEndSQL+` + $2::interval
 		ORDER BY 4 DESC
 		LIMIT 5`,
-		uuidArg(userID), intervalArg(maxAge),
+		uuidArg(userID), intervalArg(maxAge), intervalArg(ports.DanceCatchUpOpensAfterEnd),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("listing dance catch-ups: %w", err)
@@ -124,13 +126,34 @@ func (r *danceRepository) ListPendingCatchUps(ctx context.Context, userID string
 
 // CatchUpSteps guarda el total de pasos de una fiesta ya terminada: el mayor entre lo que había y el total recibido,
 // con el tope por minuto contado desde el inicio de la sesión hasta `To` (o el fin de la fiesta) y el tope por
-// sesión. Como guarda un total y no suma, reintentar no duplica. Solo con asistencia y entre el fin y fin + maxAge.
+// sesión. Como guarda un total y no suma, reintentar no duplica. Solo con asistencia y entre el cierre del sync en
+// vivo (fin + ports.DanceCatchUpOpensAfterEnd) y fin + maxAge: antes, el sync todavía suma deltas y uno que llegara
+// después de este total se contaría dos veces (ports.ErrDanceCatchUpTooEarly, la app reintenta más tarde).
 func (r *danceRepository) CatchUpSteps(ctx context.Context, userID string, req ports.DanceCatchUpRequest, maxAge time.Duration) (int, error) {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, fmt.Errorf("begin dance catch-up: %w", err)
 	}
 	defer tx.Rollback()
+
+	// Sin asistencia no hay puesta al día; con la fiesta en curso o el sync en vivo todavía abierto, es temprano.
+	var tooEarly bool
+	err = tx.QueryRowContext(ctx, `
+		SELECT NOW() <= `+danceEventEndSQL+` + $3::interval
+		FROM event_attendance a
+		JOIN events e ON e.id = a.event_id
+		WHERE a.user_id = $1::uuid AND a.event_id = $2::uuid`,
+		uuidArg(userID), uuidArg(req.EventID), intervalArg(ports.DanceCatchUpOpensAfterEnd),
+	).Scan(&tooEarly)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ports.ErrDanceCatchUpNotAllowed
+	}
+	if err != nil {
+		return 0, fmt.Errorf("checking dance catch-up window: %w", err)
+	}
+	if tooEarly {
+		return 0, ports.ErrDanceCatchUpTooEarly
+	}
 
 	// Si live-status registró la asistencia pero no llegó a crear la sesión, se crea acá.
 	if _, err := tx.ExecContext(ctx, `
@@ -164,10 +187,10 @@ func (r *danceRepository) CatchUpSteps(ctx context.Context, userID string, req p
 			end_time = NOW(),
 			is_validated = true
 		FROM s
-		WHERE ds.id = s.id AND NOW() > s.end_at AND NOW() <= s.end_at + $7::interval
+		WHERE ds.id = s.id AND NOW() > s.end_at + $8::interval AND NOW() <= s.end_at + $7::interval
 		RETURNING ds.steps_count`,
 		uuidArg(userID), uuidArg(req.EventID), req.TotalSteps, ports.MaxDanceStepsPerSession, to,
-		ports.MaxDanceStepsPerMinute, intervalArg(maxAge),
+		ports.MaxDanceStepsPerMinute, intervalArg(maxAge), intervalArg(ports.DanceCatchUpOpensAfterEnd),
 	).Scan(&steps)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, ports.ErrDanceCatchUpNotAllowed
