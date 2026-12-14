@@ -66,12 +66,13 @@ type FlyerTarget struct {
 // placeholder (placeholder/...) or the old generic Unsplash photo.
 const noFlyer = `(COALESCE(trim(cinematic_banner_url), '') = '' OR cinematic_banner_url LIKE 'placeholder/%' OR cinematic_banner_url LIKE 'https://images.unsplash.com/%')`
 
-// WithoutFlyer lists the upcoming events with no real flyer.
+// WithoutFlyer lists the upcoming events with no real flyer. Test events
+// (events.test_only) never get one.
 func (s *SQLStore) WithoutFlyer(ctx context.Context) ([]FlyerTarget, error) {
 	rows, err := s.DB.QueryContext(ctx, `
 		SELECT id::text, title, date, location, COALESCE(ticket_url, ''), COALESCE(ticket_source, ''), COALESCE(source_url, '')
 		FROM events
-		WHERE `+noFlyer+` AND date > (now() AT TIME ZONE 'America/Montevideo') - interval '1 day'
+		WHERE `+noFlyer+` AND date > (now() AT TIME ZONE 'America/Montevideo') - interval '1 day' AND NOT test_only
 		ORDER BY date`)
 	if err != nil {
 		return nil, fmt.Errorf("leyendo eventos sin flyer: %w", err)
@@ -115,11 +116,12 @@ type TicketTarget struct {
 }
 
 // WithoutTicket lists the events that haven't happened yet and have neither a
-// ticket_url nor a ticket_source.
+// ticket_url nor a ticket_source. Test events (events.test_only) are left out:
+// their title would end up in a ticket search.
 func (s *SQLStore) WithoutTicket(ctx context.Context) ([]TicketTarget, error) {
 	rows, err := s.DB.QueryContext(ctx, `
 		SELECT id::text, title, date, location FROM events
-		WHERE date > (now() AT TIME ZONE 'America/Montevideo')
+		WHERE date > (now() AT TIME ZONE 'America/Montevideo') AND NOT test_only
 		  AND COALESCE(trim(ticket_url), '') = '' AND COALESCE(trim(ticket_source), '') = ''
 		ORDER BY date`)
 	if err != nil {

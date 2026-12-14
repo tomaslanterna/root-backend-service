@@ -48,6 +48,8 @@ type Event struct {
 	Slug string `json:"slug,omitempty"`
 	// Afters solo viene en el detalle (GET /v1/events/:id), cargado en la misma consulta del evento.
 	Afters *AftersEventSummary `json:"afters,omitempty"`
+	// TestOnly: evento de prueba oculto (ver test_event.go). Solo lo ven los testers.
+	TestOnly bool `json:"testOnly,omitempty"`
 }
 
 type Attendee struct {

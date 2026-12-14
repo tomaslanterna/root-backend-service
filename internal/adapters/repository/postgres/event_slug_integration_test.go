@@ -70,11 +70,12 @@ func TestEventSlugPostgresIntegration(t *testing.T) {
 			t.Fatalf("%s: %v", query, err)
 		}
 	}
-	mustExec(`CREATE TABLE events(id UUID PRIMARY KEY DEFAULT gen_random_uuid(), title VARCHAR NOT NULL, producer_id UUID, date TIMESTAMP NOT NULL,
+	mustExec(`CREATE TABLE events(test_only BOOLEAN NOT NULL DEFAULT false, id UUID PRIMARY KEY DEFAULT gen_random_uuid(), title VARCHAR NOT NULL, producer_id UUID, date TIMESTAMP NOT NULL,
  end_date TIMESTAMPTZ, location VARCHAR NOT NULL DEFAULT 'Montevideo', latitude DOUBLE PRECISION, longitude DOUBLE PRECISION,
  cinematic_banner_url TEXT, description TEXT, lineup TEXT[], genre VARCHAR(100), price NUMERIC(10,2), is_featured BOOLEAN,
  created_at TIMESTAMP, ticket_tiers JSONB, ticket_source TEXT, ticket_url TEXT, ticket_info_fetched_at TIMESTAMP,
  geofence_radius_meters INTEGER, department TEXT, country TEXT, city TEXT)`)
+	mustExec(`CREATE TABLE event_testers(user_id UUID PRIMARY KEY)`)
 	mustExec(`CREATE TABLE event_rsvps(user_id UUID NOT NULL, event_id UUID NOT NULL, status VARCHAR, created_at TIMESTAMP DEFAULT now(), PRIMARY KEY(user_id, event_id))`)
 
 	insert := func(title, date string, createdAt string) string {
