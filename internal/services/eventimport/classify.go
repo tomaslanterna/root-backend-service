@@ -61,7 +61,7 @@ Respondé con "confidence" de 0 a 100: qué tan seguro estás de tu respuesta se
 Devolvé un elemento por evento, con su número en "n" y el motivo en una frase en "reason".
 
 ` + list.String()
-	resp, err := generate(ctx, g.D.Client, g.D.Model, prompt, &genai.GenerateContentConfig{
+	resp, err := g.D.generate(ctx, prompt, &genai.GenerateContentConfig{
 		ResponseMIMEType: "application/json",
 		ResponseSchema: &genai.Schema{Type: genai.TypeArray, Items: &genai.Schema{
 			Type: genai.TypeObject,

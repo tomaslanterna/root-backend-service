@@ -32,6 +32,8 @@ type GeminiDiscoverer struct {
 	// Regions, when set, replace the regions of every country (--regions, for a
 	// run limited to one country).
 	Regions []string
+	// Usage adds up the calls of the run (usage.go).
+	Usage *GeminiUsage
 }
 
 func NewGeminiDiscoverer(ctx context.Context, apiKey, model string, web *Web) (*GeminiDiscoverer, error) {
@@ -39,7 +41,7 @@ func NewGeminiDiscoverer(ctx context.Context, apiKey, model string, web *Web) (*
 	if err != nil {
 		return nil, fmt.Errorf("creando cliente Gemini: %w", err)
 	}
-	return &GeminiDiscoverer{Client: client, Model: model, Web: web, Countries: Countries}, nil
+	return &GeminiDiscoverer{Client: client, Model: model, Web: web, Countries: Countries, Usage: &GeminiUsage{}}, nil
 }
 
 var spanishMonths = []string{"enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"}
@@ -90,10 +92,14 @@ type PartialError struct{ Problems []string }
 
 func (e *PartialError) Error() string { return strings.Join(e.Problems, "; ") }
 
-// generate calls Gemini, waiting and retrying (twice) when it answers 429 or 503.
-func generate(ctx context.Context, client *genai.Client, model, prompt string, cfg *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
+// generate calls Gemini, waiting and retrying (twice) when it answers 429 or
+// 503, and records each answer in d.Usage.
+func (d *GeminiDiscoverer) generate(ctx context.Context, prompt string, cfg *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
 	for attempt := 0; ; attempt++ {
-		resp, err := client.Models.GenerateContent(ctx, model, genai.Text(prompt), cfg)
+		resp, err := d.Client.Models.GenerateContent(ctx, d.Model, genai.Text(prompt), cfg)
+		if err == nil {
+			d.Usage.record(resp, grounded(cfg))
+		}
 		if err == nil || attempt >= 2 || !retryableGemini(err) {
 			return resp, err
 		}
@@ -131,7 +137,7 @@ Escribí "desconocido" en lo que no encuentres. No inventes datos ni URLs: solo 
 		region, country.Name, month, w.From.Format("2006-01-02"), w.To.Format("2006-01-02"), country.Name,
 		map[string]string{"UY": "departamento", "AR": "provincia"}[country.Code], country.Sellers)
 
-	resp, err := generate(ctx, d.Client, d.Model, prompt, &genai.GenerateContentConfig{
+	resp, err := d.generate(ctx, prompt, &genai.GenerateContentConfig{
 		Tools:       []*genai.Tool{{GoogleSearch: &genai.GoogleSearch{}}},
 		Temperature: genai.Ptr[float32](0.1),
 	})
@@ -201,7 +207,7 @@ func (d *GeminiDiscoverer) structure(ctx context.Context, findings string, sourc
 	}}
 	prompt := structurePrompt(findings, sources, country, w)
 
-	resp, err := generate(ctx, d.Client, d.Model, prompt, &genai.GenerateContentConfig{
+	resp, err := d.generate(ctx, prompt, &genai.GenerateContentConfig{
 		ResponseMIMEType: "application/json",
 		ResponseSchema:   schema,
 		Temperature:      genai.Ptr[float32](0),
@@ -279,7 +285,7 @@ func (d *GeminiDiscoverer) FindPages(ctx context.Context, ev Event) ([]string, e
 	country := countryOrDefault(ev.Country)
 	prompt := fmt.Sprintf(`Buscá la página de venta de entradas (%s, etc.) o la página oficial del evento "%s" en %s, %s, el %s. Respondé con las URLs de esas páginas.`,
 		country.Sellers, ev.Title, join(ev.VenueName, ev.City), country.Name, ev.StartsAt.Format("2006-01-02"))
-	resp, err := generate(ctx, d.Client, d.Model, prompt, &genai.GenerateContentConfig{
+	resp, err := d.generate(ctx, prompt, &genai.GenerateContentConfig{
 		Tools:       []*genai.Tool{{GoogleSearch: &genai.GoogleSearch{}}},
 		Temperature: genai.Ptr[float32](0),
 	})

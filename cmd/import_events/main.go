@@ -61,9 +61,16 @@ func (u s3Uploader) Delete(ctx context.Context, key string) error {
 
 // ticketAdapter lets the importer reuse the app's Gemini ticket reader on the
 // content of a page the importer already read.
-type ticketAdapter struct{ gemini *aiservice.GeminiClient }
+type ticketAdapter struct {
+	gemini *aiservice.GeminiClient
+	usage  *eventimport.GeminiUsage // the reader doesn't report tokens: they are estimated
+}
+
+// ticketPromptChars is about the length of the ticket reader's instructions.
+const ticketPromptChars = 2500
 
 func (t ticketAdapter) Fetch(ctx context.Context, title, date, location, country, ticketURL, content string) (string, []eventimport.Tier, error) {
+	t.usage.AddEstimated(ticketPromptChars + len(content))
 	info, err := aiservice.ExtractTickets(ctx, t.gemini, title, date, location, country, ticketURL, content)
 	if err != nil {
 		return "", nil, err
@@ -183,7 +190,7 @@ func run(ctx context.Context, cfg config) error {
 		Finder:     discoverer,
 		Geocoder:   eventimport.NewNominatim(),
 		Pages:      web,
-		Tickets:    ticketAdapter{aiservice.NewGeminiClient(apiKey)},
+		Tickets:    ticketAdapter{gemini: aiservice.NewGeminiClient(apiKey), usage: discoverer.Usage},
 		Store:      store,
 		Excluded:   eventimport.DefaultExcluded,
 		Options:    eventimport.Options{DryRun: dryRun, AllowNoFlyer: cfg.allowNoFlyer, AllowNoCoords: cfg.allowNoCoords, Max: maxCreate},
@@ -206,6 +213,9 @@ func run(ctx context.Context, cfg config) error {
 	from := time.Date(today.Year(), today.Month(), today.Day(), 0, 0, 0, 0, time.UTC)
 	window := eventimport.Window{From: from, To: from.AddDate(0, 0, days)}
 	log.Printf("buscando eventos de %s entre %s y %s (dry-run=%v)", strings.Join(codes, " y "), window.From.Format("2006-01-02"), window.To.Format("2006-01-02"), dryRun)
+
+	// Every run ends saying what it asked of Gemini, also when it fails.
+	defer func() { fmt.Printf("\n%s\n", discoverer.Usage.Summary()) }()
 
 	results, err := imp.Run(ctx, window)
 	if err != nil {

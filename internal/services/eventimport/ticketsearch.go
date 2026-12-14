@@ -27,7 +27,7 @@ Si no encontrás la página de ese evento exacto y de esa fecha, decilo; no devu
 	var lastErr error
 	for attempt := 0; attempt < 2; attempt++ {
 		cctx, cancel := context.WithTimeout(ctx, 100*time.Second)
-		resp, err := generate(cctx, f.D.Client, f.D.Model, prompt, &genai.GenerateContentConfig{
+		resp, err := f.D.generate(cctx, prompt, &genai.GenerateContentConfig{
 			Tools:       []*genai.Tool{{GoogleSearch: &genai.GoogleSearch{}}},
 			Temperature: genai.Ptr[float32](0),
 		})
