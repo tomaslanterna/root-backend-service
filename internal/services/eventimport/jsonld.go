@@ -127,30 +127,44 @@ func (e LDEvent) Cancelled() bool {
 	return strings.Contains(s, "cancelled") || strings.Contains(s, "postponed")
 }
 
-// SaysUruguay is true only when the page places the event in Uruguay, by its
-// coordinates or its country. Used for sites that mostly sell in Argentina.
-func (e LDEvent) SaysUruguay() bool {
+// CountryCode says which country the page places the event in: "UY", "AR",
+// "?" for another country, "" when it doesn't say. The country field wins,
+// then the coordinates, then a region or address that can only be in one of
+// the two (Río Negro, Colonia, Salto or Florida exist on both banks).
+func (e LDEvent) CountryCode() string {
+	if strings.TrimSpace(e.Country) != "" {
+		if c := countryFromName(e.Country); c != nil {
+			return c.Code
+		}
+		return "?"
+	}
 	if e.Lat != nil && e.Lng != nil && (*e.Lat != 0 || *e.Lng != 0) {
-		return InUruguay(*e.Lat, *e.Lng)
+		if c := CountryAt(*e.Lat, *e.Lng); c != nil {
+			return c.Code
+		}
+		return "?"
 	}
-	switch strings.ToLower(strings.TrimSpace(e.Country)) {
-	case "uy", "ury", "uruguay":
-		return true
+	if d := departmentOf(e.Region); d != "" && !ambiguousRegion[normalize(d)] {
+		return "UY"
 	}
-	return departmentOf(e.Region) != "" && departmentOf(e.Region) != "Colonia" // "Colonia" is also a town in Argentina
+	if p := provinceOf(e.Region); p != "" && !ambiguousRegion[normalize(p)] {
+		return "AR"
+	}
+	// "Ruta 11, B7600 Mar del Plata, Provincia de Buenos Aires, Argentina"
+	words := " " + normalize(e.Street+" "+e.Locality) + " "
+	switch {
+	case strings.HasSuffix(words, " argentina "):
+		return "AR"
+	case strings.HasSuffix(words, " uruguay "):
+		return "UY"
+	}
+	return ""
 }
 
-// InUruguay is false only when the page says the event is in another country.
-func (e LDEvent) InUruguay() bool {
-	if e.Lat != nil && e.Lng != nil && (*e.Lat != 0 || *e.Lng != 0) {
-		return InUruguay(*e.Lat, *e.Lng)
-	}
-	switch strings.ToLower(strings.TrimSpace(e.Country)) {
-	case "", "uy", "ury", "uruguay":
-		return true
-	}
-	return false
-}
+// ambiguousRegion are names of a Uruguayan department that are also an
+// Argentine province, town or neighbourhood.
+var ambiguousRegion = map[string]bool{"colonia": true, "rio negro": true, "san jose": true, "florida": true,
+	"rivera": true, "salto": true, "artigas": true, "flores": true}
 
 // str reads a JSON-LD text. Some sites escape HTML twice ("Miguelete &amp;
 // Piedra Alta"), so entities are decoded.

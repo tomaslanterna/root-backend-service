@@ -1,9 +1,9 @@
 // Package eventimport finds upcoming electronic-music events in Uruguay and
-// loads them into the events table with flyer, venue, coordinates, lineup and
-// ticket info. Events come from two places: sites read directly by code
-// (agendaelectronica.uy and the ticket sellers Entraste, MiEntrada, Venti and
-// Cobra Ticket, through their sitemaps and schema.org data) and a web search
-// with Gemini for the rest. Everything an LLM returns is treated as untrusted
+// Argentina and loads them into the events table with flyer, venue,
+// coordinates, lineup and ticket info. Events come from two places: sites read
+// directly by code (agendas and ticket sellers, through their sitemaps and
+// schema.org data, see DefaultSources) and a web search with Gemini for the
+// rest. Only electronic music gets in (genre.go). Everything an LLM returns is treated as untrusted
 // input: dates, URLs, images and coordinates are verified by code before
 // anything is stored.
 package eventimport
@@ -13,11 +13,12 @@ import "time"
 // Candidate is a raw event as extracted by the LLM. Nothing here is trusted.
 type Candidate struct {
 	Title       string   `json:"title"`
-	StartsAt    string   `json:"startsAt"` // local Uruguay time, e.g. 2026-12-05T23:00
+	StartsAt    string   `json:"startsAt"` // local time of the event's country, e.g. 2026-12-05T23:00
 	EndsAt      string   `json:"endsAt"`
 	VenueName   string   `json:"venueName"`
 	Address     string   `json:"address"`
 	City        string   `json:"city"`
+	Region      string   `json:"region"` // department (Uruguay) or province (Argentina)
 	Genre       string   `json:"genre"`
 	Lineup      []string `json:"lineup"`
 	Description string   `json:"description"`
@@ -26,16 +27,20 @@ type Candidate struct {
 
 	// Sources are the pages the search consulted. Set by code, never by the LLM.
 	Sources []string `json:"-"`
+	// Country is the country the search was about ("UY", "AR"). Set by code.
+	Country string `json:"-"`
 }
 
 // Event is a validated candidate, ready to be enriched.
 type Event struct {
 	Title       string
-	StartsAt    time.Time // wall-clock Uruguay time stored as-is (events.date has no zone)
+	Country     string    // "UY" or "AR"
+	StartsAt    time.Time // wall-clock time of the event's country, stored as-is (events.date has no zone)
 	EndsAt      *time.Time
 	VenueName   string
 	Address     string
 	City        string
+	Region      string // department or province, as the page or search gives it
 	Genre       string
 	Lineup      []string
 	Description string
@@ -43,14 +48,15 @@ type Event struct {
 	TicketURL   string
 }
 
-// Place is a resolved location.
+// Place is a resolved location. Department is what events.department stores:
+// the Uruguayan department, or the Argentine zone of the app's filter (zoneFor).
 type Place struct {
 	Lat, Lng   float64
 	City       string
 	Department string
 }
 
-// Window is the date range being searched, in Uruguay local time.
+// Window is the date range being searched, in local time.
 type Window struct {
 	From, To time.Time
 }
@@ -85,6 +91,10 @@ type Existing struct {
 	Date      time.Time
 	SourceURL string
 	TicketURL string
+	Country   string // "" when not stored
+	// Coordinates, when known: two events far apart are never the same one.
+	Lat, Lng float64
+	HasPoint bool
 }
 
 // KnownVenue is a venue we already have coordinates for.

@@ -17,7 +17,7 @@ import (
 type Listing struct {
 	Event
 	Page       *Page
-	Place      *Place // when the page gives coordinates inside Uruguay
+	Place      *Place // when the page gives coordinates inside the event's country
 	Category   string // the site's own category ("Fiestas"), to tell parties from plays
 	Electronic bool   // the site only lists electronic music, no need to classify
 	Site       string
@@ -37,7 +37,8 @@ type siteFetcher interface {
 }
 
 // SitemapSource reads a site's sitemap and the schema.org Event of each event
-// page. It covers Entraste, Venti, MiEntrada and agendaelectronica.uy.
+// page. It covers agendaelectronica.uy, Entraste, MiEntrada, Venti, Sold Out
+// and Eleven Flow.
 type SitemapSource struct {
 	Site       string
 	Sitemap    string
@@ -45,11 +46,20 @@ type SitemapSource struct {
 	Electronic bool
 	MaxPages   int           // pages read per run (Venti asks for 10 s between requests)
 	MaxAge     time.Duration // skip pages whose <lastmod> is older than this (0: no limit)
-	// RequireUruguay keeps only pages that place the event in Uruguay (Venti
-	// mostly sells in Argentina, and some of its pages don't name the country).
-	RequireUruguay bool
-	Web            siteFetcher
-	Now            func() time.Time
+	// Countries are the countries whose events are kept ("UY", "AR"). A page
+	// that doesn't say where the event is counts as the only country listed;
+	// with several, it is left out.
+	Countries []string
+	// RequireCountry leaves out pages that don't say their country.
+	RequireCountry bool
+	// Filter, when set, keeps only the sitemap URLs worth reading (a general
+	// agenda: those whose name sounds electronic; dated URLs: the upcoming ones).
+	Filter func(loc string, w Window) bool
+	// Prepare, when set, fixes a page the site's own way before it is read
+	// (Sold Out: its JSON-LD image is a card it draws, the flyer is elsewhere).
+	Prepare func(page *Page)
+	Web     siteFetcher
+	Now     func() time.Time
 }
 
 func (s *SitemapSource) Name() string { return s.Site }
@@ -98,7 +108,7 @@ func (s *SitemapSource) List(ctx context.Context, w Window, known func(string) b
 	var entries []sitemapEntry
 	for _, e := range parseSitemap(body) {
 		u, err := url.Parse(e.loc)
-		if err != nil || (s.Keep != nil && !s.Keep(u)) || known(cleanURL(e.loc)) {
+		if err != nil || (s.Keep != nil && !s.Keep(u)) || known(cleanURL(e.loc)) || (s.Filter != nil && !s.Filter(e.loc, w)) {
 			continue
 		}
 		if s.MaxAge > 0 && !e.lastmod.IsZero() && now.Sub(e.lastmod) > s.MaxAge {
@@ -123,10 +133,13 @@ func (s *SitemapSource) List(ctx context.Context, w Window, known func(string) b
 			log.Printf("%s: %s: %v", s.Site, e.loc, err)
 			continue
 		}
-		if ld := page.Event(); s.RequireUruguay && (ld == nil || !ld.SaysUruguay()) {
+		if s.Prepare != nil {
+			s.Prepare(page)
+		}
+		if s.RequireCountry && (page.Event() == nil || page.Event().CountryCode() == "") {
 			continue
 		}
-		if l, ok := listingFromPage(s.Site, page, w); ok {
+		if l, ok := listingFromPage(s.Site, page, w, s.Countries...); ok {
 			l.Electronic = s.Electronic
 			out = append(out, l)
 		}
@@ -139,24 +152,42 @@ func (s *SitemapSource) List(ctx context.Context, w Window, known func(string) b
 }
 
 // listingFromPage turns a page's schema.org event into a listing, if it is a
-// confirmed event in Uruguay inside the window.
-func listingFromPage(site string, page *Page, w Window) (Listing, bool) {
+// confirmed event inside the window in one of countries (Uruguay when none is
+// given). A page that doesn't say its country is only accepted when a single
+// country is allowed.
+func listingFromPage(site string, page *Page, w Window, countries ...string) (Listing, bool) {
+	if len(countries) == 0 {
+		countries = []string{CountryUY.Code}
+	}
 	ld := page.Event()
-	if ld == nil || ld.Cancelled() || !ld.InUruguay() {
+	if ld == nil || ld.Cancelled() {
 		return Listing{}, false
 	}
-	city := firstNonEmpty(ld.Locality, ld.Region)
+	code := ld.CountryCode()
+	if code == "" && len(countries) == 1 {
+		code = countries[0]
+	}
+	if !contains(countries, code) {
+		return Listing{}, false
+	}
+	country, _ := CountryByCode(code)
+	city := ld.Locality
+	if city == "" && code == "AR" {
+		city = cityFromAddress(ld.Street)
+	}
 	address := ld.Street
 	if normalize(address) == normalize(ld.Venue) || normalize(address) == normalize(city) {
 		address = ""
 	}
 	ev, err := Validate(Candidate{
 		Title:       ld.Name,
+		Country:     code,
 		StartsAt:    ld.StartDate,
 		EndsAt:      ld.EndDate,
 		VenueName:   ld.Venue,
 		Address:     address,
 		City:        city,
+		Region:      ld.Region,
 		Lineup:      ld.Performers,
 		Description: stripTags(ld.Description),
 		EventURL:    page.FinalURL,
@@ -169,8 +200,9 @@ func listingFromPage(site string, page *Page, w Window) (Listing, bool) {
 	}
 	preferFullFlyer(page)
 	l := Listing{Event: ev, Page: page, Site: site}
-	if ld.Lat != nil && ld.Lng != nil && InUruguay(*ld.Lat, *ld.Lng) {
-		l.Place = &Place{Lat: *ld.Lat, Lng: *ld.Lng, City: city, Department: departmentOf(ld.Region)}
+	if ld.Lat != nil && ld.Lng != nil && country.Contains(*ld.Lat, *ld.Lng) {
+		l.Place = &Place{Lat: *ld.Lat, Lng: *ld.Lng, City: city,
+			Department: zoneFor(code, ld.Region, city, ld.Street, *ld.Lat, *ld.Lng, true)}
 	}
 	return l, true
 }
@@ -191,35 +223,53 @@ var tag = regexp.MustCompile(`<[^>]*>`)
 
 func stripTags(s string) string { return clean(tag.ReplaceAllString(s, " "), 1200) }
 
-// departmentOf keeps a region only when it is a Uruguayan department.
-func departmentOf(region string) string {
-	key := normalize(strings.TrimPrefix(strings.TrimSpace(region), "Departamento de "))
-	for _, d := range departments {
-		if normalize(d) == key {
-			return d
-		}
+// DefaultSources are the sites read directly on every run, for the given
+// countries (both when none). Sites that block bots or forbid them in robots.txt
+// are not read: their events only come from the web search, and only their
+// pages that robots.txt allows are read then. Checked on 2026-12-14:
+//   - Uruguay: agendaelectronica.uy (electronic only), Entraste, MiEntrada,
+//     Cobra Ticket, Venti. Passline answers bots with a challenge; Redtickets
+//     forbids bots.
+//   - Argentina: Bombo and Sold Out (electronic only; Sold Out also lists Punta
+//     del Este), Eleven Flow (its "electronic" agendas by city, which mix other
+//     parties: they go through the genre filter), Venti. Passline,
+//     Eventbrite (robots.txt), Resident Advisor and Shotgun (403/429), and
+//     Alpogo and Underpass (their robots.txt forbid using content for AI) are
+//     not read. AllAccess, Ticketek, LivePass and Tu Entrada sell mostly
+//     concerts and theatre, and have no list worth reading: search only.
+func DefaultSources(web *Web, countries ...string) []Source {
+	if len(countries) == 0 {
+		countries = []string{CountryUY.Code, CountryAR.Code}
 	}
-	return ""
-}
-
-var departments = []string{"Artigas", "Canelones", "Cerro Largo", "Colonia", "Durazno", "Flores", "Florida", "Lavalleja",
-	"Maldonado", "Montevideo", "Paysandú", "Río Negro", "Rivera", "Rocha", "Salto", "San José", "Soriano", "Tacuarembó", "Treinta y Tres"}
-
-// DefaultSources are the sites read directly on every run. Passline is behind a
-// bot challenge and Redtickets forbids bots in its robots.txt, so their events
-// only come from the web search.
-func DefaultSources(web *Web) []Source {
 	pathPrefix := func(prefix string) func(*url.URL) bool {
 		return func(u *url.URL) bool { return strings.HasPrefix(u.Path, prefix) && len(u.Path) > len(prefix) }
 	}
-	return []Source{
-		&SitemapSource{Site: "agendaelectronica.uy", Sitemap: "https://agendaelectronica.uy/sitemap.xml", Keep: agendaEventPage,
-			Electronic: true, MaxPages: 150, MaxAge: 120 * 24 * time.Hour, Web: web},
-		&SitemapSource{Site: "Entraste", Sitemap: "https://app.entraste.com/sitemap.xml", Keep: pathPrefix("/events/"), MaxPages: 120, Web: web},
-		&SitemapSource{Site: "MiEntrada", Sitemap: "https://mientrada.com.uy/sitemap/events.xml", Keep: pathPrefix("/evento/"), MaxPages: 120, Web: web},
-		// Venti lists Argentina too and asks for 10 s between requests: only the most recently changed pages.
-		&SitemapSource{Site: "Venti", Sitemap: "https://venti.live/sitemap.xml", Keep: pathPrefix("/evento/"), MaxPages: 40, MaxAge: 90 * 24 * time.Hour,
-			RequireUruguay: true, Web: web},
-		&CobraSource{Web: web, Base: "https://cobraticket.uy"},
+	uy, ar := contains(countries, CountryUY.Code), contains(countries, CountryAR.Code)
+	var out []Source
+	if uy {
+		out = append(out,
+			&SitemapSource{Site: "agendaelectronica.uy", Sitemap: "https://agendaelectronica.uy/sitemap.xml", Keep: agendaEventPage,
+				Electronic: true, MaxPages: 150, MaxAge: 120 * 24 * time.Hour, Countries: []string{"UY"}, Web: web},
+			&SitemapSource{Site: "Entraste", Sitemap: "https://app.entraste.com/sitemap.xml", Keep: pathPrefix("/events/"), MaxPages: 120,
+				Countries: []string{"UY"}, Web: web},
+			&SitemapSource{Site: "MiEntrada", Sitemap: "https://mientrada.com.uy/sitemap/events.xml", Keep: pathPrefix("/evento/"), MaxPages: 120,
+				Countries: []string{"UY"}, Web: web},
+			&CobraSource{Web: web, Base: "https://cobraticket.uy"},
+		)
 	}
+	// Venti sells in both countries and asks for 10 s between requests: only the
+	// most recently changed pages, and only those that say where the event is.
+	out = append(out, &SitemapSource{Site: "Venti", Sitemap: "https://venti.live/sitemap.xml", Keep: pathPrefix("/evento/"),
+		MaxPages: 80, MaxAge: 90 * 24 * time.Hour, Countries: countries, RequireCountry: true, Web: web})
+	// Sold Out lists Buenos Aires and Punta del Este: both countries' events come from it.
+	out = append(out, &SitemapSource{Site: "Sold Out", Sitemap: "https://soldout.ar/sitemap/eventos.xml", Keep: pathPrefix("/eventos/"),
+		Filter: datedURLInWindow, Electronic: true, MaxPages: 150, Countries: countries, RequireCountry: true, Web: web})
+	if ar {
+		out = append(out,
+			&BomboSource{Web: web, Base: "https://wearebombo.com"},
+			&ListPageSource{Site: "Eleven Flow", Base: "https://elevenflow.app", Lists: elevenFlowLists,
+				Link: elevenFlowLink, Filter: datedURLInWindow, MaxPages: 150, Countries: []string{"AR"}, Web: web},
+		)
+	}
+	return out
 }

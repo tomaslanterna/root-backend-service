@@ -54,13 +54,13 @@ func TestParseLDReadsTheEventsOfTicketSellers(t *testing.T) {
 	}
 	ev := evs[0]
 	if ev.Venue != "Open Park" || ev.Locality != "Punta del Este" || len(ev.Images) != 2 || ev.Price == nil || *ev.Price != 30 ||
-		ev.Currency != "USD" || len(ev.Performers) != 1 || !ev.InUruguay() {
+		ev.Currency != "USD" || len(ev.Performers) != 1 || ev.CountryCode() != "UY" {
 		t.Fatalf("%+v", ev)
 	}
 	// Venti: coordinates in Mendoza, country AR.
 	ar := parseLD(`{"@type":"Event","name":"La Finquita","startDate":"2026-12-12T21:00:00.000Z","location":{"name":"La Finquita",
 		"geo":{"latitude":"-33.02","longitude":"-68.79"},"address":{"addressCountry":"AR"}},"offers":{"price":"35000","priceCurrency":"ARS"}}`)
-	if len(ar) != 1 || ar[0].InUruguay() {
+	if len(ar) != 1 || ar[0].CountryCode() != "AR" {
 		t.Fatalf("an event in Argentina must be recognised: %+v", ar)
 	}
 	// @graph, @type as a list, and a cancelled event.
@@ -72,10 +72,10 @@ func TestParseLDReadsTheEventsOfTicketSellers(t *testing.T) {
 		t.Error("broken JSON-LD is ignored")
 	}
 	pinamar := parseLD(`{"@type":"Event","name":"BQE Beach","startDate":"2027-01-03","location":{"name":"Boutique Pinamar &amp; Bar"}}`)
-	if len(pinamar) != 1 || pinamar[0].SaysUruguay() || pinamar[0].Venue != "Boutique Pinamar & Bar" {
+	if len(pinamar) != 1 || pinamar[0].CountryCode() != "" || pinamar[0].Venue != "Boutique Pinamar & Bar" {
 		t.Errorf("no country is not proof of Uruguay, and entities are decoded: %+v", pinamar)
 	}
-	if !parseLD(`{"@type":"Event","name":"X","startDate":"2027-01-03","location":{"name":"Y","address":{"addressRegion":"Maldonado"}}}`)[0].SaysUruguay() {
+	if parseLD(`{"@type":"Event","name":"X","startDate":"2027-01-03","location":{"name":"Y","address":{"addressRegion":"Maldonado"}}}`)[0].CountryCode() != "UY" {
 		t.Error("a Uruguayan department places the event in Uruguay")
 	}
 }
@@ -186,13 +186,15 @@ type fakeClassifier struct {
 	err        error
 }
 
-func (f fakeClassifier) Electronic(_ context.Context, ls []Listing) ([]bool, error) {
+func (f fakeClassifier) Classify(_ context.Context, events []GenreInput) ([]GenreVerdict, error) {
 	if f.err != nil {
 		return nil, f.err
 	}
-	out := make([]bool, len(ls))
-	for i, l := range ls {
-		out[i] = f.electronic[l.Title]
+	out := make([]GenreVerdict, len(events))
+	for i, e := range events {
+		if f.electronic[e.Title] {
+			out[i] = GenreVerdict{Electronic: true, Confidence: 90, Reason: "prueba"}
+		}
 	}
 	return out, nil
 }
@@ -247,7 +249,7 @@ func TestImporterCreatesEventsFromTicketSellers(t *testing.T) {
 
 type noTickets struct{}
 
-func (noTickets) Fetch(context.Context, string, string, string, string, string) (string, []Tier, error) {
+func (noTickets) Fetch(context.Context, string, string, string, string, string, string) (string, []Tier, error) {
 	return "", nil, errors.New("sin tandas")
 }
 

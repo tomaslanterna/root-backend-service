@@ -32,13 +32,21 @@ type Uploader interface {
 }
 
 // Tickets reads prices and tiers from the content of a ticket page that the
-// importer already read (within robots.txt).
+// importer already read (within robots.txt). country is the event's country
+// name ("Uruguay", "Argentina"), so a plain "$" is read in its currency.
 type Tickets interface {
-	Fetch(ctx context.Context, title, date, location, ticketURL, content string) (source string, tiers []Tier, err error)
+	Fetch(ctx context.Context, title, date, location, country, ticketURL, content string) (source string, tiers []Tier, err error)
+}
+
+// ArtistStore is optionally implemented by the Store: the names of artists
+// already linked to root's events (which are all electronic), a signal for the
+// genre filter.
+type ArtistStore interface {
+	KnownArtists(ctx context.Context) (map[string]bool, error)
 }
 
 type Options struct {
-	DryRun        bool
+	DryRun        bool // verify everything, write nothing (no upload, no insert)
 	AllowNoFlyer  bool
 	AllowNoCoords bool
 	Max           int // most events created per run
@@ -49,16 +57,20 @@ type Result struct {
 	Title   string
 	Date    time.Time
 	Venue   string
+	Country string
+	Site    string // where it was found: a site's name or "búsqueda web"
 	Created bool
 	ID      string
 	Reason  string // why it was skipped
 	Detail  string // what was found, for the report
+	// GenreDiscarded is true when the genre filter left it out (Reason says why).
+	GenreDiscarded bool
 }
 
 type Importer struct {
 	Discoverer Discoverer // optional: web search with Gemini
-	Sources    []Source   // sites read directly (ticket sellers, agendaelectronica.uy)
-	Classifier Classifier // keeps the electronic-music events of the ticket sellers
+	Sources    []Source   // sites read directly (ticket sellers, agendas)
+	Classifier Classifier // settles the events the genre filter can't decide by their words
 	Finder     PageFinder // optional: searches for the pages of events the first pass found none for
 	Geocoder   Geocoder
 	Pages      Pages
@@ -113,16 +125,14 @@ func (i *Importer) Run(ctx context.Context, w Window) ([]Result, error) {
 	var queue []*item
 
 	// 1. Sites read directly: their pages are the evidence.
-	var listings []Listing
 	for _, src := range i.Sources {
 		found, err := src.List(ctx, w, known)
 		if err != nil {
 			i.problem("%s: %v", src.Name(), err)
 		}
-		listings = append(listings, found...)
-	}
-	for _, l := range i.electronic(ctx, listings) {
-		queue = mergeListing(queue, l)
+		for _, l := range found {
+			queue = mergeListing(queue, l)
+		}
 	}
 
 	// 2. Web search, for whatever those sites don't list.
@@ -140,17 +150,43 @@ func (i *Importer) Run(ctx context.Context, w Window) ([]Result, error) {
 		for _, c := range candidates {
 			ev, err := Validate(c, w)
 			if err != nil {
-				results = append(results, Result{Title: clean(c.Title, 140), Venue: clean(c.VenueName, 120), Reason: err.Error()})
+				results = append(results, Result{Title: clean(c.Title, 140), Venue: clean(c.VenueName, 120), Country: c.Country, Site: "búsqueda web", Reason: err.Error()})
 				continue
 			}
 			queue = mergeInto(queue, ev, c.Sources)
 		}
 	}
+
+	// 3. Already stored or excluded on purpose: out before anything else is
+	// spent on them (the same checks run again before each insert).
+	fresh := queue[:0]
+	for _, it := range queue {
+		res := Result{Title: it.ev.Title, Date: it.ev.StartsAt, Venue: it.ev.VenueName, Country: it.ev.Country, Site: it.site()}
+		var read []string
+		for _, p := range it.read {
+			read = append(read, p.FinalURL)
+		}
+		if x := exclusionFor(i.Excluded, it.ev, read...); x != nil {
+			res.Reason = x.reason()
+			results = append(results, res)
+		} else if dup, with := duplicateOf(it, existing); dup {
+			res.Reason = "ya existe: " + with
+			results = append(results, res)
+		} else {
+			fresh = append(fresh, it)
+		}
+	}
+	queue = fresh
+
+	// 4. Only electronic music.
+	var discarded []Result
+	queue, discarded = i.electronic(ctx, queue)
+	results = append(results, discarded...)
 	sort.SliceStable(queue, func(a, b int) bool { return queue[a].ev.StartsAt.Before(queue[b].ev.StartsAt) })
 
 	created := 0
 	for _, it := range queue {
-		res := Result{Title: it.ev.Title, Date: it.ev.StartsAt, Venue: it.ev.VenueName}
+		res := Result{Title: it.ev.Title, Date: it.ev.StartsAt, Venue: it.ev.VenueName, Country: it.ev.Country, Site: it.site(), Detail: "género: " + it.genre}
 		if i.Options.Max > 0 && created >= i.Options.Max {
 			res.Reason = "límite de eventos por corrida"
 			results = append(results, res)
@@ -175,8 +211,8 @@ func (i *Importer) Run(ctx context.Context, w Window) ([]Result, error) {
 			res.Reason = err.Error()
 			log.Printf("omitido %q: %v", it.ev.Title, err)
 		} else {
-			res.Created, res.ID, res.Detail = true, id, detail
-			existing = append(existing, Existing{ID: id, Title: it.ev.Title, Location: it.ev.VenueName, Date: it.ev.StartsAt, SourceURL: source})
+			res.Created, res.ID, res.Detail = true, id, detail+"\n      género: "+it.genre
+			existing = append(existing, Existing{ID: id, Title: it.ev.Title, Location: it.ev.VenueName, Date: it.ev.StartsAt, SourceURL: source, Country: it.ev.Country})
 			created++
 		}
 		results = append(results, res)
@@ -184,37 +220,145 @@ func (i *Importer) Run(ctx context.Context, w Window) ([]Result, error) {
 	return results, nil
 }
 
-// electronic keeps the listings that are electronic-music events. Sites that
-// only list electronic music skip the check; if the check fails, the other
-// listings are left out rather than imported unchecked.
-func (i *Importer) electronic(ctx context.Context, listings []Listing) []Listing {
-	var keep, ask []Listing
-	for _, l := range listings {
-		if l.Electronic {
-			keep = append(keep, l)
+// electronic applies the genre filter (genre.go) to every event found and
+// returns the ones that are electronic music, and a result for each one left
+// out ("descartado por género: …"). The doubtful ones go to the Classifier;
+// if it fails or there is none, they are left out.
+func (i *Importer) electronic(ctx context.Context, queue []*item) (keep []*item, discarded []Result) {
+	var known func(string) bool
+	if as, ok := i.Store.(ArtistStore); ok {
+		names, err := as.KnownArtists(ctx)
+		if err != nil {
+			log.Printf("artistas conocidos: %v", err)
 		} else {
-			ask = append(ask, l)
+			known = func(name string) bool { return names[normalize(name)] }
 		}
 	}
-	if len(ask) == 0 {
-		return keep
+	discard := func(it *item, why string) {
+		log.Printf("descartado por género: %q (%s): %s", it.ev.Title, it.site(), why)
+		discarded = append(discarded, Result{Title: it.ev.Title, Date: it.ev.StartsAt, Venue: it.ev.VenueName, Country: it.ev.Country,
+			Site: it.site(), Reason: "descartado por género: " + why, GenreDiscarded: true})
 	}
-	if i.Classifier == nil {
-		log.Printf("sin clasificador: %d eventos de ticketeras sin revisar quedan afuera", len(ask))
-		return keep
-	}
-	ok, err := i.Classifier.Electronic(ctx, ask)
-	if err != nil {
-		i.problem("clasificando %d eventos de ticketeras: %v", len(ask), err)
-		return keep
-	}
-	for n, l := range ask {
-		if ok[n] {
-			keep = append(keep, l)
+	var doubtful []*item
+	var inputs []GenreInput
+	var checks []GenreCheck
+	for _, it := range queue {
+		in := it.genreInput()
+		check := CheckGenre(in, known)
+		switch {
+		case check.Decided && check.Electronic:
+			it.genre = fmt.Sprintf("electrónica (%d puntos: %s)", check.Score, check.Reason)
+			keep = append(keep, it)
+		case check.Decided:
+			discard(it, check.Reason)
+		default:
+			doubtful = append(doubtful, it)
+			inputs = append(inputs, in)
+			checks = append(checks, check)
 		}
 	}
-	log.Printf("ticketeras: %d de %d eventos son de música electrónica", len(keep)-(len(listings)-len(ask)), len(ask))
-	return keep
+	if len(doubtful) == 0 {
+		return keep, discarded
+	}
+	var verdicts []GenreVerdict
+	if i.Classifier != nil {
+		var err error
+		if verdicts, err = i.Classifier.Classify(ctx, inputs); err != nil {
+			i.problem("clasificando %d eventos dudosos: %v", len(doubtful), err)
+			verdicts = nil
+		}
+	}
+	for n, it := range doubtful {
+		words := fmt.Sprintf("%d puntos: %s", checks[n].Score, checks[n].Reason)
+		if n >= len(verdicts) {
+			discard(it, "dudoso ("+words+") y sin clasificador")
+			continue
+		}
+		v := verdicts[n]
+		if v.accepted() {
+			it.genre = fmt.Sprintf("electrónica según Gemini (confianza %d: %s; %s)", v.Confidence, v.Reason, words)
+			keep = append(keep, it)
+			continue
+		}
+		answer := "no es electrónica"
+		if v.Electronic {
+			answer = fmt.Sprintf("confianza %d < %d", v.Confidence, MinGeminiConfidence)
+		}
+		discard(it, fmt.Sprintf("dudoso (%s) y Gemini: %s (%s)", words, answer, firstNonEmpty(v.Reason, "sin motivo")))
+	}
+	log.Printf("género: %d de %d eventos son de música electrónica", len(keep), len(queue))
+	return keep, discarded
+}
+
+// locate finds where an event is, trying in order the site's own coordinates,
+// the venue of that name we already have in the country, and OpenStreetMap
+// asked with the city, the department or province and the country (an
+// Argentine venue looked up without them lands on a namesake street in another
+// city). A point outside the country, or far from the city or region the
+// event's page names, is not used: the next source is tried. A point without
+// a city or zone is completed by reverse geocoding.
+func (i *Importer) locate(ctx context.Context, ev Event, site *Place, venues map[string]KnownVenue, country Country) *Place {
+	fits := func(p Place, from string) bool {
+		if !country.Contains(p.Lat, p.Lng) {
+			log.Printf("%q: las coordenadas de %s (%.5f,%.5f) no están en %s; no se usan", ev.Title, from, p.Lat, p.Lng, country.Name)
+			return false
+		}
+		if p.Department == "" {
+			p.Department = zoneFor(country.Code, "", p.City, "", p.Lat, p.Lng, true)
+		}
+		if !pointFits(country.Code, ev, p) {
+			log.Printf("%q: las coordenadas de %s (%.5f,%.5f, %s) no coinciden con %s; no se usan", ev.Title, from, p.Lat, p.Lng,
+				firstNonEmpty(p.Department, "zona desconocida"), join(ev.City, ev.Region, ev.Address))
+			return false
+		}
+		return true
+	}
+	var place *Place
+	if site != nil && fits(*site, "la página") {
+		place = site
+	}
+	names := venueNames(ev.VenueName)
+	for _, name := range names {
+		if place != nil {
+			break
+		}
+		if known, ok := venues[venueKey(country.Code, name)]; ok {
+			p := Place{Lat: known.Lat, Lng: known.Lng, City: known.City, Department: known.Department}
+			if fits(p, "otro evento en "+name) {
+				place = &p
+			}
+		}
+	}
+	for _, name := range names {
+		if place != nil {
+			break
+		}
+		found, err := i.Geocoder.Geocode(ctx, GeoQuery{Venue: name, Address: ev.Address, City: ev.City, Region: ev.Region, Country: country})
+		if err != nil {
+			log.Printf("geocodificando %q: %v", name, err)
+			return nil
+		}
+		if found != nil && fits(*found, "OpenStreetMap") {
+			place = found
+		}
+	}
+	if place == nil {
+		return nil
+	}
+	p := *place
+	p.City = firstNonEmpty(p.City, ev.City)
+	if p.Department == "" {
+		p.Department = zoneFor(country.Code, ev.Region, p.City, ev.Address, p.Lat, p.Lng, true)
+	}
+	if rg, ok := i.Geocoder.(ReverseGeocoder); ok && (p.Department == "" || p.City == "") {
+		if rev, err := rg.Reverse(ctx, p.Lat, p.Lng, country); err != nil {
+			log.Printf("%q: geocodificación inversa de %.5f,%.5f: %v", ev.Title, p.Lat, p.Lng, err)
+		} else if rev != nil {
+			p.City = firstNonEmpty(p.City, rev.City)
+			p.Department = firstNonEmpty(p.Department, rev.Department)
+		}
+	}
+	return &p
 }
 
 // process verifies, enriches and stores one event.
@@ -266,44 +410,23 @@ func (i *Importer) process(ctx context.Context, it *item, venues map[string]Know
 		}
 	}
 
-	// 2. Coordinates: the site's own, venues we already know, then OpenStreetMap.
-	if it.place != nil {
-		out.Place, out.HasPlace = *it.place, true
-	} else if known, ok := venues[normalize(ev.VenueName)]; ok {
-		out.Place, out.HasPlace = Place{Lat: known.Lat, Lng: known.Lng, City: known.City, Department: known.Department}, true
-	} else if place, err := i.Geocoder.Geocode(ctx, ev.VenueName, ev.Address, ev.City); err != nil {
-		log.Printf("geocodificando %q: %v", ev.VenueName, err)
-	} else if place != nil {
-		out.Place, out.HasPlace = *place, true
-	}
-	if out.HasPlace && out.Place.Department == "" {
-		if known, ok := venues[normalize(ev.VenueName)]; ok {
-			out.Place.Department = known.Department
+	// 2. Coordinates (place.go): see locate.
+	country := countryOrDefault(ev.Country)
+	if unconfirmedVenue(ev.VenueName) {
+		if !i.Options.AllowNoCoords {
+			return "", "", "", fmt.Errorf("lugar sin confirmar (%q): no se puede ubicar", ev.VenueName)
 		}
-	}
-	if !out.HasPlace && !i.Options.AllowNoCoords {
+	} else if place := i.locate(ctx, ev, it.place, venues, country); place != nil {
+		out.Place, out.HasPlace = *place, true
+	} else if !i.Options.AllowNoCoords {
 		return "", "", "", fmt.Errorf("no se pudo ubicar el venue %q", ev.VenueName)
 	}
 
-	// 3. Flyer: the image the page declares for the event first (JSON-LD), then its share images.
+	// 3. Flyer: of every image the pages declare, the best usable one (flyer_image.go).
 	var flyer []byte
 	var mime, flyerURL string
-	for _, page := range pages {
-		for _, img := range page.Images {
-			if genericImage(img) {
-				continue
-			}
-			data, m, err := i.Pages.DownloadImage(ctx, img)
-			if err != nil {
-				log.Printf("%q: imagen %s descartada: %v", ev.Title, img, err)
-				continue
-			}
-			flyer, mime, flyerURL = data, m, img
-			break
-		}
-		if flyer != nil {
-			break
-		}
+	if best := i.pickFlyer(ctx, ev.Title, pages); best != nil {
+		flyer, mime, flyerURL = best.Data, best.MIME, best.URL+" ("+best.Info.String()+")"
 	}
 	if flyer == nil && !i.Options.AllowNoFlyer {
 		return "", "", "", fmt.Errorf("sin flyer utilizable")
@@ -311,7 +434,7 @@ func (i *Importer) process(ctx context.Context, it *item, venues map[string]Know
 
 	// 4. Tickets, from the page we already read (within robots.txt).
 	if ticketPage != nil {
-		src, tiers, err := i.Tickets.Fetch(ctx, ev.Title, ev.StartsAt.Format("2006-01-02 15:04"), ev.VenueName, out.TicketURL, ticketContent(ticketPage))
+		src, tiers, err := i.Tickets.Fetch(ctx, ev.Title, ev.StartsAt.Format("2006-01-02 15:04"), ev.VenueName, country.Name, out.TicketURL, ticketContent(ticketPage))
 		if err != nil {
 			log.Printf("entradas de %q: %v", ev.Title, err)
 		} else if len(tiers) > 0 {
@@ -325,6 +448,11 @@ func (i *Importer) process(ctx context.Context, it *item, venues map[string]Know
 				out.TiersFetched = true
 			}
 		}
+		pageCurrency := ""
+		if ld := ticketPage.Event(); ld != nil {
+			pageCurrency = ld.Currency
+		}
+		out.Tiers = fixCurrencies(out.Tiers, pageCurrency, out.TicketURL, country)
 	}
 	if out.TicketSource == "" {
 		out.TicketSource = out.TicketURL
@@ -414,6 +542,47 @@ type item struct {
 	sources []string // pages the searches consulted; matched to the event by code
 	read    []*Page  // pages a site listed it on, already read and parsed
 	place   *Place   // coordinates given by one of those pages
+	sites   []string // where it was found
+	// electronicSite: a site that only lists electronic music lists it.
+	electronicSite bool
+	category       string // the site's own category, if any
+	genre          string // why the genre filter let it in, for the report
+}
+
+func (it *item) site() string { return strings.Join(it.sites, " + ") }
+
+func (it *item) genreInput() GenreInput {
+	return GenreInput{Title: it.ev.Title, Genre: it.ev.Genre, Description: it.ev.Description, Lineup: it.ev.Lineup,
+		Category: it.category, Venue: it.ev.VenueName, Country: it.ev.Country, ElectronicSite: it.electronicSite}
+}
+
+// sameEvent reports whether two events found in this run are the same one.
+// aPlace is a's coordinates, if known.
+func sameEvent(a Event, aPlace *Place, b *item) bool {
+	other := Existing{Title: b.ev.Title, Location: b.ev.VenueName, Date: b.ev.StartsAt, Country: b.ev.Country}
+	if b.place != nil {
+		other.Lat, other.Lng, other.HasPoint = b.place.Lat, b.place.Lng, true
+	}
+	if aPlace != nil {
+		same, _ := duplicateNear(a, aPlace.Lat, aPlace.Lng, []Existing{other})
+		return same
+	}
+	same, _ := Duplicate(a, "", []Existing{other})
+	return same
+}
+
+// duplicateOf reports whether an item found in this run is already stored.
+func duplicateOf(it *item, existing []Existing) (bool, string) {
+	ev := it.ev
+	for _, p := range it.read {
+		if dup, with := Duplicate(ev, cleanURL(p.FinalURL), existing); dup {
+			return true, with
+		}
+	}
+	if it.place != nil {
+		return duplicateNear(ev, it.place.Lat, it.place.Lng, existing)
+	}
+	return Duplicate(ev, "", existing)
 }
 
 // mergeListing adds an event read from a site. The same party sold on two
@@ -421,17 +590,23 @@ type item struct {
 // with both pages; the first site's data wins.
 func mergeListing(queue []*item, l Listing) []*item {
 	for _, it := range queue {
-		if same, _ := Duplicate(l.Event, "", []Existing{{Title: it.ev.Title, Location: it.ev.VenueName, Date: it.ev.StartsAt}}); !same {
+		if !sameEvent(l.Event, l.Place, it) {
 			continue
 		}
 		it.read = append(it.read, l.Page)
 		if it.place == nil {
 			it.place = l.Place
 		}
+		if !contains(it.sites, l.Site) {
+			it.sites = append(it.sites, l.Site)
+		}
+		it.electronicSite = it.electronicSite || l.Electronic
+		it.category = firstNonEmpty(it.category, l.Category)
 		fillEvent(&it.ev, l.Event)
 		return queue
 	}
-	return append(queue, &item{ev: l.Event, read: []*Page{l.Page}, place: l.Place})
+	return append(queue, &item{ev: l.Event, read: []*Page{l.Page}, place: l.Place, sites: []string{l.Site},
+		electronicSite: l.Electronic, category: l.Category})
 }
 
 // fillEvent completes ev with what other has and ev lacks.
@@ -448,6 +623,9 @@ func fillEvent(ev *Event, other Event) {
 	if ev.City == "" {
 		ev.City = other.City
 	}
+	if ev.Region == "" {
+		ev.Region = other.Region
+	}
 	if ev.Description == "" {
 		ev.Description = other.Description
 	}
@@ -460,9 +638,11 @@ func fillEvent(ev *Event, other Event) {
 // the same party found by several searches is processed once.
 func mergeInto(queue []*item, ev Event, sources []string) []*item {
 	for _, it := range queue {
-		same, _ := Duplicate(ev, "", []Existing{{Title: it.ev.Title, Location: it.ev.VenueName, Date: it.ev.StartsAt}})
-		if !same {
+		if !sameEvent(ev, nil, it) {
 			continue
+		}
+		if !contains(it.sites, "búsqueda web") {
+			it.sites = append(it.sites, "búsqueda web")
 		}
 		it.tickets = append(it.tickets, nonEmpty(ev.TicketURL)...)
 		it.pages = append(it.pages, nonEmpty(ev.EventURL)...)
@@ -470,7 +650,7 @@ func mergeInto(queue []*item, ev Event, sources []string) []*item {
 		fillEvent(&it.ev, ev)
 		return queue
 	}
-	return append(queue, &item{ev: ev, tickets: nonEmpty(ev.TicketURL), pages: nonEmpty(ev.EventURL), sources: sources})
+	return append(queue, &item{ev: ev, tickets: nonEmpty(ev.TicketURL), pages: nonEmpty(ev.EventURL), sources: sources, sites: []string{"búsqueda web"}})
 }
 
 func nonEmpty(s string) []string {
@@ -494,7 +674,8 @@ var ticketHosts = []string{
 	"passline.com", "tickantel.com.uy", "redtickets.uy", "entraste.com", "eventbrite.com", "eventbrite.com.uy",
 	"eventbrite.com.ar", "vamoseventos.com", "ticketek.com.uy", "venti.com.uy", "venti.live", "mientrada.com.uy",
 	"mi-entrada.com.uy", "get-in.com", "ticketfacil.com.uy", "wearebombo.com", "cobraticket.uy", "cobraticket.com",
-	"logintkt.com",
+	"logintkt.com", "venti.com.ar", "allaccess.com.ar", "ticketek.com.ar", "livepass.com.ar", "tuentrada.com",
+	"entradas.com.ar", "ticketportal.com.ar", "paseshow.com.ar",
 }
 
 // validDate is true for a date the importer can read (an unreadable one is no evidence).
@@ -612,7 +793,7 @@ func summary(ev NewEvent, flyerURL string) string {
 	if ev.HasPlace {
 		where = fmt.Sprintf("%.5f,%.5f %s/%s", ev.Place.Lat, ev.Place.Lng, ev.Place.City, ev.Place.Department)
 	}
-	return fmt.Sprintf("fuente: %s\n      flyer: %s\n      lugar: %s · entradas: %d tandas · lineup: %d", ev.SourceURL, firstNonEmpty(flyerURL, "—"), where, len(ev.Tiers), len(ev.Lineup))
+	return fmt.Sprintf("fuente: %s\n      flyer: %s\n      lugar: %s · entradas: %s · lineup: %d", ev.SourceURL, firstNonEmpty(flyerURL, "—"), where, tiersSummary(ev.Tiers), len(ev.Lineup))
 }
 
 // namesEvent reports whether a URL's path names the event, which tells the
@@ -652,14 +833,18 @@ func genericImage(raw string) bool {
 		return true
 	}
 	path := strings.ToLower(u.Path)
-	for _, marker := range []string{"og-image", "og_image", "/brand/", "banner-default", "opengraph-default"} {
+	// "/api/og/" and "/share/" are share cards a site draws for each event
+	// (Sold Out, agendaelectronica.uy): the flyer shrunk onto a background.
+	// "/artist/" and "/artists/" are the lineup's photos (Bombo preloads them
+	// next to the flyer): square and often bigger, they'd win as the flyer.
+	for _, marker := range []string{"og-image", "og_image", "/brand/", "banner-default", "opengraph-default", "/api/og/", "/share/", "/artist/", "/artists/"} {
 		if strings.Contains(path, marker) {
 			return true
 		}
 	}
 	for _, word := range strings.FieldsFunc(path, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }) {
 		switch word {
-		case "logo", "logos", "default", "placeholder", "favicon", "sprite", "avatar", "icon", "icons":
+		case "logo", "logos", "wordmark", "isotipo", "default", "placeholder", "favicon", "sprite", "avatar", "icon", "icons":
 			return true
 		}
 	}

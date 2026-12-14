@@ -8,9 +8,6 @@ import (
 	"time"
 )
 
-// Montevideo is the zone every event time is interpreted in.
-var Montevideo = mustLoad("America/Montevideo")
-
 func mustLoad(name string) *time.Location {
 	loc, err := time.LoadLocation(name)
 	if err != nil {
@@ -21,13 +18,16 @@ func mustLoad(name string) *time.Location {
 
 var startLayouts = []string{"2006-01-02T15:04", "2006-01-02 15:04", "2006-01-02T15:04:05", "2006-01-02 15:04:05"}
 
-// parseLocal reads a time in Uruguay local time. Values with an explicit
-// offset are converted to it. The result is the wall-clock time in UTC form,
-// which is how events.date is stored.
-func parseLocal(raw string) (time.Time, error) {
+// parseLocal reads a time in Uruguay local time (see parseLocalIn).
+func parseLocal(raw string) (time.Time, error) { return parseLocalIn(raw, Montevideo) }
+
+// parseLocalIn reads a local time of zone. Values with an explicit offset are
+// converted to it. The result is the wall-clock time in UTC form, which is how
+// events.date is stored.
+func parseLocalIn(raw string, zone *time.Location) (time.Time, error) {
 	raw = strings.TrimSpace(raw)
 	if t, err := time.Parse(time.RFC3339, raw); err == nil {
-		t = t.In(Montevideo)
+		t = t.In(zone)
 		return time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), 0, 0, time.UTC), nil
 	}
 	for _, layout := range startLayouts {
@@ -39,7 +39,10 @@ func parseLocal(raw string) (time.Time, error) {
 }
 
 // Validate turns an untrusted candidate into an Event or explains why not.
+// Its time is read in its country's zone; a candidate with no country is
+// Uruguayan.
 func Validate(c Candidate, w Window) (Event, error) {
+	country := countryOrDefault(c.Country)
 	title := clean(c.Title, 140)
 	venue := clean(c.VenueName, 120)
 	if len([]rune(title)) < 3 {
@@ -48,7 +51,7 @@ func Validate(c Candidate, w Window) (Event, error) {
 	if venue == "" {
 		return Event{}, fmt.Errorf("sin venue")
 	}
-	start, err := parseLocal(c.StartsAt)
+	start, err := parseLocalIn(c.StartsAt, country.Zone)
 	if err != nil {
 		return Event{}, err
 	}
@@ -57,6 +60,8 @@ func Validate(c Candidate, w Window) (Event, error) {
 	}
 	ev := Event{
 		Title:       title,
+		Country:     country.Code,
+		Region:      clean(c.Region, 80),
 		StartsAt:    start,
 		VenueName:   venue,
 		Address:     clean(c.Address, 200),
@@ -68,7 +73,7 @@ func Validate(c Candidate, w Window) (Event, error) {
 		Lineup:      cleanLineup(c.Lineup, title),
 	}
 	if c.EndsAt != "" {
-		if end, err := parseLocal(c.EndsAt); err == nil && end.After(start) && end.Sub(start) <= 48*time.Hour {
+		if end, err := parseLocalIn(c.EndsAt, country.Zone); err == nil && end.After(start) && end.Sub(start) <= 48*time.Hour {
 			ev.EndsAt = &end
 		}
 	}
