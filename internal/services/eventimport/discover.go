@@ -24,16 +24,16 @@ type Discoverer interface {
 // calls are separate because search grounding can't be combined with a JSON
 // response schema.
 type GeminiDiscoverer struct {
-	Client  *genai.Client
-	Model   string
-	Web     *Web
+	Client *genai.Client
+	Model  string
+	Web    *Web
+	// Countries are searched one after the other, each by its Regions.
+	Countries []Country
+	// Regions, when set, replace the regions of every country (--regions, for a
+	// run limited to one country).
 	Regions []string
-}
-
-var defaultRegions = []string{
-	"Montevideo",
-	"Punta del Este y Maldonado",
-	"el resto de Uruguay (Canelones, Colonia, Rocha, Paysandú, Salto, Florida, etc.)",
+	// Usage adds up the calls of the run (usage.go).
+	Usage *GeminiUsage
 }
 
 func NewGeminiDiscoverer(ctx context.Context, apiKey, model string, web *Web) (*GeminiDiscoverer, error) {
@@ -41,7 +41,7 @@ func NewGeminiDiscoverer(ctx context.Context, apiKey, model string, web *Web) (*
 	if err != nil {
 		return nil, fmt.Errorf("creando cliente Gemini: %w", err)
 	}
-	return &GeminiDiscoverer{Client: client, Model: model, Web: web, Regions: defaultRegions}, nil
+	return &GeminiDiscoverer{Client: client, Model: model, Web: web, Countries: Countries, Usage: &GeminiUsage{}}, nil
 }
 
 var spanishMonths = []string{"enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"}
@@ -58,17 +58,23 @@ func months(w Window) []string {
 func (d *GeminiDiscoverer) Discover(ctx context.Context, w Window) ([]Candidate, error) {
 	var all []Candidate
 	failures, calls := 0, 0
-	for _, month := range months(w) {
-		for _, region := range d.Regions {
-			calls++
-			found, err := d.search(ctx, month, region, w)
-			if err != nil {
-				failures++
-				log.Printf("búsqueda %q / %q falló: %v", month, region, err)
-				continue
+	for _, country := range d.Countries {
+		regions := country.Regions
+		if len(d.Regions) > 0 {
+			regions = d.Regions
+		}
+		for _, month := range months(w) {
+			for _, region := range regions {
+				calls++
+				found, err := d.search(ctx, month, region, country, w)
+				if err != nil {
+					failures++
+					log.Printf("búsqueda %s %q / %q falló: %v", country.Code, month, region, err)
+					continue
+				}
+				log.Printf("búsqueda %s %q / %q: %d candidatos", country.Code, month, region, len(found))
+				all = append(all, found...)
 			}
-			log.Printf("búsqueda %q / %q: %d candidatos", month, region, len(found))
-			all = append(all, found...)
 		}
 	}
 	if calls > 0 && failures == calls {
@@ -86,10 +92,14 @@ type PartialError struct{ Problems []string }
 
 func (e *PartialError) Error() string { return strings.Join(e.Problems, "; ") }
 
-// generate calls Gemini, waiting and retrying (twice) when it answers 429 or 503.
-func generate(ctx context.Context, client *genai.Client, model, prompt string, cfg *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
+// generate calls Gemini, waiting and retrying (twice) when it answers 429 or
+// 503, and records each answer in d.Usage.
+func (d *GeminiDiscoverer) generate(ctx context.Context, prompt string, cfg *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
 	for attempt := 0; ; attempt++ {
-		resp, err := client.Models.GenerateContent(ctx, model, genai.Text(prompt), cfg)
+		resp, err := d.Client.Models.GenerateContent(ctx, d.Model, genai.Text(prompt), cfg)
+		if err == nil {
+			d.Usage.record(resp, grounded(cfg))
+		}
 		if err == nil || attempt >= 2 || !retryableGemini(err) {
 			return resp, err
 		}
@@ -115,17 +125,19 @@ func retryableGemini(err error) bool {
 	return false
 }
 
-func (d *GeminiDiscoverer) search(ctx context.Context, month, region string, w Window) ([]Candidate, error) {
+func (d *GeminiDiscoverer) search(ctx context.Context, month, region string, country Country, w Window) ([]Candidate, error) {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
 
-	prompt := fmt.Sprintf(`Buscá en internet fiestas y eventos de música electrónica (techno, house, tech house, melodic, trance, drum and bass, etc.) en %s, Uruguay, durante %s.
+	prompt := fmt.Sprintf(`Buscá en internet fiestas y eventos de música electrónica (techno, house, tech house, melodic, progressive, trance, minimal, afro house, drum and bass, etc.) en %s, %s, durante %s.
+Solo eventos de música electrónica: nada de cumbia, reggaetón, cachengue, cuarteto, rock, pop, folklore, fiestas temáticas, stand-up ni teatro.
 Solo eventos entre el %s y el %s. Ignorá eventos pasados, cancelados o sin fecha confirmada.
-Para cada evento informá: nombre, fecha y hora de inicio en hora de Uruguay, lugar (nombre del venue), dirección o barrio, ciudad, line-up de DJs/artistas, género, una descripción breve, y la URL real de la página del evento o de la venta de entradas (Tickantel, Redtickets, Passline, entraste, Venti, MiEntrada, Cobra Ticket, Eventbrite, el sitio del productor, etc.).
+Para cada evento informá: nombre, fecha y hora de inicio en hora local de %s, lugar (nombre del venue), dirección o barrio, ciudad, %s, line-up de DJs/artistas, género, una descripción breve, y la URL real de la página del evento o de la venta de entradas (%s, el sitio del productor, etc.).
 Escribí "desconocido" en lo que no encuentres. No inventes datos ni URLs: solo lo que hayas visto en los resultados.`,
-		region, month, w.From.Format("2006-01-02"), w.To.Format("2006-01-02"))
+		region, country.Name, month, w.From.Format("2006-01-02"), w.To.Format("2006-01-02"), country.Name,
+		map[string]string{"UY": "departamento", "AR": "provincia"}[country.Code], country.Sellers)
 
-	resp, err := generate(ctx, d.Client, d.Model, prompt, &genai.GenerateContentConfig{
+	resp, err := d.generate(ctx, prompt, &genai.GenerateContentConfig{
 		Tools:       []*genai.Tool{{GoogleSearch: &genai.GoogleSearch{}}},
 		Temperature: genai.Ptr[float32](0.1),
 	})
@@ -137,9 +149,10 @@ Escribí "desconocido" en lo que no encuentres. No inventes datos ni URLs: solo 
 		return nil, nil
 	}
 	sources := d.sources(ctx, resp)
-	found, err := d.structure(ctx, findings, sources, w)
+	found, err := d.structure(ctx, findings, sources, country, w)
 	for i := range found {
 		found[i].Sources = sources
+		found[i].Country = country.Code
 	}
 	return found, err
 }
@@ -172,17 +185,18 @@ func (d *GeminiDiscoverer) sources(ctx context.Context, resp *genai.GenerateCont
 	return out
 }
 
-func (d *GeminiDiscoverer) structure(ctx context.Context, findings string, sources []string, w Window) ([]Candidate, error) {
+func (d *GeminiDiscoverer) structure(ctx context.Context, findings string, sources []string, country Country, w Window) ([]Candidate, error) {
 	str := func(desc string) *genai.Schema { return &genai.Schema{Type: genai.TypeString, Description: desc} }
 	schema := &genai.Schema{Type: genai.TypeArray, Items: &genai.Schema{
 		Type: genai.TypeObject,
 		Properties: map[string]*genai.Schema{
 			"title":       str("Nombre del evento"),
-			"startsAt":    str("Inicio, hora local de Uruguay, formato 2006-01-02T15:04"),
+			"startsAt":    str("Inicio, hora local del país del evento, formato 2006-01-02T15:04"),
 			"endsAt":      str("Fin en el mismo formato, vacío si no se sabe"),
 			"venueName":   str("Nombre del lugar"),
 			"address":     str("Dirección o barrio, vacío si no se sabe"),
 			"city":        str("Ciudad"),
+			"region":      str("Departamento (Uruguay) o provincia (Argentina), vacío si no se sabe"),
 			"genre":       str("Género principal, ej. Techno, House"),
 			"lineup":      {Type: genai.TypeArray, Items: &genai.Schema{Type: genai.TypeString}, Description: "DJs y artistas, uno por elemento"},
 			"description": str("Descripción breve"),
@@ -191,16 +205,9 @@ func (d *GeminiDiscoverer) structure(ctx context.Context, findings string, sourc
 		},
 		Required: []string{"title", "startsAt", "venueName"},
 	}}
-	prompt := fmt.Sprintf(`Convertí estos hallazgos en una lista JSON de eventos de música electrónica en Uruguay entre %s y %s.
-Reglas: no agregues eventos que no estén en el texto; usá solo URLs que aparezcan en el texto o en la lista de fuentes; si un dato es desconocido dejá el campo vacío; fechas en hora local de Uruguay.
+	prompt := structurePrompt(findings, sources, country, w)
 
-HALLAZGOS:
-%s
-
-FUENTES CONSULTADAS:
-%s`, w.From.Format("2006-01-02"), w.To.Format("2006-01-02"), findings, strings.Join(sources, "\n"))
-
-	resp, err := generate(ctx, d.Client, d.Model, prompt, &genai.GenerateContentConfig{
+	resp, err := d.generate(ctx, prompt, &genai.GenerateContentConfig{
 		ResponseMIMEType: "application/json",
 		ResponseSchema:   schema,
 		Temperature:      genai.Ptr[float32](0),
@@ -219,6 +226,20 @@ FUENTES CONSULTADAS:
 		out[i].TicketURL = d.realURL(ctx, out[i].TicketURL, cache)
 	}
 	return out, nil
+}
+
+// structurePrompt asks to turn the search's findings into JSON. The findings
+// are argument 4: an unindexed verb after %[1]s would take argument 2 (it did,
+// in December 2026, and every search came back empty).
+func structurePrompt(findings string, sources []string, country Country, w Window) string {
+	return fmt.Sprintf(`Convertí estos hallazgos en una lista JSON de eventos de música electrónica en %[1]s entre %[2]s y %[3]s.
+Reglas: no agregues eventos que no estén en el texto; dejá afuera los que no sean de música electrónica o no sean en %[1]s; usá solo URLs que aparezcan en el texto o en la lista de fuentes; si un dato es desconocido dejá el campo vacío; fechas en hora local de %[1]s.
+
+HALLAZGOS:
+%[4]s
+
+FUENTES CONSULTADAS:
+%[5]s`, country.Name, w.From.Format("2006-01-02"), w.To.Format("2006-01-02"), findings, strings.Join(sources, "\n"))
 }
 
 // realURL resolves Google grounding links and drops any it can't resolve, so
@@ -261,9 +282,10 @@ func trimFoundURL(raw string) string {
 func (d *GeminiDiscoverer) FindPages(ctx context.Context, ev Event) ([]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
-	prompt := fmt.Sprintf(`Buscá la página de venta de entradas (Passline, Tickantel, Redtickets, entraste, Venti, MiEntrada, Cobra Ticket, Eventbrite, Vamos Eventos, etc.) o la página oficial del evento "%s" en %s, Uruguay, el %s. Respondé con las URLs de esas páginas.`,
-		ev.Title, ev.VenueName, ev.StartsAt.Format("2006-01-02"))
-	resp, err := generate(ctx, d.Client, d.Model, prompt, &genai.GenerateContentConfig{
+	country := countryOrDefault(ev.Country)
+	prompt := fmt.Sprintf(`Buscá la página de venta de entradas (%s, etc.) o la página oficial del evento "%s" en %s, %s, el %s. Respondé con las URLs de esas páginas.`,
+		country.Sellers, ev.Title, join(ev.VenueName, ev.City), country.Name, ev.StartsAt.Format("2006-01-02"))
+	resp, err := d.generate(ctx, prompt, &genai.GenerateContentConfig{
 		Tools:       []*genai.Tool{{GoogleSearch: &genai.GoogleSearch{}}},
 		Temperature: genai.Ptr[float32](0),
 	})

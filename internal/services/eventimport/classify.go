@@ -10,58 +10,77 @@ import (
 	"google.golang.org/genai"
 )
 
-// Classifier tells electronic-music events apart from the rest of what a ticket
-// seller lists (plays, football, reggaeton nights).
+// Classifier settles the events the genre filter can't decide by their words
+// (genre.go). It answers, for each one, whether it is an electronic-music
+// event and how sure it is; only answers at or above MinGeminiConfidence count.
 type Classifier interface {
-	Electronic(ctx context.Context, listings []Listing) ([]bool, error)
+	Classify(ctx context.Context, events []GenreInput) ([]GenreVerdict, error)
 }
 
-// GeminiClassifier asks Gemini, in batches, which listings are electronic-music
-// events. It only sees what the ticket seller publishes about each event.
+// GeminiClassifier asks Gemini, in batches. It only sees what the site or the
+// search published about each event.
 type GeminiClassifier struct{ D *GeminiDiscoverer }
 
 const classifyBatch = 40
 
-func (g GeminiClassifier) Electronic(ctx context.Context, listings []Listing) ([]bool, error) {
-	out := make([]bool, len(listings))
-	for start := 0; start < len(listings); start += classifyBatch {
-		end := min(start+classifyBatch, len(listings))
-		picked, err := g.batch(ctx, listings[start:end])
+func (g GeminiClassifier) Classify(ctx context.Context, events []GenreInput) ([]GenreVerdict, error) {
+	out := make([]GenreVerdict, len(events))
+	for start := 0; start < len(events); start += classifyBatch {
+		end := min(start+classifyBatch, len(events))
+		answers, err := g.batch(ctx, events[start:end])
 		if err != nil {
 			return nil, err
 		}
-		for _, n := range picked {
-			if n >= 1 && n <= end-start {
-				out[start+n-1] = true
+		for _, a := range answers {
+			if a.N >= 1 && a.N <= end-start {
+				out[start+a.N-1] = GenreVerdict{Electronic: a.Electronic, Confidence: a.Confidence, Reason: clean(a.Reason, 160)}
 			}
 		}
 	}
 	return out, nil
 }
 
-func (g GeminiClassifier) batch(ctx context.Context, listings []Listing) ([]int, error) {
+type classifyAnswer struct {
+	N          int    `json:"n"`
+	Electronic bool   `json:"electronic"`
+	Confidence int    `json:"confidence"`
+	Reason     string `json:"reason"`
+}
+
+func (g GeminiClassifier) batch(ctx context.Context, events []GenreInput) ([]classifyAnswer, error) {
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
 	var list strings.Builder
-	for i, l := range listings {
-		fmt.Fprintf(&list, "%d. %s | lugar: %s | categoría: %s | line-up: %s | %s\n", i+1, l.Title, l.VenueName,
-			firstNonEmpty(l.Category, "—"), firstNonEmpty(strings.Join(l.Lineup, ", "), "—"), clean(l.Description, 240))
+	for i, e := range events {
+		fmt.Fprintf(&list, "%d. %s | país: %s | lugar: %s | categoría: %s | género: %s | line-up: %s | %s\n", i+1, e.Title, e.Country,
+			e.Venue, firstNonEmpty(e.Category, "—"), firstNonEmpty(e.Genre, "—"), firstNonEmpty(strings.Join(e.Lineup, ", "), "—"), clean(e.Description, 240))
 	}
-	prompt := `Estos son eventos publicados en ticketeras de Uruguay. Devolvé los números de los que son fiestas o eventos de música electrónica (techno, house, tech house, melodic, progressive, trance, drum and bass, afro house, sets de DJs electrónicos, festivales electrónicos).
-No incluyas obras de teatro, deportes, recitales de rock/pop/folklore/tango, ni fiestas solo de reggaetón, cumbia o cachengue. Si una fiesta tiene una pista electrónica además de otra, incluila. Ante la duda, no la incluyas.
+	prompt := `Estos eventos se publicaron en ticketeras y agendas de Uruguay y Argentina. Para cada uno decidí si es una fiesta o evento de música electrónica: techno, house, tech house, deep house, melodic techno, progressive, trance, minimal, afro house, drum and bass, hard techno, sets de DJs de electrónica, festivales electrónicos.
+NO son electrónica: cumbia, reggaetón, cachengue, cuarteto, trap, rock, pop, folklore, tango, jazz, fiestas de los 80/90/2000, fiestas temáticas o latinas, recitales de bandas, stand-up, teatro, deportes, ferias, cursos. Una fiesta que mezcla electrónica con cachengue o reggaetón tampoco cuenta.
+Respondé con "confidence" de 0 a 100: qué tan seguro estás de tu respuesta según lo que dice el texto (no adivines por el nombre del lugar). Si el texto no alcanza para saberlo, poné electronic=false.
+Devolvé un elemento por evento, con su número en "n" y el motivo en una frase en "reason".
 
 ` + list.String()
-	resp, err := generate(ctx, g.D.Client, g.D.Model, prompt, &genai.GenerateContentConfig{
+	resp, err := g.D.generate(ctx, prompt, &genai.GenerateContentConfig{
 		ResponseMIMEType: "application/json",
-		ResponseSchema:   &genai.Schema{Type: genai.TypeArray, Items: &genai.Schema{Type: genai.TypeInteger}},
-		Temperature:      genai.Ptr[float32](0),
+		ResponseSchema: &genai.Schema{Type: genai.TypeArray, Items: &genai.Schema{
+			Type: genai.TypeObject,
+			Properties: map[string]*genai.Schema{
+				"n":          {Type: genai.TypeInteger},
+				"electronic": {Type: genai.TypeBoolean},
+				"confidence": {Type: genai.TypeInteger},
+				"reason":     {Type: genai.TypeString},
+			},
+			Required: []string{"n", "electronic", "confidence"},
+		}},
+		Temperature: genai.Ptr[float32](0),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("clasificando con Gemini: %w", err)
 	}
-	var picked []int
-	if err := json.Unmarshal([]byte(resp.Text()), &picked); err != nil {
+	var answers []classifyAnswer
+	if err := json.Unmarshal([]byte(resp.Text()), &answers); err != nil {
 		return nil, fmt.Errorf("JSON inválido de Gemini al clasificar: %w", err)
 	}
-	return picked, nil
+	return answers, nil
 }

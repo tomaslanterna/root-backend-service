@@ -36,11 +36,15 @@ const (
 type Page struct {
 	FinalURL string
 	Title    string
-	Article  bool     // og:type says this is a news/blog article, not an event page
-	Images   []string // JSON-LD image, og:image, twitter:image, image_src; absolute, best first
-	Text     string   // visible text, lowercased and normalized
-	Visible  string   // visible text as written (prices keep their punctuation), for the ticket reader
-	Events   []LDEvent
+	Article  bool // og:type says this is a news/blog article, not an event page
+	// Images the page declares for the event, in this order: JSON-LD image,
+	// og:image, twitter:image, image_src, then the images it preloads (the hero
+	// image of Bombo and Sold Out, where the share image is a banner or a card).
+	// Absolute URLs. Which one is the flyer is decided by bestFlyer.
+	Images  []string
+	Text    string // visible text, lowercased and normalized
+	Visible string // visible text as written (prices keep their punctuation), for the ticket reader
+	Events  []LDEvent
 }
 
 // Web fetches pages and images. URLs come from an LLM, so every connection
@@ -153,8 +157,11 @@ func (w *Web) wait(ctx context.Context, host string) error {
 	}
 }
 
-// BlockedHosts are never read, whatever their robots.txt says.
-var BlockedHosts = []string{}
+// BlockedHosts are never read, whatever their robots.txt says. Alpogo and
+// Underpass publish Cloudflare content signals that forbid using their pages
+// with AI (ai-train=no) and block AI crawlers by name: the importer passes
+// them to Gemini, so it stays out (checked 2026-12-14).
+var BlockedHosts = []string{"alpogo.com", "underpass.com.ar"}
 
 func blockedHost(host string) bool {
 	host = strings.ToLower(host)
@@ -260,7 +267,9 @@ func (w *Web) ResolveRedirect(ctx context.Context, rawURL string) (string, error
 	return "", errors.New("redirección sin destino")
 }
 
-// DownloadImage fetches an image and checks it is really a usable flyer.
+// DownloadImage fetches an image and checks it is a real JPEG, PNG or WebP
+// file of reasonable size. Whether it is a good flyer is decided by the importer
+// (flyer_image.go).
 func (w *Web) DownloadImage(ctx context.Context, rawURL string) ([]byte, string, error) {
 	if !w.Allowed(ctx, rawURL) {
 		return nil, "", fmt.Errorf("robots.txt no permite leer %s", rawURL)
@@ -362,7 +371,7 @@ func parsePage(base *url.URL, body []byte) *Page {
 	var text, visible strings.Builder
 	var title, ogTitle, ld string
 	inTitle, inLD, skip := false, false, 0
-	var ldImgs, og, twitter, linked []string
+	var ldImgs, og, twitter, linked, preload []string
 	z := html.NewTokenizer(bytes.NewReader(body))
 	abs := func(raw string) string {
 		ref, err := base.Parse(strings.TrimSpace(raw))
@@ -381,7 +390,7 @@ func parsePage(base *url.URL, body []byte) *Page {
 				}
 			}
 			// Best first: the flyer the page declares for the event, then its share images.
-			page.Images = uniqueURLs(append(append(append(ldImgs, og...), twitter...), linked...)...)
+			page.Images = uniqueURLs(append(append(append(append(ldImgs, og...), twitter...), linked...), preload...)...)
 			page.Text = normalize(text.String())
 			page.Visible = clean(visible.String(), maxVisibleText)
 			return page
@@ -404,8 +413,11 @@ func parsePage(base *url.URL, body []byte) *Page {
 			case "title":
 				inTitle = true
 			case "link":
-				if strings.EqualFold(attrs["rel"], "image_src") {
+				switch {
+				case strings.EqualFold(attrs["rel"], "image_src"):
 					linked = append(linked, abs(attrs["href"]))
+				case strings.EqualFold(attrs["rel"], "preload") && strings.EqualFold(attrs["as"], "image") && attrs["href"] != "":
+					preload = append(preload, abs(attrs["href"]))
 				}
 			case "meta":
 				prop := strings.ToLower(firstNonEmpty(attrs["property"], attrs["name"]))

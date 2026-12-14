@@ -6,7 +6,6 @@ import (
 	"log"
 	"net/url"
 	"regexp"
-	"strings"
 	"time"
 )
 
@@ -86,19 +85,6 @@ func sameDay(startDate string, stored time.Time) bool {
 	return gap >= -24*time.Hour && gap <= 24*time.Hour
 }
 
-// pickImage prefers the full-flyer rendition ("contain") over the cropped cover.
-func pickImage(images []string) string {
-	for _, img := range images {
-		if strings.Contains(img, "resize=contain") {
-			return img
-		}
-	}
-	if len(images) > 0 {
-		return images[0]
-	}
-	return ""
-}
-
 // FindFlyer returns the flyer of the event stored as ev, if the site lists it.
 func (a *AgendaSource) FindFlyer(ctx context.Context, ev Event) (*FlyerResult, error) {
 	paths, err := a.sitemap(ctx)
@@ -124,16 +110,11 @@ func (a *AgendaSource) FindFlyer(ctx context.Context, ev Event) (*FlyerResult, e
 		if found == nil || !sameDay(found.StartDate, ev.StartsAt) || !sharesDistinctive(ev.Title, found.Name) {
 			continue
 		}
-		img := pickImage(found.Images)
-		if img == "" || genericImage(img) {
+		best := chooseFlyer(ctx, a.Web.DownloadImage, ev.Title, found.Images)
+		if best == nil {
 			continue
 		}
-		data, mime, err := a.Web.DownloadImage(ctx, img)
-		if err != nil {
-			log.Printf("%q: imagen de %s descartada: %v", ev.Title, pageURL, err)
-			continue
-		}
-		return &FlyerResult{Data: data, MIME: mime, ImageURL: img, PageURL: pageURL}, nil
+		return &FlyerResult{Data: best.Data, MIME: best.MIME, ImageURL: best.URL, PageURL: pageURL}, nil
 	}
 	return nil, fmt.Errorf("agendaelectronica: sin evento que coincida")
 }

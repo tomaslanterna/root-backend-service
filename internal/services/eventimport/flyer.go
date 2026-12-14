@@ -39,18 +39,11 @@ func (i *Importer) FlyerFromPages(ctx context.Context, ev Event, urls []string) 
 }
 
 func (i *Importer) firstFlyer(ctx context.Context, ev Event, page *Page) *FlyerResult {
-	for _, img := range page.Images {
-		if genericImage(img) {
-			continue
-		}
-		data, mime, err := i.Pages.DownloadImage(ctx, img)
-		if err != nil {
-			log.Printf("%q: imagen %s descartada: %v", ev.Title, img, err)
-			continue
-		}
-		return &FlyerResult{Data: data, MIME: mime, ImageURL: img, PageURL: page.FinalURL}
+	best := i.pickFlyer(ctx, ev.Title, []*Page{page})
+	if best == nil {
+		return nil
 	}
-	return nil
+	return &FlyerResult{Data: best.Data, MIME: best.MIME, ImageURL: best.URL, PageURL: page.FinalURL}
 }
 
 // FindFlyer looks for the flyer of an event that is already stored. It uses

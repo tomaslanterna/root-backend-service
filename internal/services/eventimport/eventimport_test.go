@@ -184,17 +184,17 @@ func TestWebRefusesLocalAddresses(t *testing.T) {
 }
 
 func TestParseNominatim(t *testing.T) {
-	place := parseNominatim([]byte(`[{"lat":"-34.9011","lon":"-56.1645","address":{"state":"Departamento de Montevideo","city":"Montevideo"}}]`))
+	place := parseNominatim([]byte(`[{"lat":"-34.9011","lon":"-56.1645","address":{"state":"Departamento de Montevideo","city":"Montevideo"}}]`), CountryUY)
 	if place == nil || place.Department != "Montevideo" || place.City != "Montevideo" {
 		t.Fatalf("%+v", place)
 	}
-	if parseNominatim([]byte(`[{"lat":"-34.6","lon":"-58.4","address":{}}]`)) != nil {
+	if parseNominatim([]byte(`[{"lat":"-34.6","lon":"-58.4","address":{}}]`), CountryUY) != nil {
 		t.Error("Buenos Aires is outside Uruguay")
 	}
-	if parseNominatim([]byte(`[{"lat":"-34.4733","lon":"-57.8400","address":{"state":"Colonia"}}]`)) == nil {
+	if parseNominatim([]byte(`[{"lat":"-34.4733","lon":"-57.8400","address":{"state":"Colonia"}}]`), CountryUY) == nil {
 		t.Error("Colonia del Sacramento is in Uruguay")
 	}
-	if parseNominatim([]byte(`[]`)) != nil {
+	if parseNominatim([]byte(`[]`), CountryUY) != nil {
 		t.Error("no results")
 	}
 }
@@ -210,7 +210,7 @@ func TestNominatimCachesAndIdentifiesItself(t *testing.T) {
 	n := NewNominatim()
 	n.BaseURL = srv.URL
 	for i := 0; i < 2; i++ {
-		if place, err := n.Geocode(context.Background(), "Ébano", "", "Montevideo"); err != nil || place == nil {
+		if place, err := n.Geocode(context.Background(), GeoQuery{Venue: "Ébano", City: "Montevideo", Country: CountryUY}); err != nil || place == nil {
 			t.Fatal(place, err)
 		}
 	}
@@ -227,7 +227,7 @@ func (f fakeDiscoverer) Discover(context.Context, Window) ([]Candidate, error) {
 
 type fakeGeocoder struct{ place *Place }
 
-func (f fakeGeocoder) Geocode(context.Context, string, string, string) (*Place, error) {
+func (f fakeGeocoder) Geocode(context.Context, GeoQuery) (*Place, error) {
 	return f.place, nil
 }
 
@@ -263,7 +263,7 @@ func (f *fakeUploader) Delete(_ context.Context, key string) error {
 
 type fakeTickets struct{}
 
-func (fakeTickets) Fetch(context.Context, string, string, string, string, string) (string, []Tier, error) {
+func (fakeTickets) Fetch(context.Context, string, string, string, string, string, string) (string, []Tier, error) {
 	return "https://tickets.example/veta", []Tier{{Name: "General - Lote 1", Price: priceOf(400), Currency: "UYU"}, {Name: "VIP", Price: priceOf(900), Currency: "UYU"}}, nil
 }
 
@@ -361,7 +361,7 @@ func TestImporterSkipsWhatItCannotVerify(t *testing.T) {
 
 func TestImporterReusesKnownVenueAndSkipsDuplicates(t *testing.T) {
 	store := &fakeStore{
-		venues:   map[string]KnownVenue{normalize("Ébano Mvd."): {Lat: -34.91, Lng: -56.17, Department: "Montevideo"}},
+		venues:   map[string]KnownVenue{venueKey("UY", "Ébano Mvd."): {Lat: -34.91, Lng: -56.17, Department: "Montevideo"}},
 		existing: []Existing{{Title: "Aniversario", Location: "Phonotheque", Date: time.Date(2026, 12, 5, 23, 0, 0, 0, time.UTC)}},
 	}
 	dup := goodCandidate()

@@ -192,6 +192,35 @@ func TestGetEventByIDRefreshesStaleTicketInfoInBackground(t *testing.T) {
 	}
 }
 
+func TestTicketRefreshFixesVentiPesosMarkedAsDollars(t *testing.T) {
+	price, usd := 226875.0, 60.0
+	ai := &fakeTicketAI{calls: make(chan []string, 1), result: &ports.TicketInfoResult{
+		TicketTiers: []domain.TicketTier{
+			{Name: "General", Price: &price, Currency: "USD"}, // pesos argentinos marcados USD
+			{Name: "Mesa", Price: &usd, Currency: "USD"},      // un precio en dólares creíble
+			{Name: "Anticipada", Price: &usd, Currency: "$"},
+		},
+	}}
+	ev := newTestEvent()
+	ev.TicketURL = ticketURL("https://venti.live/evento/artbat-mind-against-mariano-mellino")
+	uy := domain.CountryUruguay
+	ev.Country = &uy
+	repo := &fakeEventRepo{event: ev, ticketCalls: make(chan ticketUpdate, 1)}
+	if _, err := NewEventService(repo, &fakeArtistRepo{}, ai, nil).GetEventByID(context.Background(), "event-uuid", ""); err != nil {
+		t.Fatalf("GetEventByID: %v", err)
+	}
+	<-ai.calls
+	select {
+	case update := <-repo.ticketCalls:
+		got := []string{update.tiers[0].Currency, update.tiers[1].Currency, update.tiers[2].Currency}
+		if strings.Join(got, ",") != "ARS,USD,ARS" {
+			t.Fatalf("monedas %v, se esperaba ARS,USD,ARS", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("no se guardaron las entradas")
+	}
+}
+
 func TestGetEventByIDSkipsTicketRefresh(t *testing.T) {
 	fresh := time.Now().Add(-10 * time.Minute)
 	cases := map[string]func(*domain.Event){

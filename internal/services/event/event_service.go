@@ -151,7 +151,11 @@ func (s *EventService) GetEventByID(ctx context.Context, id string, currentUserI
 	if needsUpdate && event.TicketURL != nil && *event.TicketURL != "" && s.aiTicketService != nil {
 		if _, running := s.ticketRefreshes.LoadOrStore(event.ID, struct{}{}); !running {
 			// Lanzamos la búsqueda de IA en background para no bloquear la respuesta
-			go s.refreshTicketInfo(event.ID, event.Title, event.Date.Format("2006-01-02"), event.Location, *event.TicketURL)
+			country := ""
+			if event.Country != nil {
+				country = *event.Country
+			}
+			go s.refreshTicketInfo(event.ID, event.Title, event.Date.Format("2006-01-02"), event.Location, *event.TicketURL, country)
 		}
 	}
 
@@ -159,7 +163,9 @@ func (s *EventService) GetEventByID(ctx context.Context, id string, currentUserI
 }
 
 // refreshTicketInfo busca las entradas con IA y las guarda. Corre en segundo plano, con tope de tiempo.
-func (s *EventService) refreshTicketInfo(eventID, title, dateStr, location, ticketURL string) {
+// Cada lote queda con una moneda ISO según la regla del importador (domain.FixTicketCurrencies): Gemini copia el
+// "USD" que Venti pone en Punta del Este junto a montos en pesos argentinos.
+func (s *EventService) refreshTicketInfo(eventID, title, dateStr, location, ticketURL, country string) {
 	defer s.ticketRefreshes.Delete(eventID)
 	ctx, cancel := context.WithTimeout(context.Background(), ticketRefreshTimeout)
 	defer cancel()
@@ -172,7 +178,9 @@ func (s *EventService) refreshTicketInfo(eventID, title, dateStr, location, tick
 	if ticketData == nil {
 		return
 	}
-	if err := s.eventRepo.UpdateEventTicketInfo(ctx, eventID, ticketData.TicketTiers, ticketData.Source); err != nil {
+	// La ticketera sale del link de entradas del evento: Source puede ser un nombre ("Passline").
+	tiers := domain.FixTicketCurrencies(ticketData.TicketTiers, "", ticketURL, domain.CountryCurrency(country))
+	if err := s.eventRepo.UpdateEventTicketInfo(ctx, eventID, tiers, ticketData.Source); err != nil {
 		log.Printf("Error updating ticket info in DB for event %s: %v", eventID, err)
 	}
 }

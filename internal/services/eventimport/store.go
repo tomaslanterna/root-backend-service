@@ -45,7 +45,8 @@ func (s *SQLStore) Lock(ctx context.Context) (func(), bool, error) {
 
 func (s *SQLStore) Upcoming(ctx context.Context, from, to time.Time) ([]Existing, error) {
 	rows, err := s.DB.QueryContext(ctx, `
-		SELECT id::text, title, location, date, COALESCE(source_url, ''), COALESCE(ticket_url, '')
+		SELECT id::text, title, location, date, COALESCE(source_url, ''), COALESCE(ticket_url, ''), COALESCE(country, ''),
+			latitude::float8, longitude::float8
 		FROM events WHERE date >= $1 AND date <= $2`, from.AddDate(0, 0, -1), to.AddDate(0, 0, 1))
 	if err != nil {
 		return nil, fmt.Errorf("leyendo eventos existentes: %w", err)
@@ -54,34 +55,63 @@ func (s *SQLStore) Upcoming(ctx context.Context, from, to time.Time) ([]Existing
 	var out []Existing
 	for rows.Next() {
 		var e Existing
-		if err := rows.Scan(&e.ID, &e.Title, &e.Location, &e.Date, &e.SourceURL, &e.TicketURL); err != nil {
+		var lat, lng sql.NullFloat64
+		if err := rows.Scan(&e.ID, &e.Title, &e.Location, &e.Date, &e.SourceURL, &e.TicketURL, &e.Country, &lat, &lng); err != nil {
 			return nil, err
+		}
+		if lat.Valid && lng.Valid {
+			e.Lat, e.Lng, e.HasPoint = lat.Float64, lng.Float64, true
 		}
 		out = append(out, e)
 	}
 	return out, rows.Err()
 }
 
-// Venues returns the coordinates already stored for each venue name.
+// Venues returns the coordinates already stored for each venue, keyed by
+// venueKey (country and name). Events with no country are Uruguayan.
 func (s *SQLStore) Venues(ctx context.Context) (map[string]KnownVenue, error) {
 	rows, err := s.DB.QueryContext(ctx, `
-		SELECT DISTINCT ON (lower(location)) location, latitude::float8, longitude::float8,
-			COALESCE(city, ''), COALESCE(department, '')
+		SELECT DISTINCT ON (COALESCE(NULLIF(country, ''), 'UY'), lower(location)) COALESCE(NULLIF(country, ''), 'UY'), location,
+			latitude::float8, longitude::float8, COALESCE(city, ''), COALESCE(department, '')
 		FROM events WHERE latitude IS NOT NULL AND longitude IS NOT NULL
-		ORDER BY lower(location), created_at DESC`)
+		ORDER BY COALESCE(NULLIF(country, ''), 'UY'), lower(location), created_at DESC`)
 	if err != nil {
 		return nil, fmt.Errorf("leyendo venues conocidos: %w", err)
 	}
 	defer rows.Close()
 	out := map[string]KnownVenue{}
 	for rows.Next() {
-		var name string
+		var country, name string
 		var v KnownVenue
-		if err := rows.Scan(&name, &v.Lat, &v.Lng, &v.City, &v.Department); err != nil {
+		if err := rows.Scan(&country, &name, &v.Lat, &v.Lng, &v.City, &v.Department); err != nil {
 			return nil, err
 		}
-		if InUruguay(v.Lat, v.Lng) {
-			out[normalize(name)] = v
+		if c, ok := CountryByCode(country); ok && c.Contains(v.Lat, v.Lng) {
+			out[venueKey(c.Code, name)] = v
+		}
+	}
+	return out, rows.Err()
+}
+
+// KnownArtists returns the normalized names of the artists already linked to
+// an event (root only lists electronic music), for the genre filter. Names
+// shorter than 4 letters are left out: too easy to find by chance.
+func (s *SQLStore) KnownArtists(ctx context.Context) (map[string]bool, error) {
+	rows, err := s.DB.QueryContext(ctx, `
+		SELECT DISTINCT a.name FROM artists a JOIN event_artists ea ON ea.artist_id = a.id
+		WHERE COALESCE(a.is_example, false) = false`)
+	if err != nil {
+		return nil, fmt.Errorf("leyendo artistas conocidos: %w", err)
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		if key := normalize(name); len(key) >= 4 {
+			out[key] = true
 		}
 	}
 	return out, rows.Err()
@@ -89,7 +119,7 @@ func (s *SQLStore) Venues(ctx context.Context) (map[string]KnownVenue, error) {
 
 // storedDepartment is the name events.department uses for a department. The
 // location filter of the app matches that column, and there Maldonado goes by
-// "Punta del Este".
+// "Punta del Este". Argentine zones are stored as they are.
 func storedDepartment(department string) string {
 	if department == "Maldonado" {
 		return "Punta del Este"
@@ -131,12 +161,13 @@ func (s *SQLStore) Insert(ctx context.Context, ev NewEvent) (string, error) {
 		INSERT INTO events (title, date, end_date, location, department, country, city, latitude, longitude,
 			cinematic_banner_url, description, lineup, genre, price, is_featured,
 			ticket_tiers, ticket_source, ticket_url, ticket_info_fetched_at, source_url)
-		VALUES ($1, $2::timestamp, $3, $4, $5, 'UY', $6, $7, $8, $9, $10, $11, $12, $13, false,
+		VALUES ($1, $2::timestamp, $3, $4, $5, $19, $6, $7, $8, $9, $10, $11, $12, $13, false,
 			NULLIF($14, '')::jsonb, $15, $16, $17, $18)
 		RETURNING id::text`,
 		ev.Title, ev.StartsAt.Format("2006-01-02 15:04:05"), ev.EndsAt, ev.VenueName, dept, city, lat, lng,
 		nullIfEmpty(ev.BannerKey), ev.Description, pq.Array(nonNil(ev.Lineup)), nullIfEmpty(ev.Genre), price,
 		tiers, nullIfEmpty(ev.TicketSource), nullIfEmpty(ev.TicketURL), fetched, nullIfEmpty(ev.SourceURL),
+		countryOrDefault(ev.Country).Code,
 	).Scan(&id)
 	if err != nil {
 		return "", fmt.Errorf("insertando evento %q: %w", ev.Title, err)
@@ -194,14 +225,22 @@ func nonNil(s []string) []string {
 }
 
 // fromPrice es el precio "desde" de un evento: el lote más barato que está a la venta. No cuenta cortesías,
-// canjes ni lotes sin precio conocido (si no, el evento sale "Gratis"). nil si no hay ninguno.
+// canjes ni lotes sin precio conocido (si no, el evento sale "Gratis"). nil si no hay ninguno. Solo compara
+// lotes en la moneda del primero con precio: 50 USD no es "menos" que 2000 UYU.
 func fromPrice(tiers []Tier) any {
 	var price any
+	currency := ""
 	for _, t := range tiers {
-		if domain.IsCourtesyTier(t.Name) || domain.IsExchangeTier(t.Name) || t.Price == nil {
+		if domain.IsCourtesyTier(t.Name) || domain.IsExchangeTier(t.Name) || t.Price == nil || t.SoldOut {
 			continue
 		}
-		if !t.SoldOut && (price == nil || *t.Price < price.(float64)) {
+		if currency == "" {
+			currency = t.Currency
+		}
+		if t.Currency != currency {
+			continue
+		}
+		if price == nil || *t.Price < price.(float64) {
 			price = *t.Price
 		}
 	}
