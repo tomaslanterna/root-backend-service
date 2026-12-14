@@ -43,11 +43,12 @@ func (s *SQLStore) Lock(ctx context.Context) (func(), bool, error) {
 	}, true, nil
 }
 
+// Upcoming no mira los eventos de prueba (events.test_only): el importador nunca deduplica ni actualiza contra ellos.
 func (s *SQLStore) Upcoming(ctx context.Context, from, to time.Time) ([]Existing, error) {
 	rows, err := s.DB.QueryContext(ctx, `
 		SELECT id::text, title, location, date, COALESCE(source_url, ''), COALESCE(ticket_url, ''), COALESCE(country, ''),
 			latitude::float8, longitude::float8
-		FROM events WHERE date >= $1 AND date <= $2`, from.AddDate(0, 0, -1), to.AddDate(0, 0, 1))
+		FROM events WHERE date >= $1 AND date <= $2 AND NOT test_only`, from.AddDate(0, 0, -1), to.AddDate(0, 0, 1))
 	if err != nil {
 		return nil, fmt.Errorf("leyendo eventos existentes: %w", err)
 	}
@@ -68,12 +69,13 @@ func (s *SQLStore) Upcoming(ctx context.Context, from, to time.Time) ([]Existing
 }
 
 // Venues returns the coordinates already stored for each venue, keyed by
-// venueKey (country and name). Events with no country are Uruguayan.
+// venueKey (country and name). Events with no country are Uruguayan. Test
+// events (events.test_only) are left out: their point can be someone's home.
 func (s *SQLStore) Venues(ctx context.Context) (map[string]KnownVenue, error) {
 	rows, err := s.DB.QueryContext(ctx, `
 		SELECT DISTINCT ON (COALESCE(NULLIF(country, ''), 'UY'), lower(location)) COALESCE(NULLIF(country, ''), 'UY'), location,
 			latitude::float8, longitude::float8, COALESCE(city, ''), COALESCE(department, '')
-		FROM events WHERE latitude IS NOT NULL AND longitude IS NOT NULL
+		FROM events WHERE latitude IS NOT NULL AND longitude IS NOT NULL AND NOT test_only
 		ORDER BY COALESCE(NULLIF(country, ''), 'UY'), lower(location), created_at DESC`)
 	if err != nil {
 		return nil, fmt.Errorf("leyendo venues conocidos: %w", err)

@@ -41,6 +41,11 @@ type RouterConfig struct {
 	ViewerAccess           ports.ViewerAccessRepository
 	// Muro de comunidades. Opcional: sin él no se montan sus rutas.
 	CommunityWallHandler *CommunityWallHandler
+	// Eventos de prueba ocultos (GET/POST/DELETE /v1/test-events). Opcional: sin él no se montan sus rutas.
+	TestEventHandler *TestEventHandler
+	// EventVisibility oculta los eventos de prueba a quien no es tester en las rutas /events/{id}/... (404). Sin él
+	// esas rutas no filtran: main.go siempre lo configura.
+	EventVisibility ports.EventVisibilityChecker
 	// RequestTimeout es el deadline por pedido (HTTP_REQUEST_TIMEOUT). 0 lo desactiva. No aplica a WebSocket,
 	// subidas multipart ni a los endpoints con Gemini (ver skipsRequestDeadline).
 	RequestTimeout time.Duration
@@ -79,12 +84,20 @@ func NewRouter(cfg RouterConfig) http.Handler {
 	})
 
 	r.Route("/v1", func(r chi.Router) {
+		// Eventos de prueba: en las acciones por id de evento, 404 para quien no es tester. Va después del middleware
+		// de sesión (lee el usuario). GET /events/{id} lo filtra en la misma consulta del detalle.
+		visible := requireVisibleEvent(cfg.EventVisibility, "id")
+		if cfg.TestEventHandler != nil {
+			r.With(AuthMiddleware).Get("/test-events", cfg.TestEventHandler.List)
+			r.With(AuthMiddleware).Post("/test-events", cfg.TestEventHandler.Create)
+			r.With(AuthMiddleware).Delete("/test-events/{id}", cfg.TestEventHandler.Delete)
+		}
 		if cfg.BadgeMedia != nil {
 			r.Get("/events/{id}/badge/flyer", cfg.BadgeMedia.Image)
 			r.Get("/events/{id}/badge/artists/{artistID}/image", cfg.BadgeMedia.Image)
 		}
 		if cfg.ReviewReminder != nil {
-			r.With(AuthMiddleware).Post("/events/{id}/attendance/checkout", cfg.ReviewReminder.Checkout)
+			r.With(AuthMiddleware, visible).Post("/events/{id}/attendance/checkout", cfg.ReviewReminder.Checkout)
 			r.With(AuthMiddleware).Post("/users/me/review-reminder/open", cfg.ReviewReminder.Open)
 		}
 		if cfg.PushHandler != nil {
@@ -140,7 +153,7 @@ func NewRouter(cfg RouterConfig) http.Handler {
 		profileContent.Get("/users/{username}/posts", cfg.PostHandler.GetUserPosts)
 		if cfg.BadgeHandler != nil {
 			profileContent.Get("/users/{username}/badges", cfg.BadgeHandler.List)
-			r.With(AuthMiddleware).Get("/events/{id}/badge", cfg.BadgeHandler.Get)
+			r.With(AuthMiddleware, visible).Get("/events/{id}/badge", cfg.BadgeHandler.Get)
 		}
 
 		r.Group(func(r chi.Router) {
@@ -191,21 +204,21 @@ func NewRouter(cfg RouterConfig) http.Handler {
 			r.With(AuthMiddleware).Get("/app/bootstrap", cfg.AppHandler.Bootstrap)
 		}
 		r.With(OptionalAuthMiddleware).Get("/events/{id}", cfg.EventHandler.GetEventByID)
-		r.With(AuthMiddleware).Post("/events/{id}/rsvp", cfg.EventHandler.RSVPEvent)
-		r.With(AuthMiddleware).Delete("/events/{id}/rsvp", cfg.EventHandler.ClearRSVP)
-		r.With(AuthMiddleware).Get("/events/{id}/attendees/followed", cfg.EventHandler.GetFollowedGoingAttendees)
+		r.With(AuthMiddleware, visible).Post("/events/{id}/rsvp", cfg.EventHandler.RSVPEvent)
+		r.With(AuthMiddleware, visible).Delete("/events/{id}/rsvp", cfg.EventHandler.ClearRSVP)
+		r.With(AuthMiddleware, visible).Get("/events/{id}/attendees/followed", cfg.EventHandler.GetFollowedGoingAttendees)
 		// Crews temporales: atadas a un evento, se entra con solicitud que aprueba quien la creó.
 		// Crear una o mandar una solicitud pide identidad verificada (RequireKyc).
 		if cfg.TempCrewHandler != nil {
-			r.With(OptionalAuthMiddleware).Get("/events/{id}/temp-crews", cfg.TempCrewHandler.ListForEvent)
-			r.With(AuthMiddleware, RequireKyc(cfg.ViewerAccess)).Post("/events/{id}/temp-crews", cfg.TempCrewHandler.Create)
+			r.With(OptionalAuthMiddleware, visible).Get("/events/{id}/temp-crews", cfg.TempCrewHandler.ListForEvent)
+			r.With(AuthMiddleware, visible, RequireKyc(cfg.ViewerAccess)).Post("/events/{id}/temp-crews", cfg.TempCrewHandler.Create)
 			r.With(AuthMiddleware).Get("/users/me/temp-crews", cfg.TempCrewHandler.Mine)
 			r.With(AuthMiddleware).Get("/temp-crews/discover", cfg.TempCrewHandler.Discover)
 		}
 		// Afters: [KYC] = solo identidad verificada (RequireKyc). Ver un after es público (con sesión, +18); unirse pide KYC y +18.
 		if cfg.AfterHandler != nil {
 			kyc := RequireKyc(cfg.ViewerAccess)
-			r.With(OptionalAuthMiddleware).Get("/events/{id}/afters", cfg.AfterHandler.ListForEvent)
+			r.With(OptionalAuthMiddleware, visible).Get("/events/{id}/afters", cfg.AfterHandler.ListForEvent)
 			r.With(OptionalAuthMiddleware).Get("/afters", cfg.AfterHandler.List)
 			r.With(AuthMiddleware, kyc).Post("/afters/cover", cfg.AfterHandler.UploadCover)
 			r.With(AuthMiddleware, kyc).Post("/afters", cfg.AfterHandler.Create)
@@ -236,8 +249,8 @@ func NewRouter(cfg RouterConfig) http.Handler {
 			admin.Post("/admin/event-submissions/{id}/reject", cfg.EventSubmissionHandler.Reject)
 		}
 		r.Route("/events/{id}/comments", func(r chi.Router) {
-			r.With(OptionalAuthMiddleware).Get("/", cfg.EventHandler.GetEventComments)
-			r.With(AuthMiddleware).Post("/", cfg.EventHandler.CreateEventComment)
+			r.With(OptionalAuthMiddleware, visible).Get("/", cfg.EventHandler.GetEventComments)
+			r.With(AuthMiddleware, visible).Post("/", cfg.EventHandler.CreateEventComment)
 		})
 		r.Get("/events/{id}/tickets", cfg.EventHandler.GetEventTickets)
 
@@ -286,7 +299,7 @@ func NewRouter(cfg RouterConfig) http.Handler {
 		// 5. Crews Matcher (Event Squads)
 		r.With(AuthMiddleware).Get("/crews/matches", cfg.MatchHandler.GetMatches)
 		r.With(AuthMiddleware).Post("/crews/{id}/chat", cfg.MatchHandler.EnsureSquadChat)
-		r.With(AuthMiddleware).Post("/events/{eventId}/swipes", cfg.MatchHandler.HandleSwipe)
+		r.With(AuthMiddleware, requireVisibleEvent(cfg.EventVisibility, "eventId")).Post("/events/{eventId}/swipes", cfg.MatchHandler.HandleSwipe)
 
 		// 6. KYC (Verificación de Identidad)
 		// Requieren sesión: el dueño de la sesión KYC sale del JWT, nunca del body.
@@ -303,7 +316,7 @@ func NewRouter(cfg RouterConfig) http.Handler {
 		r.Group(func(r chi.Router) {
 			r.Use(AuthMiddleware)
 			r.Get("/users/me/pending-surveys", cfg.SurveyHandler.GetPendingSurveys)
-			r.Post("/events/{id}/surveys", cfg.SurveyHandler.SubmitSurvey)
+			r.With(visible).Post("/events/{id}/surveys", cfg.SurveyHandler.SubmitSurvey)
 		})
 
 		// 11. AI Assistant
@@ -341,9 +354,9 @@ func NewRouter(cfg RouterConfig) http.Handler {
 			r.With(AuthMiddleware).Get("/catch-up", cfg.DanceHandler.PendingCatchUps)
 			r.With(AuthMiddleware).Post("/catch-up", cfg.DanceHandler.CatchUpSteps)
 			r.With(AuthMiddleware).Get("/sessions", cfg.DanceHandler.GetMyDanceSessions)
-			r.With(OptionalAuthMiddleware).Get("/events/{id}/ranking", cfg.DanceHandler.GetEventLiveRanking)
+			r.With(OptionalAuthMiddleware, visible).Get("/events/{id}/ranking", cfg.DanceHandler.GetEventLiveRanking)
 		})
-		r.With(OptionalAuthMiddleware).Get("/events/{id}/live-ranking", cfg.DanceHandler.GetEventLiveRanking)
+		r.With(OptionalAuthMiddleware, visible).Get("/events/{id}/live-ranking", cfg.DanceHandler.GetEventLiveRanking)
 		r.Route("/crews", func(r chi.Router) {
 			r.With(OptionalAuthMiddleware).Get("/", cfg.DanceHandler.GetMyCrews)
 			r.With(AuthMiddleware).Post("/", cfg.DanceHandler.CreatePermanentCrew)

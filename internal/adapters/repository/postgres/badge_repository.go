@@ -156,6 +156,8 @@ func (r *BadgeRepository) GrantManual(ctx context.Context, userID string, eventI
 // por mes con el mismo criterio, badgeMonthDate).
 const badgeArchiveOrder = `CASE WHEN a.source='manual' THEN e.date ELSE a.confirmed_at END DESC,a.event_id DESC`
 
+// badgeSelect: los eventos de prueba (events.test_only) compiten aparte por "la noche que más bailaste", así una
+// prueba no le saca la insignia a una fiesta real. List no los muestra.
 func badgeSelect(ownerFilter string, danceAvailable bool) string {
 	steps := `SELECT event_id,SUM(steps_count)::bigint AS steps FROM dance_sessions
  WHERE user_id=(SELECT id FROM owner) AND is_validated=true AND steps_count>=0 GROUP BY event_id`
@@ -165,9 +167,10 @@ func badgeSelect(ownerFilter string, danceAvailable bool) string {
 	return `WITH owner AS (SELECT id FROM users WHERE ` + ownerFilter + `),
  step_totals AS (` + steps + `),
  ranked AS (SELECT a.*,st.steps,ROW_NUMBER() OVER (
- PARTITION BY EXTRACT(YEAR FROM a.confirmed_at AT TIME ZONE 'America/Montevideo')
+ PARTITION BY EXTRACT(YEAR FROM a.confirmed_at AT TIME ZONE 'America/Montevideo'),te.test_only
  ORDER BY st.steps DESC NULLS LAST,a.confirmed_at DESC,a.event_id DESC) AS step_rank
- FROM event_attendance a LEFT JOIN step_totals st ON st.event_id=a.event_id WHERE a.user_id=(SELECT id FROM owner))
+ FROM event_attendance a JOIN events te ON te.id=a.event_id
+ LEFT JOIN step_totals st ON st.event_id=a.event_id WHERE a.user_id=(SELECT id FROM owner))
  SELECT a.event_id,e.title,COALESCE(e.cinematic_banner_url,''),e.date,e.location,e.genre,a.confirmed_at,
  a.steps,COALESCE(a.steps>0 AND a.step_rank=1,false),e.lineup,a.source,a.departed_at,e.department,e.country,
  (SELECT COALESCE(jsonb_agg(jsonb_build_object('id',artist.id,'name',artist.name,'imageUrl',COALESCE(artist.avatar_url,'')) ORDER BY ea.performance_time ASC NULLS LAST,ea.artist_id),'[]'::jsonb)
@@ -215,10 +218,12 @@ func scanBadge(rows interface{ Scan(...any) error }) (*domain.EventBadge, error)
 
 func (r *BadgeRepository) List(ctx context.Context, username, viewer string, limit, offset int) ([]domain.EventBadge, int, error) {
 	var total int
-	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM event_attendance a JOIN users u ON u.id=a.user_id WHERE u.username=$1`, username).Scan(&total); err != nil {
+	// La colección del perfil es pública: los eventos de prueba no salen (ni cuentan en el total).
+	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM event_attendance a JOIN users u ON u.id=a.user_id
+	 JOIN events e ON e.id=a.event_id WHERE u.username=$1 AND `+eventNotTestSQL, username).Scan(&total); err != nil {
 		return nil, 0, err
 	}
-	rows, err := r.db.QueryContext(ctx, badgeSelect(`username=$1`, r.danceAvailable)+`ORDER BY `+badgeArchiveOrder+` LIMIT $3 OFFSET $4`, username, viewer, limit, offset)
+	rows, err := r.db.QueryContext(ctx, badgeSelect(`username=$1`, r.danceAvailable)+`WHERE `+eventNotTestSQL+` ORDER BY `+badgeArchiveOrder+` LIMIT $3 OFFSET $4`, username, viewer, limit, offset)
 	if err != nil {
 		return nil, 0, err
 	}

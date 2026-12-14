@@ -161,9 +161,10 @@ func latestVersion(t *testing.T, db *sql.DB) int64 {
 
 // newSchemaObjects son los objetos que las migraciones posteriores al baseline agregan a una base existente:
 // event_rrpps (00002, nunca se creaba al arrancar), los índices de rendimiento (00003) post_likes (00004, antes la
-// creaba el primer like) y users.email_verified_at (00005).
+// creaba el primer like), users.email_verified_at (00005) y los eventos de prueba ocultos (00009).
 var newSchemaObjects = []string{
 	"event_rrpps", "post_likes", "email_verified_at",
+	"event_testers", "events.test_only", "events_test_only_date_idx",
 	"event_submissions.country", "event_submissions_country_check",
 	"dance_sessions_event_idx", "event_attendance_event_idx", "post_comments_target_time_idx",
 	"posts_global_feed_idx", "posts_author_profile_idx", "chat_participants_user_idx", "user_blocks_blocked_idx",

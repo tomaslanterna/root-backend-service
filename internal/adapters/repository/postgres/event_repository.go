@@ -141,7 +141,11 @@ func (r *EventRepository) GetFeaturedEvents(ctx context.Context, country string)
 func buildEventWhere(filter domain.EventFilter, startArg int) (string, []interface{}) {
 	// events.date es la hora de Montevideo sin zona y end_date la misma hora guardada como UTC (igual que en
 	// live-status). Contra NOW() a secas el evento desaparecía del listado unas 3 horas antes de terminar.
-	clauses := []string{"COALESCE(e.end_date AT TIME ZONE 'UTC', e.date + " + eventDefaultEndSQL + ") >= (NOW() AT TIME ZONE 'America/Montevideo')"}
+	// Los eventos de prueba no salen en ningún listado (tampoco para los testers: los ven en GET /v1/test-events).
+	clauses := []string{
+		eventNotTestSQL,
+		"COALESCE(e.end_date AT TIME ZONE 'UTC', e.date + " + eventDefaultEndSQL + ") >= (NOW() AT TIME ZONE 'America/Montevideo')",
+	}
 	args := make([]interface{}, 0, 8)
 	argIdx := startArg
 
@@ -342,7 +346,7 @@ func (r *EventRepository) GetEventByID(ctx context.Context, id string, currentUs
 			COALESCE(e.is_featured, false), COALESCE(e.created_at, NOW()),
 			COALESCE(counts.going_count, 0), COALESCE(counts.not_going_count, 0), ur.status,
 			e.ticket_tiers, e.ticket_source, e.ticket_url, e.ticket_info_fetched_at,
-			e.geofence_radius_meters, e.slug`+aftersColumn+`
+			e.geofence_radius_meters, e.slug, e.test_only`+aftersColumn+`
 		FROM events e
 		LEFT JOIN LATERAL (
 			SELECT COUNT(*) FILTER (WHERE status = 'going') AS going_count,
@@ -350,7 +354,9 @@ func (r *EventRepository) GetEventByID(ctx context.Context, id string, currentUs
 			FROM event_rsvps WHERE event_id = e.id
 		) counts ON TRUE
 		LEFT JOIN event_rsvps ur ON ur.event_id = e.id AND ur.user_id = $1::uuid
-		WHERE `+lookup, args...)
+		WHERE `+lookup+`
+		  -- Un evento de prueba solo lo ven los testers: para el resto (y sin sesión) no existe.
+		  AND `+eventVisibleToSQL("$1::uuid"), args...)
 	if err != nil {
 		return nil, fmt.Errorf("querying event by id: %w", err)
 	}
@@ -628,7 +634,7 @@ func (r *EventRepository) SearchEvents(ctx context.Context, query string) ([]dom
 
 func scanEvents(rows *sql.Rows) ([]domain.Event, error) {
 	// Las 22 primeras columnas son fijas. Después pueden venir geofence_radius_meters (siempre en la 23),
-	// slug y, solo en el detalle, afters: esas se reconocen por el nombre.
+	// slug, test_only, country, department y, solo en el detalle, afters: esas se reconocen por el nombre.
 	cols, _ := rows.Columns()
 	hasAfters := false
 	for _, col := range cols {
@@ -653,7 +659,8 @@ func scanEvents(rows *sql.Rows) ([]domain.Event, error) {
 			&event.IsFeatured, &event.CreatedAt, &event.GoingCount, &event.NotGoingCount, &userRSVP,
 			&ticketTiers, &ticketSource, &ticketUrl, &ticketInfoFetchedAt,
 		}
-		var slug sql.NullString
+		var slug, country, department sql.NullString
+		var testOnly sql.NullBool
 		var aftersRaw []byte
 		for i := 22; i < len(cols); i++ {
 			switch {
@@ -661,6 +668,12 @@ func scanEvents(rows *sql.Rows) ([]domain.Event, error) {
 				dest = append(dest, &slug)
 			case cols[i] == "afters":
 				dest = append(dest, &aftersRaw)
+			case cols[i] == "test_only":
+				dest = append(dest, &testOnly)
+			case cols[i] == "country":
+				dest = append(dest, &country)
+			case cols[i] == "department":
+				dest = append(dest, &department)
 			case i == 22:
 				dest = append(dest, &geofenceRadius)
 			default:
@@ -720,6 +733,13 @@ func scanEvents(rows *sql.Rows) ([]domain.Event, error) {
 
 		event.Lineup = lineup
 		event.Slug = slug.String
+		event.TestOnly = testOnly.Valid && testOnly.Bool
+		if country.Valid && country.String != "" {
+			event.Country = &country.String
+		}
+		if department.Valid && department.String != "" {
+			event.Department = &department.String
+		}
 		if hasAfters {
 			event.Afters = decodeAftersEmbed(aftersRaw)
 		}
@@ -790,7 +810,7 @@ func (r *EventRepository) GetUserEvents(ctx context.Context, username string) ([
 				COUNT(*) FILTER (WHERE status = 'not_going') AS not_going_count
 			FROM event_rsvps WHERE event_id = e.id
 		) counts ON TRUE
-		WHERE u.username = $1 AND er.status = 'going'
+		WHERE u.username = $1 AND er.status = 'going' AND ` + eventNotTestSQL + `
 		ORDER BY e.date DESC
 	`
 	rows, err := r.db.QueryContext(ctx, query, username)

@@ -98,6 +98,8 @@ func main() {
 	afterRepo := postgres.NewAfterRepository(db)
 	eventSubmissionRepo := postgres.NewEventSubmissionRepository(db)
 	viewerAccessRepo := postgres.NewViewerAccessRepository(db)
+	// Eventos de prueba ocultos (events.test_only + event_testers).
+	testEventRepo := postgres.NewTestEventRepository(db)
 
 	recoveryRepo := postgres.NewPasswordRecoveryRepository(db)
 	var recoverySender ports.PasswordResetSender
@@ -494,6 +496,9 @@ func main() {
 		// Muro de comunidades.
 		CommunityWallHandler: handlers.NewCommunityWallHandler(communityWallService, s3Service),
 		ViewerAccess:         viewerAccessRepo,
+		// Eventos de prueba ocultos: endpoints para testers y 404 en /events/{id}/... para el resto.
+		TestEventHandler: handlers.NewTestEventHandler(coreServices.NewTestEventService(testEventRepo)),
+		EventVisibility:  testEventRepo,
 		// Deadline por pedido: la espera de una conexión del pool termina en 503 en vez de colgar el pedido.
 		// No aplica a WebSocket, subidas multipart ni a /kyc/.../submit y /ai/enhance-text (ver request_timeout.go).
 		RequestTimeout: requestTimeout,

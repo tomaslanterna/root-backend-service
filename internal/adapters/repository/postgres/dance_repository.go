@@ -28,9 +28,12 @@ func NewDanceRepository(db *sql.DB) ports.DanceRepository {
 //     histórico anterior. Una sesión es una fila por (persona, evento) que acumula pasos, así que si la persona
 //     ya estaba bailando cuando se unió, esa sesión no suma (no se pueden separar los pasos de antes y de después).
 //   - crew temporal: únicamente las sesiones de su evento.
+//
+// Los pasos de eventos de prueba (events.test_only) no suman en ninguna crew.
 const crewStepsScope = `(CASE WHEN s.type = 'temporary'
 		THEN ds.event_id = s.event_id
-		ELSE ds.start_time >= (COALESCE(sm.joined_at, s.created_at, TIMESTAMP '-infinity') AT TIME ZONE 'UTC') END)`
+		ELSE ds.start_time >= (COALESCE(sm.joined_at, s.created_at, TIMESTAMP '-infinity') AT TIME ZONE 'UTC') END
+		AND NOT EXISTS (SELECT 1 FROM events te WHERE te.id = ds.event_id AND te.test_only))`
 
 // InitSchema está congelado: es parte de la migración 1 (migrations/baseline.go). No editar;
 // un cambio de esquema nuevo va en un archivo de migrations/sql/.
@@ -164,7 +167,7 @@ func (r *danceRepository) CreatePermanentCrew(ctx context.Context, creatorID str
 	var primaryEventID interface{}
 	if len(eventIDs) > 0 {
 		var exists bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM events WHERE id = $1::uuid)`, eventIDs[0]).Scan(&exists); err == nil && exists {
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM events e WHERE e.id = $1::uuid AND `+eventNotTestSQL+`)`, eventIDs[0]).Scan(&exists); err == nil && exists {
 			primaryEventID = eventIDs[0]
 		}
 	}
@@ -232,7 +235,7 @@ func (r *danceRepository) CreatePermanentCrew(ctx context.Context, creatorID str
 			INSERT INTO squad_events (squad_id, event_id, created_at)
 			SELECT $1::uuid, e.id, $3
 			FROM events e
-			WHERE e.id = $2::uuid
+			WHERE e.id = $2::uuid AND `+eventNotTestSQL+`
 			ON CONFLICT (squad_id, event_id) DO NOTHING
 		`, crewID, eid, now)
 	}
@@ -566,7 +569,8 @@ func (r *danceRepository) AddCrewEvent(ctx context.Context, squadID, eventID, us
 	if err := requireCrewMemberTx(ctx, tx, squadID, userID); err != nil {
 		return err
 	}
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM events WHERE id = $1::uuid)`, eventID).Scan(&exists); err != nil || !exists {
+	// Un evento de prueba no se puede sumar a una crew (los eventos de crew son visibles para todos sus miembros).
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM events e WHERE e.id = $1::uuid AND `+eventNotTestSQL+`)`, eventID).Scan(&exists); err != nil || !exists {
 		return sql.ErrNoRows
 	}
 
@@ -1091,7 +1095,7 @@ func (r *danceRepository) GetCrewEvents(ctx context.Context, squadID string) ([]
 		           FROM dance_sessions ds
 		           JOIN squad_members sm ON sm.user_id = ds.user_id
 		           JOIN squads s ON s.id = sm.squad_id
-		           WHERE sm.squad_id = $1::uuid AND ds.event_id = e.id AND `+crewStepsScope+`
+		           WHERE sm.squad_id = $1::uuid AND ds.event_id = e.id AND ` + crewStepsScope + `
 		       ), 0) AS crew_steps,
 		       COALESCE((
 		           SELECT COUNT(*)
@@ -1100,6 +1104,7 @@ func (r *danceRepository) GetCrewEvents(ctx context.Context, squadID string) ([]
 		       ), 0) AS going_count
 		FROM events e
 		JOIN crew_event_ids cei ON cei.event_id = e.id
+		WHERE ` + eventNotTestSQL + `
 		ORDER BY e.date DESC
 	`
 	rows, err := r.db.QueryContext(ctx, query, squadID)

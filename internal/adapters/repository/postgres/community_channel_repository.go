@@ -437,7 +437,7 @@ func (r *communityRepository) GetPromotedEvents(ctx context.Context, communityID
 				COUNT(*) FILTER (WHERE status = 'not_going') AS not_going_count
 			FROM event_rsvps WHERE event_id = e.id
 		) counts ON TRUE
-		WHERE cpe.community_id = $1::uuid
+		WHERE cpe.community_id = $1::uuid AND ` + eventNotTestSQL + `
 		ORDER BY cpe.display_order ASC, cpe.added_at DESC`
 
 	rows, err := r.db.QueryContext(ctx, query, communityID)

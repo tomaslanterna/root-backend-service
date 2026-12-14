@@ -312,7 +312,8 @@ func (r *EventSubmissionRepository) Similar(ctx context.Context, name string, da
 		words = append(words, strings.TrimSpace(name))
 	}
 	args := []interface{}{anonymousUserID}
-	clauses := make([]string, 0, len(words)+1)
+	clauses := make([]string, 0, len(words)+2)
+	clauses = append(clauses, eventNotTestSQL)
 	for _, word := range words {
 		args = append(args, "%"+escapeLike(word)+"%")
 		clauses = append(clauses, fmt.Sprintf("e.title ILIKE $%d", len(args)))
