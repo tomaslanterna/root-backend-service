@@ -80,6 +80,10 @@ func writeDanceRecoveryError(w http.ResponseWriter, userID, what string, err err
 		respondWithError(w, http.StatusUnprocessableEntity, "Esa ubicación no te pone en la fiesta a esa hora")
 	case errors.Is(err, ports.ErrDanceCatchUpNotAllowed):
 		respondWithError(w, http.StatusConflict, "No hay pasos para ponerse al día en esa fiesta")
+	case errors.Is(err, ports.ErrDanceCatchUpTooEarly):
+		// No es 409: las apps toman el 409 como "ya no corresponde" y no reintentan. Con 425 reintentan más tarde.
+		w.Header().Set("Retry-After", "900")
+		respondWithError(w, http.StatusTooEarly, "Todavía no: la puesta al día se acepta 2 h después del fin de la fiesta")
 	case errors.Is(err, ports.ErrDanceRecoveryUnavailable):
 		respondWithError(w, http.StatusNotImplemented, "No disponible")
 	default:

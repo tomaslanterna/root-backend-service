@@ -198,8 +198,17 @@ const DanceCatchUpMaxAge = 7 * 24 * time.Hour
 // ErrDanceArrivalRejected: la lectura no te pone en la fiesta (sin RSVP "voy", fuera de horario o de la geocerca).
 var ErrDanceArrivalRejected = errors.New("dance arrival rejected")
 
-// ErrDanceCatchUpNotAllowed: no hay puesta al día posible para esa fiesta (sin asistencia, todavía en curso o vencida).
+// DanceCatchUpOpensAfterEnd: la puesta al día (un TOTAL) se acepta recién cuando el sync en vivo (que suma DELTAS)
+// ya cerró. Si las dos ventanas se pisaran, un delta atrasado que llegara después del total quedaría sumado encima y
+// esos pasos se contarían dos veces. Las apps esperan esto más 5 min (CATCH_UP_DELAY_MS en el front).
+const DanceCatchUpOpensAfterEnd = DanceSyncGraceAfterEnd
+
+// ErrDanceCatchUpNotAllowed: no hay puesta al día posible para esa fiesta (sin asistencia o vencida).
 var ErrDanceCatchUpNotAllowed = errors.New("dance catch-up not allowed")
+
+// ErrDanceCatchUpTooEarly: la fiesta sigue o el sync en vivo todavía no cerró (fin + DanceCatchUpOpensAfterEnd). No es
+// definitivo: la app tiene que reintentar más tarde (425 con Retry-After, no 409).
+var ErrDanceCatchUpTooEarly = errors.New("dance catch-up too early")
 
 // ErrDanceRecoveryUnavailable: el repositorio no implementa la llegada diferida ni la puesta al día.
 var ErrDanceRecoveryUnavailable = errors.New("dance recovery not available")
