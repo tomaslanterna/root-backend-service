@@ -1,0 +1,127 @@
+package handlers
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"root-backend-service/internal/core/domain"
+	coreServices "root-backend-service/internal/core/services"
+)
+
+const (
+	finderCrewID = "11111111-1111-1111-1111-111111111111"
+	finderUserID = "22222222-2222-2222-2222-222222222222"
+	finderPeerID = "33333333-3333-3333-3333-333333333333"
+)
+
+// crewFinderRepoStub: finderUserID y finderPeerID son de la crew; el resto no.
+type crewFinderRepoStub struct {
+	shared  int
+	stopped int
+}
+
+func (s *crewFinderRepoStub) member(id string) bool { return id == finderUserID || id == finderPeerID }
+
+func (s *crewFinderRepoStub) FinderMembers(_ context.Context, crewID, viewerID string, _, _ time.Time) ([]domain.CrewFinderMember, bool, error) {
+	if crewID != finderCrewID || !s.member(viewerID) {
+		return nil, false, domain.ErrCrewFinderNotMember
+	}
+	seen := time.Now()
+	token := "dG9rZW4="
+	avatar := "avatars/peer.jpg"
+	return []domain.CrewFinderMember{{UserID: finderPeerID, Name: "Ana", AvatarURL: &avatar, LastSeenAt: &seen,
+		Location: &domain.CrewFinderLocation{Latitude: -34.9, Longitude: -56.16, Accuracy: 6, At: seen}, UWBToken: &token}}, s.shared > 0, nil
+}
+
+func (s *crewFinderRepoStub) ShareFinder(_ context.Context, crewID, userID string, _ *domain.CrewFinderFix, _ []domain.CrewFinderToken) error {
+	if crewID != finderCrewID || !s.member(userID) {
+		return domain.ErrCrewFinderNotMember
+	}
+	s.shared++
+	return nil
+}
+
+func (s *crewFinderRepoStub) StopFinder(context.Context, string, string) error {
+	s.stopped++
+	return nil
+}
+
+func (s *crewFinderRepoStub) PingTarget(_ context.Context, crewID, actorID, targetID string) (string, error) {
+	if crewID != finderCrewID || !s.member(actorID) {
+		return "", domain.ErrCrewFinderNotMember
+	}
+	if !s.member(targetID) {
+		return "", domain.ErrCrewFinderPeer
+	}
+	return "Mathi", nil
+}
+
+func crewFinderRouter(repo *crewFinderRepoStub) http.Handler {
+	return NewRouter(RouterConfig{CrewFinderHandler: NewCrewFinderHandler(coreServices.NewCrewFinderService(repo, nil), nil)})
+}
+
+func TestCrewFinderEndpoints(t *testing.T) {
+	base := "/v1/crews/" + finderCrewID + "/finder"
+	cases := []struct {
+		name, method, path, user, body string
+		status                         int
+	}{
+		{"sin sesión", http.MethodGet, base, "", "", http.StatusUnauthorized},
+		{"fuera de la crew", http.MethodGet, base, "44444444-4444-4444-4444-444444444444", "", http.StatusNotFound},
+		{"compartir fuera de la crew", http.MethodPut, base, "44444444-4444-4444-4444-444444444444", `{}`, http.StatusNotFound},
+		{"body roto", http.MethodPut, base, finderUserID, `{`, http.StatusBadRequest},
+		{"ubicación imposible", http.MethodPut, base, finderUserID, `{"lat":95,"lng":-56,"accuracy":5}`, http.StatusBadRequest},
+		{"compartir", http.MethodPut, base, finderUserID, `{"lat":-34.9,"lng":-56.16,"accuracy":5,"uwb":[{"userId":"` + finderPeerID + `","token":"dG9rZW4="}]}`, http.StatusOK},
+		{"dejar de compartir", http.MethodDelete, base, finderUserID, "", http.StatusNoContent},
+		{"avisar", http.MethodPost, base + "/ping", finderUserID, `{"userId":"` + finderPeerID + `"}`, http.StatusAccepted},
+		{"avisar a alguien de afuera", http.MethodPost, base + "/ping", finderUserID, `{"userId":"44444444-4444-4444-4444-444444444444"}`, http.StatusNotFound},
+		{"avisarme a mí", http.MethodPost, base + "/ping", finderUserID, `{"userId":"` + finderUserID + `"}`, http.StatusBadRequest},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := doTestEventRequest(t, crewFinderRouter(&crewFinderRepoStub{}), tc.method, tc.path, tc.user, tc.body)
+			if rec.Code != tc.status {
+				t.Fatalf("status %d, want %d: %s", rec.Code, tc.status, rec.Body.String())
+			}
+		})
+	}
+}
+
+func TestCrewFinderStateRequiresSharing(t *testing.T) {
+	repo := &crewFinderRepoStub{}
+	router := crewFinderRouter(repo)
+	base := "/v1/crews/" + finderCrewID + "/finder"
+
+	rec := doTestEventRequest(t, router, http.MethodGet, base, finderUserID, "")
+	if rec.Code != http.StatusOK || rec.Header().Get("Cache-Control") != "private, no-store" {
+		t.Fatalf("get: %d %q", rec.Code, rec.Header().Get("Cache-Control"))
+	}
+	var before domain.CrewFinderState
+	if err := json.Unmarshal(rec.Body.Bytes(), &before); err != nil {
+		t.Fatal(err)
+	}
+	if before.Sharing || len(before.Members) != 1 || !before.Members[0].Sharing || before.Members[0].Location != nil || before.Members[0].UWBToken != nil {
+		t.Fatalf("without sharing: %s", rec.Body.String())
+	}
+
+	rec = doTestEventRequest(t, router, http.MethodPut, base, finderUserID, `{"lat":-34.9,"lng":-56.16,"accuracy":5}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("put: %d %s", rec.Code, rec.Body.String())
+	}
+	var after domain.CrewFinderState
+	if err := json.Unmarshal(rec.Body.Bytes(), &after); err != nil {
+		t.Fatal(err)
+	}
+	if !after.Sharing || after.Members[0].Location == nil || after.Members[0].UWBToken == nil {
+		t.Fatalf("after sharing: %s", rec.Body.String())
+	}
+	for _, key := range []string{`"crewId"`, `"serverTime"`, `"lat"`, `"lng"`, `"accuracy"`, `"uwbToken"`, `"live"`, `"lastSeenAt"`} {
+		if !strings.Contains(rec.Body.String(), key) {
+			t.Fatalf("missing %s in %s", key, rec.Body.String())
+		}
+	}
+}

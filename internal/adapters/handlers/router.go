@@ -43,6 +43,8 @@ type RouterConfig struct {
 	CommunityWallHandler *CommunityWallHandler
 	// Eventos de prueba ocultos (GET/POST/DELETE /v1/test-events). Opcional: sin él no se montan sus rutas.
 	TestEventHandler *TestEventHandler
+	// "Buscar a la crew" (/v1/crews/{id}/finder). Opcional: sin él no se montan sus rutas.
+	CrewFinderHandler *CrewFinderHandler
 	// EventVisibility oculta los eventos de prueba a quien no es tester en las rutas /events/{id}/... (404). Sin él
 	// esas rutas no filtran: main.go siempre lo configura.
 	EventVisibility ports.EventVisibilityChecker
@@ -371,6 +373,12 @@ func NewRouter(cfg RouterConfig) http.Handler {
 			r.With(OptionalAuthMiddleware).Get("/{id}/rankings", cfg.DanceHandler.GetCrewLeaderboards)
 			r.With(OptionalAuthMiddleware).Get("/{id}/events", cfg.DanceHandler.GetCrewEvents)
 			r.With(AuthMiddleware).Post("/{id}/events", cfg.DanceHandler.AddCrewEvent)
+			if cfg.CrewFinderHandler != nil {
+				r.With(AuthMiddleware).Get("/{id}/finder", cfg.CrewFinderHandler.State)
+				r.With(AuthMiddleware).Put("/{id}/finder", cfg.CrewFinderHandler.Share)
+				r.With(AuthMiddleware).Delete("/{id}/finder", cfg.CrewFinderHandler.Stop)
+				r.With(AuthMiddleware).Post("/{id}/finder/ping", cfg.CrewFinderHandler.Ping)
+			}
 			if cfg.TempCrewHandler != nil {
 				r.With(AuthMiddleware, RequireKyc(cfg.ViewerAccess)).Post("/{id}/join-requests", cfg.TempCrewHandler.RequestJoin)
 				r.With(AuthMiddleware).Delete("/{id}/join-requests/me", cfg.TempCrewHandler.CancelMine)
