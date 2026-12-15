@@ -28,16 +28,33 @@ type crewFinderRepoFake struct {
 	pingErr       error
 	locatedAfter  time.Time
 	tokenAfter    time.Time
+	autoShare     bool
+	autoFix       *domain.CrewFinderFix
+	autoLead      time.Duration
+	autoTail      time.Duration
 }
 
-func (f *crewFinderRepoFake) FinderMembers(_ context.Context, _, _ string, locatedAfter, tokenAfter time.Time) ([]domain.CrewFinderMember, bool, error) {
+func (f *crewFinderRepoFake) FinderMembers(_ context.Context, _, _ string, locatedAfter, tokenAfter time.Time) ([]domain.CrewFinderMember, domain.CrewFinderViewer, error) {
 	if f.notMember {
-		return nil, false, domain.ErrCrewFinderNotMember
+		return nil, domain.CrewFinderViewer{}, domain.ErrCrewFinderNotMember
 	}
 	f.locatedAfter, f.tokenAfter = locatedAfter, tokenAfter
 	out := make([]domain.CrewFinderMember, len(f.members))
 	copy(out, f.members)
-	return out, f.viewerSharing, nil
+	return out, domain.CrewFinderViewer{Sharing: f.viewerSharing, AutoShare: f.autoShare}, nil
+}
+
+func (f *crewFinderRepoFake) SetAutoShare(_ context.Context, _, _ string, enabled bool) error {
+	if f.notMember {
+		return domain.ErrCrewFinderNotMember
+	}
+	f.autoShare = enabled
+	return nil
+}
+
+func (f *crewFinderRepoFake) AutoShareFix(_ context.Context, _ string, fix domain.CrewFinderFix, lead, tail time.Duration) (int, error) {
+	f.autoFix, f.autoLead, f.autoTail = &fix, lead, tail
+	return 2, nil
 }
 
 func (f *crewFinderRepoFake) ShareFinder(_ context.Context, _, _ string, fix *domain.CrewFinderFix, tokens []domain.CrewFinderToken) error {
@@ -245,5 +262,46 @@ func TestCrewFinderPing(t *testing.T) {
 	}
 	if len(notes.published) != 1 {
 		t.Fatal("failed pings must not notify")
+	}
+}
+
+func TestCrewFinderAutoShare(t *testing.T) {
+	now := time.Date(2026, 12, 20, 2, 0, 0, 0, time.UTC)
+	repo := &crewFinderRepoFake{}
+	svc := newFinderService(repo, &finderNotificationsFake{}, now)
+
+	state, err := svc.SetAutoShare(context.Background(), finderCrew, finderMe, true)
+	if err != nil || !state.AutoShare {
+		t.Fatalf("enable: %+v %v", state, err)
+	}
+	if _, err := svc.SetAutoShare(context.Background(), "nope", finderMe, true); !errors.Is(err, domain.ErrCrewFinderNotMember) {
+		t.Fatalf("invalid crew id: %v", err)
+	}
+
+	req := ports.CrewFinderShareRequest{Latitude: finderPtr(-34.9), Longitude: finderPtr(-56.16), Accuracy: finderPtr(12.0), ObservedAt: finderPtr(now.Add(-10 * time.Second))}
+	crews, err := svc.AutoShare(context.Background(), finderMe, req)
+	if err != nil || crews != 2 {
+		t.Fatalf("auto share: %d %v", crews, err)
+	}
+	if repo.autoFix == nil || repo.autoLead != domain.CrewFinderPartyLead || repo.autoTail != domain.CrewFinderPartyTail {
+		t.Fatalf("window not passed: %+v %v %v", repo.autoFix, repo.autoLead, repo.autoTail)
+	}
+
+	// Muy imprecisa: no se guarda, pero no es un error.
+	repo.autoFix = nil
+	imprecise := req
+	imprecise.Accuracy = finderPtr(5000.0)
+	if crews, err := svc.AutoShare(context.Background(), finderMe, imprecise); err != nil || crews != 0 || repo.autoFix != nil {
+		t.Fatalf("imprecise: %d %v %+v", crews, err, repo.autoFix)
+	}
+	// Sin ubicación o con tokens UWB: 400.
+	var validation *domain.ValidationError
+	if _, err := svc.AutoShare(context.Background(), finderMe, ports.CrewFinderShareRequest{}); !errors.As(err, &validation) {
+		t.Fatalf("missing location: %v", err)
+	}
+	withUWB := req
+	withUWB.UWB = []ports.CrewFinderUWBOffer{{UserID: finderPeer, Token: "dG9r"}}
+	if _, err := svc.AutoShare(context.Background(), finderMe, withUWB); !errors.As(err, &validation) {
+		t.Fatalf("uwb: %v", err)
 	}
 }

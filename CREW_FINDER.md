@@ -40,11 +40,11 @@ La pantalla lo llama cada ~4 s. Empieza o renueva lo que compartís y devuelve e
 Respuesta (también de `GET`):
 
 ```json
-{"crewId": "...", "sharing": true, "serverTime": "...",
+{"crewId": "...", "sharing": true, "autoShare": false, "serverTime": "...",
  "members": [{"userId", "name", "username", "avatarUrl", "sharing": true, "live": true,
    "location": {"lat", "lng", "accuracy", "at"} | null,
    "uwbToken": "<base64 que esa persona generó para vos>" | null,
-   "lastSeenAt": "..." | null}]}
+   "lastSeenAt": "..." | null, "autoShare": false}]}
 ```
 
 `live` = mandó algo hace menos de un minuto (tiene la pantalla abierta). Primero quienes comparten, del más reciente.
@@ -59,10 +59,26 @@ Push "X te está buscando" (`crew.finder_ping`, categoría `crews`, `data.crew_i
 abre `/crews/{crew_id}/find?u={user_id}`). Como mucho uno por persona cada 3 min (`dedupe_key` por ventana). 404
 `member_not_found` si la otra persona no está en la crew o hay un bloqueo; 400 si sos vos.
 
+### Compartir en las fiestas (migración 00011)
+
+En la fiesta nadie anda con el celular en la mano, así que se puede dar el permiso antes: quien activa "Compartir mi
+ubicación con la crew durante las fiestas" en una crew comparte su ubicación con ella **cada vez que abre la app**
+durante una fiesta con "voy", sin entrar a la pantalla de búsqueda.
+
+- `PUT /v1/crews/{id}/finder/auto` `{"enabled": true|false}` → el estado (con `autoShare`). Apagarlo borra en el acto
+  la ubicación y los tokens que tenías en esa crew. Tabla `crew_finder_auto_share`.
+- `POST /v1/finder/auto-share` `{"lat","lng","accuracy","observedAt"}` → `{"crews": n}`. La app lo manda al abrirse,
+  al volver a primer plano y cada ~2 min con la app abierta. Guarda la lectura (mismas reglas que el `PUT`, sin `uwb`)
+  en cada crew con el interruptor prendido, **solo** si tenés una fiesta con "voy" desde 2 h antes del inicio (el
+  viaje, `CrewFinderPartyLead`) hasta 1 h después del fin (`CrewFinderPartyTail`). Si no, `{"crews": 0}`. Sin
+  ubicación, 400; `accuracy` > 250 m se ignora (`0`).
+- Esa ubicación cuenta como compartir: se ve 30 min y te deja ver la de los demás (reciprocidad).
+- Nunca en segundo plano ni con permiso "Siempre" (Apple rechazó la app por eso): con la app cerrada no se actualiza.
+
 ## Código
 
 `domain/crew_finder.go`, `ports/crew_finder.go`, `services/crew_finder_service.go`,
-`postgres/crew_finder_repository.go`, `handlers/crew_finder_handler.go`, migración `00010_buscar_a_la_crew.sql`.
+`postgres/crew_finder_repository.go`, `handlers/crew_finder_handler.go`, migraciones `00010_buscar_a_la_crew.sql` y `00011_compartir_en_fiestas.sql`.
 Lo vencido se borra en cada `PUT` de la crew (sin job aparte).
 
 Tests: `crew_finder_service_test.go`, `crew_finder_handler_test.go` y opt-in

@@ -53,18 +53,25 @@ func TestCrewFinderPostgresIntegration(t *testing.T) {
 		t.Fatalf("refusing writes: expected isolated schema %s, got %s (%v)", schema, active, err)
 	}
 
-	migration, err := os.ReadFile("migrations/sql/00010_buscar_a_la_crew.sql")
-	if err != nil {
-		t.Fatal(err)
+	gooseUp := func(file string) string {
+		t.Helper()
+		migration, err := os.ReadFile("migrations/sql/" + file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.SplitN(strings.SplitN(string(migration), "-- +goose Up", 2)[1], "-- +goose Down", 2)[0]
 	}
-	up := strings.SplitN(strings.SplitN(string(migration), "-- +goose Up", 2)[1], "-- +goose Down", 2)[0]
 	for _, stmt := range []string{
 		`CREATE TABLE users (id UUID PRIMARY KEY, name TEXT, username TEXT, avatar_url TEXT)`,
 		`CREATE TABLE squads (id UUID PRIMARY KEY)`,
 		`CREATE TABLE squad_members (squad_id UUID NOT NULL REFERENCES squads(id) ON DELETE CASCADE, user_id UUID NOT NULL REFERENCES users(id),
 			PRIMARY KEY (squad_id, user_id))`,
 		`CREATE TABLE user_blocks (blocker_id UUID NOT NULL, blocked_id UUID NOT NULL, PRIMARY KEY (blocker_id, blocked_id))`,
-		up,
+		// events.date es hora nominal de Montevideo (TIMESTAMP), como en producción.
+		`CREATE TABLE events (id UUID PRIMARY KEY, date TIMESTAMP NOT NULL, end_date TIMESTAMPTZ)`,
+		`CREATE TABLE event_rsvps (user_id UUID NOT NULL, event_id UUID NOT NULL, status TEXT NOT NULL, PRIMARY KEY (user_id, event_id))`,
+		gooseUp("00010_buscar_a_la_crew.sql"),
+		gooseUp("00011_compartir_en_fiestas.sql"),
 	} {
 		if _, err := db.ExecContext(ctx, stmt); err != nil {
 			t.Fatalf("%s: %v", stmt, err)
@@ -119,11 +126,11 @@ func TestCrewFinderPostgresIntegration(t *testing.T) {
 	}
 
 	located, tokenAfter = window()
-	members, sharing, err := repo.FinderMembers(ctx, crew, me, located, tokenAfter)
+	members, viewer, err := repo.FinderMembers(ctx, crew, me, located, tokenAfter)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sharing {
+	if viewer.Sharing || viewer.AutoShare {
 		t.Fatal("I have not shared yet")
 	}
 	if len(members) != 2 {
@@ -143,8 +150,8 @@ func TestCrewFinderPostgresIntegration(t *testing.T) {
 	if err := repo.ShareFinder(ctx, crew, me, nil, []domain.CrewFinderToken{{ToUserID: ana, Token: "bWUtYW5h"}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, sharing, err = repo.FinderMembers(ctx, crew, me, located, tokenAfter); err != nil || !sharing {
-		t.Fatalf("after sharing: %v %v", sharing, err)
+	if _, viewer, err = repo.FinderMembers(ctx, crew, me, located, tokenAfter); err != nil || !viewer.Sharing {
+		t.Fatalf("after sharing: %+v %v", viewer, err)
 	}
 	anaView, _, err := repo.FinderMembers(ctx, crew, ana, located, tokenAfter)
 	if err != nil {
@@ -217,5 +224,73 @@ func TestCrewFinderPostgresIntegration(t *testing.T) {
 	if _, err := db.ExecContext(ctx, `INSERT INTO crew_finder_locations (squad_id, user_id, latitude, longitude, accuracy_m, located_at)
 		VALUES ($1, $2, 120, 0, 5, NOW())`, crew, beto); err == nil {
 		t.Fatal("impossible coordinates must be rejected")
+	}
+
+	// "Compartir en las fiestas": fuera de la crew no se puede activar.
+	if err := repo.SetAutoShare(ctx, crew, outsider, true); !errors.Is(err, domain.ErrCrewFinderNotMember) {
+		t.Fatalf("outsider auto share: %v", err)
+	}
+	if err := repo.SetAutoShare(ctx, crew, ana, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.SetAutoShare(ctx, crew, ana, true); err != nil {
+		t.Fatalf("enabling twice: %v", err)
+	}
+	if err := repo.StopFinder(ctx, crew, ana); err != nil {
+		t.Fatal(err)
+	}
+	anaAt := &domain.CrewFinderFix{Latitude: -34.95, Longitude: -54.93, Accuracy: 15, ObservedAt: time.Now().Add(-3 * time.Second)}
+	lead, tail := domain.CrewFinderPartyLead, domain.CrewFinderPartyTail
+	montevideo, err := time.LoadLocation("America/Montevideo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	nominal := func(d time.Duration) time.Time {
+		local := time.Now().Add(d).In(montevideo)
+		return time.Date(local.Year(), local.Month(), local.Day(), local.Hour(), local.Minute(), local.Second(), 0, time.UTC)
+	}
+	// Sin fiesta con "voy" no se comparte nada.
+	if n, err := repo.AutoShareFix(ctx, ana, *anaAt, lead, tail); err != nil || n != 0 {
+		t.Fatalf("no party: %d %v", n, err)
+	}
+	// Una fiesta que empieza en 3 h todavía no abre (el viaje arranca 2 h antes); una con "no voy" tampoco cuenta.
+	later, maybe, tonight := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	mustExec(`INSERT INTO events (id, date) VALUES ($1, $2), ($3, $4)`, later, nominal(3*time.Hour), maybe, nominal(-time.Hour))
+	mustExec(`INSERT INTO event_rsvps VALUES ($1, $2, 'going'), ($1, $3, 'not_going')`, ana, later, maybe)
+	if n, err := repo.AutoShareFix(ctx, ana, *anaAt, lead, tail); err != nil || n != 0 {
+		t.Fatalf("party not started yet: %d %v", n, err)
+	}
+	// Empieza en 90 min con "voy": ya está yendo, se comparte con la crew (no con la otra, de la que no es parte).
+	mustExec(`INSERT INTO events (id, date) VALUES ($1, $2)`, tonight, nominal(90*time.Minute))
+	mustExec(`INSERT INTO event_rsvps VALUES ($1, $2, 'going')`, ana, tonight)
+	mustExec(`INSERT INTO crew_finder_auto_share (squad_id, user_id) VALUES ($1, $2)`, otherCrew, ana)
+	if n, err := repo.AutoShareFix(ctx, ana, *anaAt, lead, tail); err != nil || n != 1 {
+		t.Fatalf("on the way: %d %v", n, err)
+	}
+	located, tokenAfter = window()
+	members, viewer, err = repo.FinderMembers(ctx, crew, ana, located, tokenAfter)
+	if err != nil || !viewer.AutoShare || !viewer.Sharing {
+		t.Fatalf("ana viewer: %+v %v", viewer, err)
+	}
+	members, _, _ = repo.FinderMembers(ctx, crew, me, located, tokenAfter)
+	var anaRow *domain.CrewFinderMember
+	for i := range members {
+		if members[i].UserID == ana {
+			anaRow = &members[i]
+		}
+	}
+	if anaRow == nil || !anaRow.AutoShare || anaRow.Location == nil || anaRow.Location.Latitude != -34.95 {
+		t.Fatalf("I see ana's automatic location: %+v", anaRow)
+	}
+	// Apagarlo deja de mostrarla en el acto.
+	if err := repo.SetAutoShare(ctx, crew, ana, false); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := repo.AutoShareFix(ctx, ana, *anaAt, lead, tail); err != nil || n != 0 {
+		t.Fatalf("after disabling: %d %v", n, err)
+	}
+	var anaLeft int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM crew_finder_locations WHERE user_id = $1`, ana).Scan(&anaLeft); err != nil || anaLeft != 0 {
+		t.Fatalf("disabling leaves %d rows (%v)", anaLeft, err)
 	}
 }

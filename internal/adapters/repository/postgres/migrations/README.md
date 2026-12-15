@@ -16,6 +16,7 @@ espera y después no encuentra nada pendiente.
 | 8 | `sql/00008_notificaciones_de_chat_agrupadas.sql` | Notificaciones de chat agrupadas: una fila por persona y chat (`dedupe_key` `chat:<id>`) que cada mensaje actualiza y sube; junta las filas viejas (una por mensaje). |
 | 9 | `sql/00009_eventos_de_prueba.sql` | Eventos de prueba ocultos: `events.test_only` (más un índice parcial) y la tabla `event_testers` (quién puede crearlos y verlos; se carga a mano). |
 | 10 | `sql/00010_buscar_a_la_crew.sql` | "Buscar a la crew": `crew_finder_locations` (última ubicación que comparte cada integrante) y `crew_finder_uwb_tokens` (tokens de Nearby Interaction entre pares). |
+| 11 | `sql/00011_compartir_en_fiestas.sql` | "Compartir en las fiestas": `crew_finder_auto_share` (quién comparte su ubicación con cada crew al abrir la app durante una fiesta con "voy"). |
 
 Las tablas base (`users`, `events`, `squads`, `chats`, `messages`, `posts`, `communities`, …) se crearon
 a mano antes de que el esquema viviera en el código, así que el baseline asume que existen. Para poder

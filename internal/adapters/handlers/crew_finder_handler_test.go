@@ -20,21 +20,39 @@ const (
 
 // crewFinderRepoStub: finderUserID y finderPeerID son de la crew; el resto no.
 type crewFinderRepoStub struct {
-	shared  int
-	stopped int
+	shared    int
+	stopped   int
+	autoShare bool
+	autoFixes int
 }
 
 func (s *crewFinderRepoStub) member(id string) bool { return id == finderUserID || id == finderPeerID }
 
-func (s *crewFinderRepoStub) FinderMembers(_ context.Context, crewID, viewerID string, _, _ time.Time) ([]domain.CrewFinderMember, bool, error) {
+func (s *crewFinderRepoStub) FinderMembers(_ context.Context, crewID, viewerID string, _, _ time.Time) ([]domain.CrewFinderMember, domain.CrewFinderViewer, error) {
 	if crewID != finderCrewID || !s.member(viewerID) {
-		return nil, false, domain.ErrCrewFinderNotMember
+		return nil, domain.CrewFinderViewer{}, domain.ErrCrewFinderNotMember
 	}
 	seen := time.Now()
 	token := "dG9rZW4="
 	avatar := "avatars/peer.jpg"
 	return []domain.CrewFinderMember{{UserID: finderPeerID, Name: "Ana", AvatarURL: &avatar, LastSeenAt: &seen,
-		Location: &domain.CrewFinderLocation{Latitude: -34.9, Longitude: -56.16, Accuracy: 6, At: seen}, UWBToken: &token}}, s.shared > 0, nil
+		Location: &domain.CrewFinderLocation{Latitude: -34.9, Longitude: -56.16, Accuracy: 6, At: seen}, UWBToken: &token}}, domain.CrewFinderViewer{Sharing: s.shared > 0, AutoShare: s.autoShare}, nil
+}
+
+func (s *crewFinderRepoStub) SetAutoShare(_ context.Context, crewID, userID string, enabled bool) error {
+	if crewID != finderCrewID || !s.member(userID) {
+		return domain.ErrCrewFinderNotMember
+	}
+	s.autoShare = enabled
+	return nil
+}
+
+func (s *crewFinderRepoStub) AutoShareFix(context.Context, string, domain.CrewFinderFix, time.Duration, time.Duration) (int, error) {
+	s.autoFixes++
+	if s.autoShare {
+		return 1, nil
+	}
+	return 0, nil
 }
 
 func (s *crewFinderRepoStub) ShareFinder(_ context.Context, crewID, userID string, _ *domain.CrewFinderFix, _ []domain.CrewFinderToken) error {
@@ -80,6 +98,12 @@ func TestCrewFinderEndpoints(t *testing.T) {
 		{"avisar", http.MethodPost, base + "/ping", finderUserID, `{"userId":"` + finderPeerID + `"}`, http.StatusAccepted},
 		{"avisar a alguien de afuera", http.MethodPost, base + "/ping", finderUserID, `{"userId":"44444444-4444-4444-4444-444444444444"}`, http.StatusNotFound},
 		{"avisarme a mí", http.MethodPost, base + "/ping", finderUserID, `{"userId":"` + finderUserID + `"}`, http.StatusBadRequest},
+		{"compartir en las fiestas sin enabled", http.MethodPut, base + "/auto", finderUserID, `{}`, http.StatusBadRequest},
+		{"compartir en las fiestas fuera de la crew", http.MethodPut, base + "/auto", "44444444-4444-4444-4444-444444444444", `{"enabled":true}`, http.StatusNotFound},
+		{"compartir en las fiestas", http.MethodPut, base + "/auto", finderUserID, `{"enabled":true}`, http.StatusOK},
+		{"envío automático sin sesión", http.MethodPost, "/v1/finder/auto-share", "", `{"lat":-34.9,"lng":-56.16,"accuracy":5}`, http.StatusUnauthorized},
+		{"envío automático sin ubicación", http.MethodPost, "/v1/finder/auto-share", finderUserID, `{}`, http.StatusBadRequest},
+		{"envío automático", http.MethodPost, "/v1/finder/auto-share", finderUserID, `{"lat":-34.9,"lng":-56.16,"accuracy":5}`, http.StatusOK},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -123,5 +147,18 @@ func TestCrewFinderStateRequiresSharing(t *testing.T) {
 		if !strings.Contains(rec.Body.String(), key) {
 			t.Fatalf("missing %s in %s", key, rec.Body.String())
 		}
+	}
+}
+
+func TestCrewFinderAutoShareEndpoints(t *testing.T) {
+	repo := &crewFinderRepoStub{}
+	router := crewFinderRouter(repo)
+	rec := doTestEventRequest(t, router, http.MethodPut, "/v1/crews/"+finderCrewID+"/finder/auto", finderUserID, `{"enabled":true}`)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"autoShare":true`) {
+		t.Fatalf("enable: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = doTestEventRequest(t, router, http.MethodPost, "/v1/finder/auto-share", finderUserID, `{"lat":-34.9,"lng":-56.16,"accuracy":5}`)
+	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"crews":1}` || repo.autoFixes != 1 {
+		t.Fatalf("auto share: %d %s", rec.Code, rec.Body.String())
 	}
 }

@@ -33,6 +33,11 @@ const (
 	CrewFinderPingWindow = 3 * time.Minute
 	// CrewFinderMaxFixAge: una lectura de GPS más vieja que esto no se acepta como ubicación actual.
 	CrewFinderMaxFixAge = 10 * time.Minute
+	// "Compartir en las fiestas": quien lo activa en una crew comparte su ubicación sola, cada vez que abre la app,
+	// desde CrewFinderPartyLead antes del inicio de una fiesta con "voy" (el viaje) hasta CrewFinderPartyTail
+	// después del fin. Nunca en segundo plano: iOS no da ubicación sin el permiso "Siempre", que la app no pide.
+	CrewFinderPartyLead = 2 * time.Hour
+	CrewFinderPartyTail = time.Hour
 )
 
 var (
@@ -96,14 +101,26 @@ type CrewFinderMember struct {
 	UWBToken *string `json:"uwbToken"`
 	// LastSeenAt: último envío desde la pantalla (null si no comparte).
 	LastSeenAt *time.Time `json:"lastSeenAt"`
+	// AutoShare: activó "compartir en las fiestas" en esta crew.
+	AutoShare bool `json:"autoShare"`
+}
+
+// CrewFinderViewer: lo que se sabe de quien pide el estado.
+type CrewFinderViewer struct {
+	// Sharing: tiene una ubicación vigente en la crew (abrió la pantalla o la mandó sola en una fiesta).
+	Sharing bool
+	// AutoShare: activó "compartir en las fiestas" en esta crew.
+	AutoShare bool
 }
 
 // CrewFinderState es la respuesta de GET y PUT /v1/crews/{id}/finder.
 type CrewFinderState struct {
-	CrewID   string             `json:"crewId"`
-	Sharing  bool               `json:"sharing"`
-	Members  []CrewFinderMember `json:"members"`
-	ServerAt time.Time          `json:"serverTime"`
+	CrewID  string `json:"crewId"`
+	Sharing bool   `json:"sharing"`
+	// AutoShare: activaste "compartir en las fiestas" en esta crew.
+	AutoShare bool               `json:"autoShare"`
+	Members   []CrewFinderMember `json:"members"`
+	ServerAt  time.Time          `json:"serverTime"`
 }
 
 // CrewFinderLiveWindow: alguien que mandó algo hace menos que esto tiene la pantalla abierta.

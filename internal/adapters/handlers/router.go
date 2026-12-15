@@ -359,6 +359,9 @@ func NewRouter(cfg RouterConfig) http.Handler {
 			r.With(OptionalAuthMiddleware, visible).Get("/events/{id}/ranking", cfg.DanceHandler.GetEventLiveRanking)
 		})
 		r.With(OptionalAuthMiddleware, visible).Get("/events/{id}/live-ranking", cfg.DanceHandler.GetEventLiveRanking)
+		if cfg.CrewFinderHandler != nil {
+			r.With(AuthMiddleware).Post("/finder/auto-share", cfg.CrewFinderHandler.AutoShare)
+		}
 		r.Route("/crews", func(r chi.Router) {
 			r.With(OptionalAuthMiddleware).Get("/", cfg.DanceHandler.GetMyCrews)
 			r.With(AuthMiddleware).Post("/", cfg.DanceHandler.CreatePermanentCrew)
@@ -378,6 +381,7 @@ func NewRouter(cfg RouterConfig) http.Handler {
 				r.With(AuthMiddleware).Put("/{id}/finder", cfg.CrewFinderHandler.Share)
 				r.With(AuthMiddleware).Delete("/{id}/finder", cfg.CrewFinderHandler.Stop)
 				r.With(AuthMiddleware).Post("/{id}/finder/ping", cfg.CrewFinderHandler.Ping)
+				r.With(AuthMiddleware).Put("/{id}/finder/auto", cfg.CrewFinderHandler.SetAutoShare)
 			}
 			if cfg.TempCrewHandler != nil {
 				r.With(AuthMiddleware, RequireKyc(cfg.ViewerAccess)).Post("/{id}/join-requests", cfg.TempCrewHandler.RequestJoin)

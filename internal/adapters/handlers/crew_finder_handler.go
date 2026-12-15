@@ -23,6 +23,8 @@ import (
 //	PUT    /v1/crews/{id}/finder        → empieza o renueva lo que compartís y devuelve el estado (cada ~4 s)
 //	DELETE /v1/crews/{id}/finder        → 204, deja de compartir
 //	POST   /v1/crews/{id}/finder/ping   → 202 {"userId"}: push "te está buscando"
+//	PUT    /v1/crews/{id}/finder/auto   {"enabled"} → estado: "compartir en las fiestas" en esa crew
+//	POST   /v1/finder/auto-share        {"lat","lng","accuracy","observedAt"} → {"crews":n}: la app al abrirse
 type CrewFinderHandler struct {
 	service ports.CrewFinderService
 	s3      s3.S3Service
@@ -117,6 +119,45 @@ func (h *CrewFinderHandler) Ping(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	respondWithJSON(w, http.StatusAccepted, map[string]string{"userId": target})
+}
+
+func (h *CrewFinderHandler) SetAutoShare(w http.ResponseWriter, r *http.Request) {
+	userID, ok := apiUser(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil || req.Enabled == nil {
+		respondWithAPIError(w, http.StatusBadRequest, "invalid_request", "Falta enabled")
+		return
+	}
+	state, err := h.service.SetAutoShare(r.Context(), chi.URLParam(r, "id"), userID, *req.Enabled)
+	if err != nil {
+		writeCrewFinderError(w, err)
+		return
+	}
+	h.respondState(w, r, state)
+}
+
+func (h *CrewFinderHandler) AutoShare(w http.ResponseWriter, r *http.Request) {
+	userID, ok := apiUser(w, r)
+	if !ok {
+		return
+	}
+	var req ports.CrewFinderShareRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil {
+		respondWithAPIError(w, http.StatusBadRequest, "invalid_request", "Cuerpo inválido")
+		return
+	}
+	crews, err := h.service.AutoShare(r.Context(), userID, req)
+	if err != nil {
+		writeCrewFinderError(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	respondWithJSON(w, http.StatusOK, map[string]int{"crews": crews})
 }
 
 // signAvatars firma las fotos guardadas como clave de S3. La pantalla pide el estado cada ~4 s: con una URL nueva

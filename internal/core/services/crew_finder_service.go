@@ -39,7 +39,7 @@ func (s *crewFinderService) State(ctx context.Context, crewID, userID string) (*
 		return nil, domain.ErrCrewFinderNotMember
 	}
 	now := s.now()
-	members, sharing, err := s.repo.FinderMembers(ctx, crewID, userID, now.Add(-domain.CrewFinderLocationTTL), now.Add(-domain.CrewFinderUWBTokenTTL))
+	members, viewer, err := s.repo.FinderMembers(ctx, crewID, userID, now.Add(-domain.CrewFinderLocationTTL), now.Add(-domain.CrewFinderUWBTokenTTL))
 	if err != nil {
 		return nil, fmt.Errorf("crew finder members: %w", err)
 	}
@@ -51,12 +51,12 @@ func (s *crewFinderService) State(ctx context.Context, crewID, userID string) (*
 		m.Sharing = m.LastSeenAt != nil
 		m.Live = m.LastSeenAt != nil && now.Sub(*m.LastSeenAt) < domain.CrewFinderLiveWindow
 		// Reciprocidad: sin compartir la tuya no ves la de nadie (ni los tokens, que también dicen que está cerca).
-		if !sharing {
+		if !viewer.Sharing {
 			m.Location = nil
 			m.UWBToken = nil
 		}
 	}
-	return &domain.CrewFinderState{CrewID: crewID, Sharing: sharing, Members: members, ServerAt: now.UTC()}, nil
+	return &domain.CrewFinderState{CrewID: crewID, Sharing: viewer.Sharing, AutoShare: viewer.AutoShare, Members: members, ServerAt: now.UTC()}, nil
 }
 
 func (s *crewFinderService) Share(ctx context.Context, crewID, userID string, req ports.CrewFinderShareRequest) (*domain.CrewFinderState, error) {
@@ -178,4 +178,39 @@ func (s *crewFinderService) Ping(ctx context.Context, crewID, userID, targetID s
 		return fmt.Errorf("crew finder ping: %w", err)
 	}
 	return nil
+}
+
+func (s *crewFinderService) SetAutoShare(ctx context.Context, crewID, userID string, enabled bool) (*domain.CrewFinderState, error) {
+	if !validFinderIDs(crewID, userID) {
+		return nil, domain.ErrCrewFinderNotMember
+	}
+	if err := s.repo.SetAutoShare(ctx, crewID, userID, enabled); err != nil {
+		return nil, fmt.Errorf("crew finder auto share: %w", err)
+	}
+	return s.State(ctx, crewID, userID)
+}
+
+func (s *crewFinderService) AutoShare(ctx context.Context, userID string, req ports.CrewFinderShareRequest) (int, error) {
+	if !validFinderIDs(userID) {
+		return 0, domain.ErrCrewFinderNotMember
+	}
+	if len(req.UWB) > 0 {
+		return 0, &domain.ValidationError{Message: "uwb no va en este pedido"}
+	}
+	fix, err := s.finderFix(req)
+	if err != nil {
+		return 0, err
+	}
+	if fix == nil {
+		// Sin ubicación (o muy imprecisa) no hay nada que guardar.
+		if req.Latitude == nil {
+			return 0, &domain.ValidationError{Message: "lat, lng y accuracy son obligatorios"}
+		}
+		return 0, nil
+	}
+	crews, err := s.repo.AutoShareFix(ctx, userID, *fix, domain.CrewFinderPartyLead, domain.CrewFinderPartyTail)
+	if err != nil {
+		return 0, fmt.Errorf("crew finder auto share fix: %w", err)
+	}
+	return crews, nil
 }

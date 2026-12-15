@@ -12,9 +12,15 @@ import (
 type CrewFinderRepository interface {
 	// FinderMembers: integrantes de la crew menos viewerID y menos quienes tienen un bloqueo con él, con su última
 	// ubicación (si se actualizó después de locatedAfter) y el token UWB que generaron para viewerID (si se
-	// renovó después de tokenAfter). viewerSharing dice si viewerID tiene la ubicación compartida en esa crew.
+	// renovó después de tokenAfter). viewer dice si viewerID comparte ahora y si activó "compartir en las fiestas".
 	// domain.ErrCrewFinderNotMember si viewerID no es parte de la crew.
-	FinderMembers(ctx context.Context, crewID, viewerID string, locatedAfter, tokenAfter time.Time) (members []domain.CrewFinderMember, viewerSharing bool, err error)
+	FinderMembers(ctx context.Context, crewID, viewerID string, locatedAfter, tokenAfter time.Time) (members []domain.CrewFinderMember, viewer domain.CrewFinderViewer, err error)
+	// SetAutoShare activa o desactiva "compartir en las fiestas" de userID en la crew. Desactivarlo también borra la
+	// ubicación que tenía compartida ahí. domain.ErrCrewFinderNotMember si userID no es parte de la crew.
+	SetAutoShare(ctx context.Context, crewID, userID string, enabled bool) error
+	// AutoShareFix guarda la lectura en cada crew donde userID activó "compartir en las fiestas", solo si tiene una
+	// fiesta con "voy" entre lead antes del inicio y tail después del fin. Devuelve en cuántas crews la guardó.
+	AutoShareFix(ctx context.Context, userID string, fix domain.CrewFinderFix, lead, tail time.Duration) (int, error)
 	// ShareFinder empieza o renueva lo que comparte userID: la lectura (si fix != nil) y los tokens UWB para
 	// integrantes de la crew (los que no lo son se ignoran). Borra lo vencido de la crew.
 	// domain.ErrCrewFinderNotMember si userID no es parte de la crew.
@@ -34,6 +40,11 @@ type CrewFinderService interface {
 	Stop(ctx context.Context, crewID, userID string) error
 	// Ping avisa a targetID (push) que userID lo está buscando, como mucho uno por domain.CrewFinderPingWindow.
 	Ping(ctx context.Context, crewID, userID, targetID string) error
+	// SetAutoShare activa o desactiva "compartir en las fiestas" en la crew y devuelve el estado.
+	SetAutoShare(ctx context.Context, crewID, userID string, enabled bool) (*domain.CrewFinderState, error)
+	// AutoShare: la app lo llama al abrirse (y cada tanto con la app abierta). Guarda la lectura en las crews con
+	// "compartir en las fiestas" si hay una fiesta con "voy" en curso. Devuelve en cuántas crews se guardó.
+	AutoShare(ctx context.Context, userID string, req CrewFinderShareRequest) (int, error)
 }
 
 // CrewFinderShareRequest es el body de PUT /v1/crews/{id}/finder. Sin lat/lng/accuracy solo renueva los tokens
