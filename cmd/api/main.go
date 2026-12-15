@@ -499,6 +499,8 @@ func main() {
 		// Eventos de prueba ocultos: endpoints para testers y 404 en /events/{id}/... para el resto.
 		TestEventHandler: handlers.NewTestEventHandler(coreServices.NewTestEventService(testEventRepo)),
 		EventVisibility:  testEventRepo,
+		// "Buscar a la crew" en la fiesta: ubicación compartida con la crew y tokens UWB (migración 00010).
+		CrewFinderHandler: handlers.NewCrewFinderHandler(coreServices.NewCrewFinderService(postgres.NewCrewFinderRepository(db), notificationService), s3Service),
 		// Deadline por pedido: la espera de una conexión del pool termina en 503 en vez de colgar el pedido.
 		// No aplica a WebSocket, subidas multipart ni a /kyc/.../submit y /ai/enhance-text (ver request_timeout.go).
 		RequestTimeout: requestTimeout,
