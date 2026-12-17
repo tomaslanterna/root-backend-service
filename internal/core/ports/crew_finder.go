@@ -21,6 +21,11 @@ type CrewFinderRepository interface {
 	// AutoShareFix guarda la lectura en cada crew donde userID activó "compartir en las fiestas", solo si tiene una
 	// fiesta con "voy" entre lead antes del inicio y tail después del fin. Devuelve en cuántas crews la guardó.
 	AutoShareFix(ctx context.Context, userID string, fix domain.CrewFinderFix, lead, tail time.Duration) (int, error)
+	// GlobalAutoShare: si userID activó "que mi crew me encuentre en las fiestas" para todas sus crews.
+	GlobalAutoShare(ctx context.Context, userID string) (bool, error)
+	// SetGlobalAutoShare lo activa para todas las crews de userID (también las que se sumen después) o lo apaga en
+	// todas: apagarlo borra lo que compartía y las crews activadas una por una.
+	SetGlobalAutoShare(ctx context.Context, userID string, enabled bool) error
 	// ShareFinder empieza o renueva lo que comparte userID: la lectura (si fix != nil) y los tokens UWB para
 	// integrantes de la crew (los que no lo son se ignoran). Borra lo vencido de la crew.
 	// domain.ErrCrewFinderNotMember si userID no es parte de la crew.
@@ -45,6 +50,9 @@ type CrewFinderService interface {
 	// AutoShare: la app lo llama al abrirse (y cada tanto con la app abierta). Guarda la lectura en las crews con
 	// "compartir en las fiestas" si hay una fiesta con "voy" en curso. Devuelve en cuántas crews se guardó.
 	AutoShare(ctx context.Context, userID string, req CrewFinderShareRequest) (int, error)
+	// GlobalAutoShare / SetGlobalAutoShare: "compartir en las fiestas" con un solo sí para todas las crews.
+	GlobalAutoShare(ctx context.Context, userID string) (bool, error)
+	SetGlobalAutoShare(ctx context.Context, userID string, enabled bool) (bool, error)
 }
 
 // CrewFinderShareRequest es el body de PUT /v1/crews/{id}/finder. Sin lat/lng/accuracy solo renueva los tokens
