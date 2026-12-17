@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"root-backend-service/internal/core/domain"
 	"root-backend-service/internal/core/ports"
+	"root-backend-service/internal/services/s3"
 	"strconv"
 	"strings"
 
@@ -14,6 +15,8 @@ import (
 
 type CommunityHandler struct {
 	communityService ports.CommunityService
+	// storage sube las portadas y firma las que son claves de S3. Puede ser nil (sin S3 configurado).
+	storage s3.S3Service
 }
 
 func NewCommunityHandler(communityService ports.CommunityService) *CommunityHandler {
@@ -81,6 +84,7 @@ func (h *CommunityHandler) GetCommunities(w http.ResponseWriter, r *http.Request
 	if communities == nil {
 		communities = []domain.Community{}
 	}
+	h.signCovers(r.Context(), communities)
 	respondWithJSON(w, http.StatusOK, map[string]interface{}{
 		"data": communities,
 		"meta": map[string]interface{}{
@@ -97,6 +101,7 @@ func (h *CommunityHandler) GetCommunity(w http.ResponseWriter, r *http.Request) 
 		respondWithCommunityError(w, err)
 		return
 	}
+	h.signCover(r.Context(), community)
 	respondWithJSON(w, http.StatusOK, community)
 }
 
@@ -143,6 +148,7 @@ func (h *CommunityHandler) GetUserCommunities(w http.ResponseWriter, r *http.Req
 	if communities == nil {
 		communities = []domain.Community{}
 	}
+	h.signCovers(r.Context(), communities)
 	respondWithJSON(w, http.StatusOK, communities)
 }
 
@@ -160,6 +166,7 @@ func (h *CommunityHandler) GetMyCommunities(w http.ResponseWriter, r *http.Reque
 	if communities == nil {
 		communities = []domain.Community{}
 	}
+	h.signCovers(r.Context(), communities)
 	respondWithJSON(w, http.StatusOK, map[string]interface{}{"data": communities})
 }
 
@@ -200,6 +207,7 @@ func (h *CommunityHandler) CreateCommunity(w http.ResponseWriter, r *http.Reques
 	community, err := h.communityService.CreateCommunity(r.Context(), userID, input)
 	switch {
 	case err == nil:
+		h.signCover(r.Context(), community)
 		respondWithJSON(w, http.StatusCreated, community)
 	case errors.Is(err, domain.ErrContentPolicyViolation):
 		respondWithContentPolicy(w)

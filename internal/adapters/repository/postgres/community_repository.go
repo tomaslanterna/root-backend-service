@@ -354,6 +354,17 @@ func collectCommunities(rows *sql.Rows) ([]domain.Community, error) {
 	return communities, nil
 }
 
+func (r *communityRepository) SetCommunityCover(ctx context.Context, communityID, coverKey string) error {
+	result, err := r.db.ExecContext(ctx, `UPDATE communities SET cover_image_url = $2 WHERE id::text = $1 AND is_active = TRUE`, communityID, coverKey)
+	if err != nil {
+		return fmt.Errorf("set community cover: %w", err)
+	}
+	if rows, err := result.RowsAffected(); err == nil && rows == 0 {
+		return domain.ErrCommunityNotFound
+	}
+	return nil
+}
+
 func (r *communityRepository) CanPublish(ctx context.Context, communityID, userID string) (bool, bool, error) {
 	var exists, allowed bool
 	err := r.db.QueryRowContext(ctx, `

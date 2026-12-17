@@ -56,6 +56,9 @@ func (m *mockCommunityRepo) GetUserCommunities(ctx context.Context, username, cu
 func (m *mockCommunityRepo) GetCurrentUserCommunities(ctx context.Context, userID string) ([]domain.Community, error) {
 	return nil, nil
 }
+func (m *mockCommunityRepo) SetCommunityCover(ctx context.Context, communityID, coverKey string) error {
+	return nil
+}
 func (m *mockCommunityRepo) CanPublish(ctx context.Context, communityID, userID string) (bool, bool, error) {
 	return false, false, nil
 }
