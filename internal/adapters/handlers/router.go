@@ -45,6 +45,8 @@ type RouterConfig struct {
 	TestEventHandler *TestEventHandler
 	// "Buscar a la crew" (/v1/crews/{id}/finder). Opcional: sin él no se montan sus rutas.
 	CrewFinderHandler *CrewFinderHandler
+	// Links de RRPP (?rp=): atribución, panel y ranking por evento. Opcional: sin él no se montan sus rutas.
+	RRPPReferralHandler *RRPPReferralHandler
 	// EventVisibility oculta los eventos de prueba a quien no es tester en las rutas /events/{id}/... (404). Sin él
 	// esas rutas no filtran: main.go siempre lo configura.
 	EventVisibility ports.EventVisibilityChecker
@@ -363,6 +365,11 @@ func NewRouter(cfg RouterConfig) http.Handler {
 		r.With(OptionalAuthMiddleware, visible).Get("/events/{id}/live-ranking", cfg.DanceHandler.GetEventLiveRanking)
 		if cfg.CrewFinderHandler != nil {
 			r.With(AuthMiddleware).Post("/finder/auto-share", cfg.CrewFinderHandler.AutoShare)
+		}
+		if cfg.RRPPReferralHandler != nil {
+			r.With(AuthMiddleware).Post("/rrpp/referrals", cfg.RRPPReferralHandler.Claim)
+			r.With(AuthMiddleware).Get("/rrpp/me", cfg.RRPPReferralHandler.Panel)
+			r.With(AuthMiddleware, visible).Get("/events/{id}/rrpp-ranking", cfg.RRPPReferralHandler.EventRanking)
 		}
 		r.Route("/crews", func(r chi.Router) {
 			r.With(OptionalAuthMiddleware).Get("/", cfg.DanceHandler.GetMyCrews)
