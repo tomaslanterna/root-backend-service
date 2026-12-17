@@ -24,6 +24,16 @@ type crewFinderRepoStub struct {
 	stopped   int
 	autoShare bool
 	autoFixes int
+	global    bool
+}
+
+func (s *crewFinderRepoStub) GlobalAutoShare(_ context.Context, _ string) (bool, error) {
+	return s.global, nil
+}
+
+func (s *crewFinderRepoStub) SetGlobalAutoShare(_ context.Context, _ string, enabled bool) error {
+	s.global = enabled
+	return nil
 }
 
 func (s *crewFinderRepoStub) member(id string) bool { return id == finderUserID || id == finderPeerID }
@@ -160,5 +170,22 @@ func TestCrewFinderAutoShareEndpoints(t *testing.T) {
 	rec = doTestEventRequest(t, router, http.MethodPost, "/v1/finder/auto-share", finderUserID, `{"lat":-34.9,"lng":-56.16,"accuracy":5}`)
 	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"crews":1}` || repo.autoFixes != 1 {
 		t.Fatalf("auto share: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestCrewFinderGlobalAutoShareEndpoints(t *testing.T) {
+	repo := &crewFinderRepoStub{}
+	router := crewFinderRouter(repo)
+	rec := doTestEventRequest(t, router, http.MethodGet, "/v1/finder/auto-share", finderUserID, "")
+	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"enabled":false}` {
+		t.Fatalf("get: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = doTestEventRequest(t, router, http.MethodPut, "/v1/finder/auto-share", finderUserID, `{"enabled":true}`)
+	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"enabled":true}` || !repo.global {
+		t.Fatalf("put: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = doTestEventRequest(t, router, http.MethodPut, "/v1/finder/auto-share", finderUserID, `{}`)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("put sin enabled: %d %s", rec.Code, rec.Body.String())
 	}
 }

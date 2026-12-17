@@ -190,6 +190,23 @@ func (s *crewFinderService) SetAutoShare(ctx context.Context, crewID, userID str
 	return s.State(ctx, crewID, userID)
 }
 
+func (s *crewFinderService) GlobalAutoShare(ctx context.Context, userID string) (bool, error) {
+	if !validFinderIDs(userID) {
+		return false, domain.ErrCrewFinderNotMember
+	}
+	return s.repo.GlobalAutoShare(ctx, userID)
+}
+
+func (s *crewFinderService) SetGlobalAutoShare(ctx context.Context, userID string, enabled bool) (bool, error) {
+	if !validFinderIDs(userID) {
+		return false, domain.ErrCrewFinderNotMember
+	}
+	if err := s.repo.SetGlobalAutoShare(ctx, userID, enabled); err != nil {
+		return false, fmt.Errorf("crew finder global auto share: %w", err)
+	}
+	return enabled, nil
+}
+
 func (s *crewFinderService) AutoShare(ctx context.Context, userID string, req ports.CrewFinderShareRequest) (int, error) {
 	if !validFinderIDs(userID) {
 		return 0, domain.ErrCrewFinderNotMember

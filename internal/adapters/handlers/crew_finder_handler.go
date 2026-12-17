@@ -24,6 +24,8 @@ import (
 //	DELETE /v1/crews/{id}/finder        → 204, deja de compartir
 //	POST   /v1/crews/{id}/finder/ping   → 202 {"userId"}: push "te está buscando"
 //	PUT    /v1/crews/{id}/finder/auto   {"enabled"} → estado: "compartir en las fiestas" en esa crew
+//	GET    /v1/finder/auto-share        → {"enabled"}: "compartir en las fiestas" para todas las crews
+//	PUT    /v1/finder/auto-share        {"enabled"} → {"enabled"}: un solo sí (o apagarlo en todas)
 //	POST   /v1/finder/auto-share        {"lat","lng","accuracy","observedAt"} → {"crews":n}: la app al abrirse
 type CrewFinderHandler struct {
 	service ports.CrewFinderService
@@ -158,6 +160,43 @@ func (h *CrewFinderHandler) AutoShare(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "private, no-store")
 	respondWithJSON(w, http.StatusOK, map[string]int{"crews": crews})
+}
+
+// GlobalAutoShare: GET /v1/finder/auto-share → {"enabled"}.
+func (h *CrewFinderHandler) GlobalAutoShare(w http.ResponseWriter, r *http.Request) {
+	userID, ok := apiUser(w, r)
+	if !ok {
+		return
+	}
+	enabled, err := h.service.GlobalAutoShare(r.Context(), userID)
+	if err != nil {
+		writeCrewFinderError(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	respondWithJSON(w, http.StatusOK, map[string]bool{"enabled": enabled})
+}
+
+// SetGlobalAutoShare: PUT /v1/finder/auto-share {"enabled"} → {"enabled"}.
+func (h *CrewFinderHandler) SetGlobalAutoShare(w http.ResponseWriter, r *http.Request) {
+	userID, ok := apiUser(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil || req.Enabled == nil {
+		respondWithAPIError(w, http.StatusBadRequest, "invalid_request", "Falta enabled")
+		return
+	}
+	enabled, err := h.service.SetGlobalAutoShare(r.Context(), userID, *req.Enabled)
+	if err != nil {
+		writeCrewFinderError(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	respondWithJSON(w, http.StatusOK, map[string]bool{"enabled": enabled})
 }
 
 // signAvatars firma las fotos guardadas como clave de S3. La pantalla pide el estado cada ~4 s: con una URL nueva

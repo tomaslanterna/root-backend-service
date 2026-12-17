@@ -365,6 +365,8 @@ func NewRouter(cfg RouterConfig) http.Handler {
 		r.With(OptionalAuthMiddleware, visible).Get("/events/{id}/live-ranking", cfg.DanceHandler.GetEventLiveRanking)
 		if cfg.CrewFinderHandler != nil {
 			r.With(AuthMiddleware).Post("/finder/auto-share", cfg.CrewFinderHandler.AutoShare)
+			r.With(AuthMiddleware).Get("/finder/auto-share", cfg.CrewFinderHandler.GlobalAutoShare)
+			r.With(AuthMiddleware).Put("/finder/auto-share", cfg.CrewFinderHandler.SetGlobalAutoShare)
 		}
 		if cfg.RRPPReferralHandler != nil {
 			r.With(AuthMiddleware).Post("/rrpp/referrals", cfg.RRPPReferralHandler.Claim)

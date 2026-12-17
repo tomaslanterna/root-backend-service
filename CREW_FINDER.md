@@ -72,6 +72,12 @@ durante una fiesta con "voy", sin entrar a la pantalla de búsqueda.
   en cada crew con el interruptor prendido, **solo** si tenés una fiesta con "voy" desde 2 h antes del inicio (el
   viaje, `CrewFinderPartyLead`) hasta 1 h después del fin (`CrewFinderPartyTail`). Si no, `{"crews": 0}`. Sin
   ubicación, 400; `accuracy` > 250 m se ignora (`0`).
+- **Un solo sí para todas las crews (migración 00013, dic 2026):** `GET /v1/finder/auto-share` → `{"enabled"}` y
+  `PUT /v1/finder/auto-share` `{"enabled": true|false}` → `{"enabled"}`. Prendido, comparte en todas tus crews, también
+  las que se sumen después (`crew_finder_auto_share_all`); apagar una crew a mano con `PUT .../finder/auto` la deja
+  afuera (`crew_finder_auto_share_optout`) y volver a prenderla saca esa marca. Apagar el global borra todo: la marca,
+  las crews sueltas, las excepciones, las ubicaciones y los tokens. Una crew comparte si tiene su fila propia o si está
+  el global sin excepción (`crewFinderAutoSQL`). El `POST` y las reglas de la fiesta no cambian.
 - Esa ubicación cuenta como compartir: se ve 30 min y te deja ver la de los demás (reciprocidad).
 - Nunca en segundo plano ni con permiso "Siempre" (Apple rechazó la app por eso): con la app cerrada no se actualiza.
 

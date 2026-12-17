@@ -26,6 +26,14 @@ func crewFinderBlockedSQL(a, b string) string {
 		OR (ub.blocker_id = ` + b + ` AND ub.blocked_id = ` + a + `))`
 }
 
+// crewFinderAutoSQL: si userCol comparte en las fiestas con squadCol. Por crew (crew_finder_auto_share) o para todas
+// sus crews (crew_finder_auto_share_all) menos las que apagó a mano (crew_finder_auto_share_optout).
+func crewFinderAutoSQL(squadCol, userCol string) string {
+	return `(EXISTS(SELECT 1 FROM crew_finder_auto_share a WHERE a.squad_id = ` + squadCol + ` AND a.user_id = ` + userCol + `)
+		OR (EXISTS(SELECT 1 FROM crew_finder_auto_share_all g WHERE g.user_id = ` + userCol + `)
+			AND NOT EXISTS(SELECT 1 FROM crew_finder_auto_share_optout o WHERE o.squad_id = ` + squadCol + ` AND o.user_id = ` + userCol + `)))`
+}
+
 func (r *crewFinderRepository) isMember(ctx context.Context, q interface {
 	QueryRowContext(context.Context, string, ...interface{}) *sql.Row
 }, crewID, userID string) (bool, error) {
@@ -43,7 +51,7 @@ func (r *crewFinderRepository) FinderMembers(ctx context.Context, crewID, viewer
 	err := r.db.QueryRowContext(ctx, `
 		SELECT EXISTS(SELECT 1 FROM squad_members WHERE squad_id = $1::uuid AND user_id = $2::uuid),
 		       EXISTS(SELECT 1 FROM crew_finder_locations WHERE squad_id = $1::uuid AND user_id = $2::uuid AND updated_at > $3),
-		       EXISTS(SELECT 1 FROM crew_finder_auto_share WHERE squad_id = $1::uuid AND user_id = $2::uuid)`,
+		       `+crewFinderAutoSQL("$1::uuid", "$2::uuid"),
 		uuidArg(crewID), uuidArg(viewerID), locatedAfter).Scan(&viewerMember, &viewer.Sharing, &viewer.AutoShare)
 	if err != nil {
 		return nil, viewer, fmt.Errorf("checking crew finder viewer: %w", err)
@@ -55,7 +63,7 @@ func (r *crewFinderRepository) FinderMembers(ctx context.Context, crewID, viewer
 		SELECT u.id::text, COALESCE(u.name, ''), COALESCE(u.username, ''), u.avatar_url,
 		       l.latitude, l.longitude, l.accuracy_m, l.located_at, l.updated_at,
 		       t.token,
-		       EXISTS(SELECT 1 FROM crew_finder_auto_share a WHERE a.squad_id = sm.squad_id AND a.user_id = sm.user_id)
+		       `+crewFinderAutoSQL("sm.squad_id", "sm.user_id")+`
 		FROM squad_members sm
 		JOIN users u ON u.id = sm.user_id
 		LEFT JOIN crew_finder_locations l
@@ -232,11 +240,20 @@ func (r *crewFinderRepository) SetAutoShare(ctx context.Context, crewID, userID 
 		if err != nil {
 			return fmt.Errorf("enabling crew finder auto share: %w", err)
 		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM crew_finder_auto_share_optout WHERE squad_id = $1::uuid AND user_id = $2::uuid`,
+			uuidArg(crewID), uuidArg(userID)); err != nil {
+			return fmt.Errorf("clearing crew finder auto share opt-out: %w", err)
+		}
 		return tx.Commit()
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM crew_finder_auto_share WHERE squad_id = $1::uuid AND user_id = $2::uuid`,
 		uuidArg(crewID), uuidArg(userID)); err != nil {
 		return fmt.Errorf("disabling crew finder auto share: %w", err)
+	}
+	// Con "todas mis crews" activado, apagarla acá la deja afuera (y no se vuelve a prender sola).
+	if _, err := tx.ExecContext(ctx, `INSERT INTO crew_finder_auto_share_optout (squad_id, user_id) VALUES ($1::uuid, $2::uuid) ON CONFLICT DO NOTHING`,
+		uuidArg(crewID), uuidArg(userID)); err != nil {
+		return fmt.Errorf("adding crew finder auto share opt-out: %w", err)
 	}
 	// Apagarlo deja de mostrar la ubicación en el acto, como "Dejar de compartir".
 	if _, err := tx.ExecContext(ctx, `DELETE FROM crew_finder_locations WHERE squad_id = $1::uuid AND user_id = $2::uuid`,
@@ -254,10 +271,10 @@ func (r *crewFinderRepository) AutoShareFix(ctx context.Context, userID string, 
 	// Solo crews de las que sigue siendo parte y solo si tiene una fiesta con "voy" en la ventana (viaje + fiesta).
 	res, err := r.db.ExecContext(ctx, `
 		INSERT INTO crew_finder_locations (squad_id, user_id, latitude, longitude, accuracy_m, located_at, updated_at)
-		SELECT a.squad_id, a.user_id, $2, $3, $4, $5, NOW()
-		FROM crew_finder_auto_share a
-		JOIN squad_members sm ON sm.squad_id = a.squad_id AND sm.user_id = a.user_id
-		WHERE a.user_id = $1::uuid
+		SELECT sm.squad_id, sm.user_id, $2, $3, $4, $5, NOW()
+		FROM squad_members sm
+		WHERE sm.user_id = $1::uuid
+		  AND `+crewFinderAutoSQL("sm.squad_id", "sm.user_id")+`
 		  AND EXISTS (
 			SELECT 1 FROM event_rsvps er JOIN events e ON e.id = er.event_id
 			WHERE er.user_id = $1::uuid AND er.status = 'going'
@@ -273,6 +290,47 @@ func (r *crewFinderRepository) AutoShareFix(ctx context.Context, userID string, 
 		return 0, fmt.Errorf("auto sharing crew finder location: %w", err)
 	}
 	return int(n), nil
+}
+
+func (r *crewFinderRepository) GlobalAutoShare(ctx context.Context, userID string) (bool, error) {
+	var enabled bool
+	err := r.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM crew_finder_auto_share_all WHERE user_id = $1::uuid)`,
+		uuidArg(userID)).Scan(&enabled)
+	if err != nil {
+		return false, fmt.Errorf("reading crew finder global auto share: %w", err)
+	}
+	return enabled, nil
+}
+
+func (r *crewFinderRepository) SetGlobalAutoShare(ctx context.Context, userID string, enabled bool) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	// Activar o apagar para todas empieza de cero: se olvidan las crews apagadas a mano.
+	if _, err := tx.ExecContext(ctx, `DELETE FROM crew_finder_auto_share_optout WHERE user_id = $1::uuid`, uuidArg(userID)); err != nil {
+		return fmt.Errorf("clearing crew finder auto share opt-outs: %w", err)
+	}
+	if enabled {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO crew_finder_auto_share_all (user_id) VALUES ($1::uuid) ON CONFLICT DO NOTHING`,
+			uuidArg(userID)); err != nil {
+			return fmt.Errorf("enabling crew finder global auto share: %w", err)
+		}
+		return tx.Commit()
+	}
+	// Apagarlo deja de compartir en todas las crews en el acto.
+	for _, q := range []string{
+		`DELETE FROM crew_finder_auto_share_all WHERE user_id = $1::uuid`,
+		`DELETE FROM crew_finder_auto_share WHERE user_id = $1::uuid`,
+		`DELETE FROM crew_finder_locations WHERE user_id = $1::uuid`,
+		`DELETE FROM crew_finder_uwb_tokens WHERE from_user = $1::uuid OR to_user = $1::uuid`,
+	} {
+		if _, err := tx.ExecContext(ctx, q, uuidArg(userID)); err != nil {
+			return fmt.Errorf("disabling crew finder global auto share: %w", err)
+		}
+	}
+	return tx.Commit()
 }
 
 // pgInterval pasa una duración como intervalo de PostgreSQL ("1800 seconds").

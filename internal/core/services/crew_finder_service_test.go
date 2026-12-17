@@ -18,6 +18,7 @@ const (
 )
 
 type crewFinderRepoFake struct {
+	global        bool
 	members       []domain.CrewFinderMember
 	viewerSharing bool
 	notMember     bool
@@ -42,6 +43,15 @@ func (f *crewFinderRepoFake) FinderMembers(_ context.Context, _, _ string, locat
 	out := make([]domain.CrewFinderMember, len(f.members))
 	copy(out, f.members)
 	return out, domain.CrewFinderViewer{Sharing: f.viewerSharing, AutoShare: f.autoShare}, nil
+}
+
+func (f *crewFinderRepoFake) GlobalAutoShare(_ context.Context, _ string) (bool, error) {
+	return f.global, nil
+}
+
+func (f *crewFinderRepoFake) SetGlobalAutoShare(_ context.Context, _ string, enabled bool) error {
+	f.global = enabled
+	return nil
 }
 
 func (f *crewFinderRepoFake) SetAutoShare(_ context.Context, _, _ string, enabled bool) error {
@@ -303,5 +313,21 @@ func TestCrewFinderAutoShare(t *testing.T) {
 	withUWB.UWB = []ports.CrewFinderUWBOffer{{UserID: finderPeer, Token: "dG9r"}}
 	if _, err := svc.AutoShare(context.Background(), finderMe, withUWB); !errors.As(err, &validation) {
 		t.Fatalf("uwb: %v", err)
+	}
+}
+
+func TestCrewFinderGlobalAutoShare(t *testing.T) {
+	repo := &crewFinderRepoFake{}
+	svc := newFinderService(repo, nil, time.Now())
+	if _, err := svc.SetGlobalAutoShare(context.Background(), "no-es-uuid", true); err == nil {
+		t.Fatal("un id inválido tendría que fallar")
+	}
+	enabled, err := svc.SetGlobalAutoShare(context.Background(), finderMe, true)
+	if err != nil || !enabled || !repo.global {
+		t.Fatalf("enable: %v %v", enabled, err)
+	}
+	got, err := svc.GlobalAutoShare(context.Background(), finderMe)
+	if err != nil || !got {
+		t.Fatalf("get: %v %v", got, err)
 	}
 }
