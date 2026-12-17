@@ -115,6 +115,9 @@ type CommunityService interface {
 	GetCommunities(ctx context.Context, filter domain.CommunityFilter, currentUserID string) ([]domain.Community, int, error)
 	GetCommunity(ctx context.Context, identifier string, currentUserID string) (*domain.Community, error)
 	CreateCommunity(ctx context.Context, ownerID string, input domain.CreateCommunityInput) (*domain.Community, error)
+	// SetCommunityCover cambia (o con coverKey "" quita) la portada. Solo quien gestiona la comunidad
+	// (Community.CanPublish); si no, ErrCommunityForbidden. Devuelve la comunidad actualizada.
+	SetCommunityCover(ctx context.Context, identifier, userID, coverKey string) (*domain.Community, error)
 	JoinCommunity(ctx context.Context, communityID, userID string) (membersCount int, err error)
 	LeaveCommunity(ctx context.Context, communityID, userID string) (membersCount int, err error)
 	GetUserCommunities(ctx context.Context, username, currentUserID string) ([]domain.Community, error)

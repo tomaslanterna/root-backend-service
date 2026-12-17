@@ -59,6 +59,24 @@ func (s *communityService) CreateCommunity(ctx context.Context, ownerID string, 
 	return s.repo.GetCommunityByIDOrSlug(ctx, communityID, ownerID)
 }
 
+// SetCommunityCover cambia la portada. La gestionan el dueño, sus managers o un ADMIN (Community.CanPublish).
+func (s *communityService) SetCommunityCover(ctx context.Context, identifier, userID, coverKey string) (*domain.Community, error) {
+	if userID == "" {
+		return nil, domain.ErrCommunityForbidden
+	}
+	community, err := s.repo.GetCommunityByIDOrSlug(ctx, identifier, userID)
+	if err != nil {
+		return nil, err
+	}
+	if !community.CanPublish {
+		return nil, domain.ErrCommunityForbidden
+	}
+	if err := s.repo.SetCommunityCover(ctx, community.ID, strings.TrimSpace(coverKey)); err != nil {
+		return nil, err
+	}
+	return s.repo.GetCommunityByIDOrSlug(ctx, community.ID, userID)
+}
+
 func (s *communityService) GetCommunities(ctx context.Context, filter domain.CommunityFilter, currentUserID string) ([]domain.Community, int, error) {
 	if filter.Scope != "" && filter.Scope != "mine" && filter.Scope != "explore" {
 		return nil, 0, domain.ErrCommunityInvalid

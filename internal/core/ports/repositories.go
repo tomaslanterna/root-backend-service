@@ -139,6 +139,8 @@ type CommunityRepository interface {
 	GetUserCommunities(ctx context.Context, username, currentUserID string) ([]domain.Community, error)
 	GetCurrentUserCommunities(ctx context.Context, userID string) ([]domain.Community, error)
 	CanPublish(ctx context.Context, communityID, userID string) (exists bool, allowed bool, err error)
+	// SetCommunityCover guarda la portada (clave de S3, o "" para quitarla) de una comunidad activa por su id.
+	SetCommunityCover(ctx context.Context, communityID, coverKey string) error
 	GetChatSettings(ctx context.Context, communityID string) (*domain.CommunityChatSettings, error)
 	UpdateChatSettings(ctx context.Context, communityID, userID, mode string) (*domain.CommunityChatSettings, error)
 	GetCommunityMessages(ctx context.Context, communityID string, limit int, before string) ([]domain.CommunityChatMessage, error)
