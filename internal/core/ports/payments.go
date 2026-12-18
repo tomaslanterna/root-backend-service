@@ -6,19 +6,23 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"root-backend-service/internal/core/domain"
 )
 
 // PaymentProvider es la pasarela que cobra las transferencias a nombre del vendedor (Mercado Pago Split 1:1): root
 // nunca recibe la plata, solo su comisión. Todas las llamadas que mueven plata o la consultan van con el token del
 // vendedor que se obtuvo por OAuth (payment_accounts); las de OAuth van con las credenciales de la app de root.
 type PaymentProvider interface {
-	// AuthorizeURL arma el link para que el vendedor conecte su cuenta. Devuelve también el code_verifier de PKCE,
-	// que quien llama tiene que guardar (sin mostrarlo) y pasar a ExchangeCode.
-	AuthorizeURL(state string) (authURL, codeVerifier string, err error)
+	// AuthorizeURL arma el link para que el vendedor conecte su cuenta, con PKCE S256: codeChallenge es
+	// BASE64URL(SHA256(code_verifier)) y quien llama guarda el verifier (sin mostrarlo) para ExchangeCode.
+	AuthorizeURL(state, codeChallenge string) (string, error)
 	// ExchangeCode canjea el code que vuelve al callback por los tokens del vendedor.
 	ExchangeCode(ctx context.Context, code, codeVerifier string) (*PaymentAccountTokens, error)
 	// RefreshToken renueva los tokens. El refresh token se usa una sola vez: hay que guardar el nuevo.
 	RefreshToken(ctx context.Context, refreshToken string) (*PaymentAccountTokens, error)
+	// GetAccountInfo devuelve la cuenta de la pasarela dueña del token (para saber su país y confirmar el id).
+	GetAccountInfo(ctx context.Context, accessToken string) (*ProviderAccountInfo, error)
 	// CreateCheckout crea el cobro a nombre del vendedor con la comisión de root.
 	CreateCheckout(ctx context.Context, sellerToken string, input CheckoutInput) (*Checkout, error)
 	// GetPayment consulta un pago tal como lo ve la pasarela (la fuente de verdad, nunca el webhook).
@@ -35,6 +39,12 @@ type PaymentAccountTokens struct {
 	ProviderUserID string
 	Scope          string
 	LiveMode       bool
+}
+
+type ProviderAccountInfo struct {
+	ID        string
+	CountryID string // UY, AR...
+	SiteID    string // MLU, MLA...
 }
 
 // CheckoutInput describe un cobro. MarketplaceFee es un monto fijo en la moneda del cobro (no un porcentaje).
@@ -137,3 +147,25 @@ func (e *PaymentProviderError) Error() string {
 }
 
 func (e *PaymentProviderError) Unwrap() error { return e.Kind }
+
+// PaymentAccountRepository guarda las cuentas de cobro conectadas (payment_accounts).
+type PaymentAccountRepository interface {
+	// SaveConnected crea o reemplaza la cuenta del usuario para ese proveedor y la deja activa. Si esa cuenta de la
+	// pasarela está conectada (y no revocada) a otra persona devuelve domain.ErrPaymentAccountInUse.
+	SaveConnected(ctx context.Context, account domain.PaymentAccount) (*domain.PaymentAccount, error)
+	// GetByUser: domain.ErrPaymentAccountNotFound si no conectó nunca.
+	GetByUser(ctx context.Context, userID, provider string) (*domain.PaymentAccount, error)
+	// UpdateLocked bloquea la fila, le pasa a fn la cuenta tal como está y guarda lo que fn devuelve (tokens, vencimiento
+	// y estado). Así dos renovaciones a la vez no gastan dos veces el mismo refresh token. fn devuelve nil para no tocarla.
+	UpdateLocked(ctx context.Context, accountID string, fn func(current domain.PaymentAccount) (*domain.PaymentAccount, error)) (*domain.PaymentAccount, error)
+	// Revoke deja la cuenta desconectada y borra los tokens.
+	Revoke(ctx context.Context, accountID string) error
+	// SellerHasOpenTransfers: el usuario tiene ventas en alguno de domain.OpenTransferStatuses.
+	SellerHasOpenTransfers(ctx context.Context, sellerID string) (bool, error)
+}
+
+// SecretSealer cifra los tokens antes de guardarlos (internal/services/secretbox). aad ata cada valor a su lugar.
+type SecretSealer interface {
+	Encrypt(plaintext, aad string) (string, error)
+	Decrypt(ciphertext, aad string) (string, error)
+}

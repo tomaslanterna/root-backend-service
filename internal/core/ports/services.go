@@ -66,6 +66,18 @@ type TransferService interface {
 	HandleMercadoPagoWebhook(ctx context.Context, topic, id string) error
 }
 
+// PaymentAccountService conecta la cuenta de Mercado Pago del vendedor (OAuth) y da su token para cobrar.
+type PaymentAccountService interface {
+	// StartConnect devuelve el link de autorización de Mercado Pago para ese usuario.
+	StartConnect(ctx context.Context, userID string) (string, error)
+	// CompleteConnect procesa el callback de OAuth (sin sesión: el usuario sale del state cifrado).
+	CompleteConnect(ctx context.Context, code, state string) error
+	Account(ctx context.Context, userID string) (domain.PaymentAccountView, error)
+	Disconnect(ctx context.Context, userID string) error
+	// SellerAccessToken devuelve el token vigente del vendedor (lo renueva si está por vencer) y el id de la cuenta.
+	SellerAccessToken(ctx context.Context, userID string) (token, accountID string, err error)
+}
+
 type EventService interface {
 	GetFeaturedEvents(ctx context.Context, country string) ([]domain.Event, error)
 	GetEvents(ctx context.Context, filter domain.EventFilter, currentUserID string) ([]domain.Event, int, error)

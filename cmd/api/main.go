@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"flag"
 	"log"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 
 	emailadapter "root-backend-service/internal/adapters/email"
 	"root-backend-service/internal/adapters/handlers"
+	"root-backend-service/internal/adapters/payments/mercadopago"
 	pushadapter "root-backend-service/internal/adapters/push"
 	"root-backend-service/internal/adapters/repository/postgres"
 	"root-backend-service/internal/adapters/repository/postgres/migrations"
@@ -27,6 +29,7 @@ import (
 	kycservice "root-backend-service/internal/services/kyc"
 	s3service "root-backend-service/internal/services/s3"
 	"root-backend-service/internal/services/search"
+	"root-backend-service/internal/services/secretbox"
 	survey "root-backend-service/internal/services/survey"
 
 	coreServices "root-backend-service/internal/core/services"
@@ -433,6 +436,7 @@ func main() {
 	chatRealtime.SetCommunityRepository(communityRepo)
 	defer chatRealtime.Close()
 	transferHandler := handlers.NewTransferHandler(transferService)
+	paymentAccountHandler := handlers.NewPaymentAccountHandler(newPaymentAccountService(db), os.Getenv("FRONTEND_URL"))
 	surveyHandler := handlers.NewSurveyHandler(surveyService, eventService)
 	badgeHandler := handlers.NewBadgeHandler(coreServices.NewBadgeService(badgeRepo))
 	aiHandler := handlers.NewAIHandler()
@@ -496,6 +500,9 @@ func main() {
 		DanceHandler:        danceHandler,
 		AppHandler:          handlers.NewAppHandler(eventHandler, danceService),
 		TempCrewHandler:     tempCrewHandler,
+
+		// Cuenta de Mercado Pago del vendedor (transferencias con Split).
+		PaymentAccountHandler: paymentAccountHandler,
 		// Afters y "Mandanos tu evento" (AFTERS.md).
 		AfterHandler:           handlers.NewAfterHandler(afterService, s3Service),
 		EventSubmissionHandler: handlers.NewEventSubmissionHandler(eventSubmissionService, s3Service),
@@ -592,4 +599,22 @@ func envInt(name string, fallback int) int {
 		return fallback
 	}
 	return n
+}
+
+// newPaymentAccountService arma la conexión de cuentas de Mercado Pago (Split). Sin credenciales de la app de Mercado
+// Pago o sin PAYMENT_TOKENS_KEYS devuelve nil y esos endpoints responden 503.
+func newPaymentAccountService(db *sql.DB) ports.PaymentAccountService {
+	provider, err := mercadopago.FromEnv()
+	if err != nil {
+		if handlers.TransfersAccessMode() != handlers.TransfersOff {
+			log.Printf("⚠️ Mercado Pago Split desactivado: %v", err)
+		}
+		return nil
+	}
+	sealer, err := secretbox.FromEnv()
+	if err != nil {
+		log.Printf("⚠️ Mercado Pago Split desactivado: %v (PAYMENT_TOKENS_KEYS)", err)
+		return nil
+	}
+	return coreServices.NewPaymentAccountService(postgres.NewPaymentAccountRepository(db), provider, sealer)
 }

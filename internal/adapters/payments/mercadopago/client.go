@@ -17,9 +17,6 @@ package mercadopago
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -112,13 +109,9 @@ func isLocalHost(host string) bool {
 // ---------------------------------------------------------------------------------------------------------------
 // OAuth
 
-func (c *Client) AuthorizeURL(state string) (string, string, error) {
-	if strings.TrimSpace(state) == "" {
-		return "", "", rejected("authorize", "state is required")
-	}
-	verifier, challenge, err := newPKCE()
-	if err != nil {
-		return "", "", err
+func (c *Client) AuthorizeURL(state, codeChallenge string) (string, error) {
+	if strings.TrimSpace(state) == "" || strings.TrimSpace(codeChallenge) == "" {
+		return "", rejected("authorize", "state and code challenge are required")
 	}
 	q := url.Values{}
 	q.Set("client_id", c.cfg.ClientID)
@@ -126,20 +119,9 @@ func (c *Client) AuthorizeURL(state string) (string, string, error) {
 	q.Set("platform_id", "mp")
 	q.Set("state", state)
 	q.Set("redirect_uri", c.cfg.RedirectURI)
-	q.Set("code_challenge", challenge)
+	q.Set("code_challenge", codeChallenge)
 	q.Set("code_challenge_method", "S256")
-	return c.cfg.AuthBaseURL + "/authorization?" + q.Encode(), verifier, nil
-}
-
-// newPKCE: verifier de 43 caracteres (32 bytes al azar) y challenge S256 = BASE64URL(SHA256(verifier)).
-func newPKCE() (verifier, challenge string, err error) {
-	raw := make([]byte, 32)
-	if _, err := rand.Read(raw); err != nil {
-		return "", "", fmt.Errorf("mercadopago: generating PKCE verifier: %w", err)
-	}
-	verifier = base64.RawURLEncoding.EncodeToString(raw)
-	sum := sha256.Sum256([]byte(verifier))
-	return verifier, base64.RawURLEncoding.EncodeToString(sum[:]), nil
+	return c.cfg.AuthBaseURL + "/authorization?" + q.Encode(), nil
 }
 
 type tokenResponse struct {
@@ -202,6 +184,26 @@ func (c *Client) token(ctx context.Context, op string, body map[string]string) (
 		tokens.ExpiresAt = c.now().Add(time.Duration(resp.ExpiresIn) * time.Second)
 	}
 	return tokens, nil
+}
+
+// GetAccountInfo consulta GET /users/me con el token del vendedor: id, país y sitio de su cuenta.
+func (c *Client) GetAccountInfo(ctx context.Context, accessToken string) (*ports.ProviderAccountInfo, error) {
+	const op = "account_info"
+	if accessToken == "" {
+		return nil, rejected(op, "access token is required")
+	}
+	var resp struct {
+		ID        flexID `json:"id"`
+		CountryID string `json:"country_id"`
+		SiteID    string `json:"site_id"`
+	}
+	if _, err := c.do(ctx, op, http.MethodGet, "/users/me", accessToken, "", nil, &resp); err != nil {
+		return nil, err
+	}
+	if resp.ID == "" {
+		return nil, &ports.PaymentProviderError{Kind: ports.ErrPaymentProviderUnavailable, Op: op, Message: "incomplete account response"}
+	}
+	return &ports.ProviderAccountInfo{ID: string(resp.ID), CountryID: resp.CountryID, SiteID: resp.SiteID}, nil
 }
 
 // ---------------------------------------------------------------------------------------------------------------

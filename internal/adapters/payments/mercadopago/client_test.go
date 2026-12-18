@@ -2,8 +2,6 @@ package mercadopago
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -100,9 +98,9 @@ func TestNewRequiresConfig(t *testing.T) {
 	}
 }
 
-func TestAuthorizeURLUsesPKCE(t *testing.T) {
+func TestAuthorizeURL(t *testing.T) {
 	client := newTestClient(t, "https://api.example.com", false)
-	authURL, verifier, err := client.AuthorizeURL("signed-state")
+	authURL, err := client.AuthorizeURL("signed-state", "the-challenge")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,26 +114,35 @@ func TestAuthorizeURLUsesPKCE(t *testing.T) {
 	q := parsed.Query()
 	for key, want := range map[string]string{
 		"client_id": "app-123", "response_type": "code", "platform_id": "mp", "state": "signed-state",
-		"redirect_uri": "https://api.example.com/v1/payments/mercadopago/callback", "code_challenge_method": "S256",
+		"redirect_uri":   "https://api.example.com/v1/payments/mercadopago/callback",
+		"code_challenge": "the-challenge", "code_challenge_method": "S256",
 	} {
 		if got := q.Get(key); got != want {
 			t.Errorf("%s = %q, want %q", key, got, want)
 		}
 	}
-	if len(verifier) < 43 || strings.Contains(authURL, verifier) {
-		t.Fatalf("el verifier tiene que tener 43+ caracteres y no ir en la URL: %q", verifier)
+	for _, args := range [][2]string{{" ", "c"}, {"s", ""}} {
+		if _, err := client.AuthorizeURL(args[0], args[1]); !errors.Is(err, ports.ErrPaymentProviderRejected) {
+			t.Errorf("%v: %v", args, err)
+		}
 	}
-	sum := sha256.Sum256([]byte(verifier))
-	if q.Get("code_challenge") != base64.RawURLEncoding.EncodeToString(sum[:]) {
-		t.Fatal("code_challenge no es SHA256(verifier)")
+}
+
+func TestGetAccountInfo(t *testing.T) {
+	client, rec := fakeMP(t, http.StatusOK, `{"id":241983636,"nickname":"VENDEDOR","country_id":"UY","site_id":"MLU"}`)
+	info, err := client.GetAccountInfo(context.Background(), "APP_USR-seller")
+	if err != nil {
+		t.Fatal(err)
 	}
-	_, other, _ := client.AuthorizeURL("signed-state")
-	if other == verifier {
-		t.Fatal("cada conexión necesita un verifier nuevo")
+	if rec.method != http.MethodGet || rec.path != "/users/me" || rec.header.Get("Authorization") != "Bearer APP_USR-seller" {
+		t.Fatalf("pedido: %s %s", rec.method, rec.path)
 	}
-	if _, _, err := client.AuthorizeURL(" "); !errors.Is(err, ports.ErrPaymentProviderRejected) {
-		t.Fatalf("sin state: %v", err)
+	if *info != (ports.ProviderAccountInfo{ID: "241983636", CountryID: "UY", SiteID: "MLU"}) {
+		t.Fatalf("info = %+v", info)
 	}
+	client, _ = fakeMP(t, http.StatusUnauthorized, `{"message":"invalid_token"}`)
+	_, err = client.GetAccountInfo(context.Background(), "APP_USR-old")
+	assertKind(t, err, ports.ErrPaymentProviderUnauthorized)
 }
 
 func TestExchangeCode(t *testing.T) {

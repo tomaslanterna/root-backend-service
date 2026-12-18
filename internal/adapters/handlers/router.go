@@ -53,6 +53,9 @@ type RouterConfig struct {
 	// RequestTimeout es el deadline por pedido (HTTP_REQUEST_TIMEOUT). 0 lo desactiva. No aplica a WebSocket,
 	// subidas multipart ni a los endpoints con Gemini (ver skipsRequestDeadline).
 	RequestTimeout time.Duration
+
+	// Cuenta de Mercado Pago del vendedor (transferencias con Split). Nil o sin service: 503.
+	PaymentAccountHandler *PaymentAccountHandler
 }
 
 func NewRouter(cfg RouterConfig) http.Handler {
@@ -341,6 +344,10 @@ func NewRouter(cfg RouterConfig) http.Handler {
 				r.Post("/transfers/{id}/start-deal", cfg.TransferHandler.StartDeal)
 				r.Post("/transfers/{id}/pay", cfg.TransferHandler.PayTransfer)
 				r.Patch("/transfers/{id}/status", cfg.TransferHandler.UpdateStatus)
+				// Conectar la cuenta de Mercado Pago para vender (el callback va afuera, sin sesión).
+				r.With(RequireKyc(cfg.ViewerAccess)).Get("/payments/mercadopago/connect", cfg.PaymentAccountHandler.Connect)
+				r.Get("/payments/mercadopago/account", cfg.PaymentAccountHandler.Account)
+				r.Delete("/payments/mercadopago/account", cfg.PaymentAccountHandler.Disconnect)
 			})
 
 			// Chats
@@ -408,6 +415,8 @@ func NewRouter(cfg RouterConfig) http.Handler {
 	// Webhooks: sin sesión; MercadoPago se valida con x-signature (ver transfer_handler.go).
 	// El webhook de KYC se quitó: no hay proveedor externo y no validaba firma.
 	r.Post("/v1/webhooks/mercadopago", cfg.TransferHandler.MercadoPagoWebhook)
+	// Vuelta de OAuth de Mercado Pago: sin sesión (llega desde el navegador); quién conecta sale del state cifrado.
+	r.Get("/v1/payments/mercadopago/callback", cfg.PaymentAccountHandler.Callback)
 
 	return r
 }
