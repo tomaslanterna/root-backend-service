@@ -36,6 +36,8 @@ type crewFinderRepoFake struct {
 	searching     *string
 	background    *domain.CrewFinderBackgroundState
 	bgTokens      []domain.CrewFinderToken
+	bgFix         *domain.CrewFinderFix
+	bgCalls       int
 }
 
 func (f *crewFinderRepoFake) SetSearching(_ context.Context, _, _ string, targetID string) error {
@@ -43,8 +45,9 @@ func (f *crewFinderRepoFake) SetSearching(_ context.Context, _, _ string, target
 	return nil
 }
 
-func (f *crewFinderRepoFake) BackgroundShare(_ context.Context, _ string, tokens []domain.CrewFinderToken, lead, tail time.Duration) (*domain.CrewFinderBackgroundState, error) {
-	f.bgTokens, f.autoLead, f.autoTail = tokens, lead, tail
+func (f *crewFinderRepoFake) BackgroundShare(_ context.Context, _ string, fix *domain.CrewFinderFix, tokens []domain.CrewFinderToken, lead, tail time.Duration) (*domain.CrewFinderBackgroundState, error) {
+	f.bgCalls++
+	f.bgFix, f.bgTokens, f.autoLead, f.autoTail = fix, tokens, lead, tail
 	if f.background == nil {
 		return &domain.CrewFinderBackgroundState{}, nil
 	}
@@ -218,6 +221,17 @@ func TestCrewFinderLiveWindow(t *testing.T) {
 	}
 	if !state.Members[0].Sharing || state.Members[0].Live {
 		t.Fatalf("closed the screen 5 min ago: sharing but not live: %+v", state.Members[0])
+	}
+
+	// Una ubicación recién mandada con el teléfono bloqueado: comparte, pero no tiene la pantalla abierta.
+	recent := now.Add(-10 * time.Second)
+	repo.members = []domain.CrewFinderMember{{UserID: finderPeer, LastSeenAt: &recent, SeenInBackground: true, Reachable: true}}
+	state, err = newFinderService(repo, nil, now).State(context.Background(), finderCrew, finderMe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m := state.Members[0]; !m.Sharing || m.Live || !m.Reachable {
+		t.Fatalf("locked phone: sharing and reachable, not live: %+v", m)
 	}
 }
 
