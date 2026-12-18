@@ -70,7 +70,7 @@ func TestMercadoPagoWebhookValidatesSignatureWhenSecretIsSet(t *testing.T) {
 func TestMercadoPagoWebhookDoesNotLeakInternalErrors(t *testing.T) {
 	svc := &webhookTransferStub{err: context.DeadlineExceeded}
 	rec := httptest.NewRecorder()
-	NewTransferHandler(svc).MercadoPagoWebhook(rec, httptest.NewRequest(http.MethodPost, "/v1/webhooks/mercadopago?topic=payment&id=42", nil))
+	NewTransferHandler(svc).MercadoPagoWebhook(rec, signedWebhookRequest(t, "/v1/webhooks/mercadopago?topic=payment&id=42", "42"))
 	if rec.Code != http.StatusInternalServerError || strings.Contains(rec.Body.String(), "deadline") {
 		t.Fatalf("status = %d body = %s", rec.Code, rec.Body.String())
 	}

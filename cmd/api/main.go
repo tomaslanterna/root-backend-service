@@ -51,6 +51,11 @@ func main() {
 	} else if weak {
 		log.Printf("⚠️ JWT_SECRET tiene menos de %d bytes: conviene rotarlo por uno más largo", auth.MinJWTSecretBytes)
 	}
+	// Sin el secreto del webhook de MercadoPago no se crean pagos ni se aceptan notificaciones (ver transfer_handler.go).
+	// No frena el arranque: la reventa está en desarrollo y solo la ven los ADMIN.
+	if handlers.TransfersAccessMode() != handlers.TransfersOff && strings.TrimSpace(os.Getenv("MERCADOPAGO_WEBHOOK_SECRET")) == "" {
+		log.Printf("⚠️ Falta MERCADOPAGO_WEBHOOK_SECRET: los pagos de transferencias quedan desactivados")
+	}
 
 	// 1. Conexión a la Base de Datos PostgreSQL
 	dbURL := os.Getenv("DATABASE_URL")

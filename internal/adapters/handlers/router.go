@@ -332,9 +332,9 @@ func NewRouter(cfg RouterConfig) http.Handler {
 		r.Group(func(r chi.Router) {
 			r.Use(AuthMiddleware)
 
-			// Transfers (reventa de entradas): apagadas salvo TRANSFERS_ENABLED=true. Ver transfers_flag.go.
+			// Transfers (reventa de entradas): por ahora solo ADMIN; TRANSFERS_ENABLED cambia quién las ve. Ver transfers_flag.go.
 			r.Group(func(r chi.Router) {
-				r.Use(requireTransfersEnabled)
+				r.Use(requireTransfersAccess(cfg.ViewerAccess))
 				r.Get("/transfers", cfg.TransferHandler.GetTransfers)
 				r.Post("/transfers", cfg.TransferHandler.CreateTransfer)
 				r.Get("/transfers/{id}", cfg.TransferHandler.GetTransfer)

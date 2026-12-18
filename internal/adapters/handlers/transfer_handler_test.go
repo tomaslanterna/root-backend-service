@@ -275,15 +275,37 @@ func TestMercadoPagoWebhookWithoutTopicOrIDIsAcknowledged(t *testing.T) {
 	}
 }
 
-func TestMercadoPagoWebhookAcceptsBothNotificationFormats(t *testing.T) {
+// signedWebhookRequest arma una notificación firmada como lo hace MercadoPago, con el secreto "mp-secret".
+func signedWebhookRequest(t *testing.T, target, id string) *http.Request {
+	t.Helper()
+	t.Setenv("MERCADOPAGO_WEBHOOK_SECRET", "mp-secret")
+	req := httptest.NewRequest(http.MethodPost, target, nil)
+	req.Header.Set("x-request-id", "req-1")
+	req.Header.Set("x-signature", signMercadoPago("mp-secret", id, "req-1", "1700000000"))
+	return req
+}
+
+func TestMercadoPagoWebhookWithoutSecretRejectsEverything(t *testing.T) {
 	t.Setenv("MERCADOPAGO_WEBHOOK_SECRET", "")
+	svc := &fakeTransferService{}
+	req := httptest.NewRequest(http.MethodPost, "/v1/webhooks/mercadopago?topic=payment&id=123", nil)
+	req.Header.Set("x-request-id", "req-1")
+	req.Header.Set("x-signature", signMercadoPago("", "123", "req-1", "1700000000"))
+	rec := httptest.NewRecorder()
+	NewTransferHandler(svc).MercadoPagoWebhook(rec, req)
+	if rec.Code != http.StatusUnauthorized || len(svc.webhookCalls) != 0 {
+		t.Fatalf("status = %d, llamadas = %d", rec.Code, len(svc.webhookCalls))
+	}
+}
+
+func TestMercadoPagoWebhookAcceptsBothNotificationFormats(t *testing.T) {
 	for _, target := range []string{
 		"/v1/webhooks/mercadopago?topic=payment&id=123",
 		"/v1/webhooks/mercadopago?type=payment&data.id=123",
 	} {
 		svc := &fakeTransferService{}
 		rec := httptest.NewRecorder()
-		NewTransferHandler(svc).MercadoPagoWebhook(rec, httptest.NewRequest(http.MethodPost, target, nil))
+		NewTransferHandler(svc).MercadoPagoWebhook(rec, signedWebhookRequest(t, target, "123"))
 		if rec.Code != http.StatusOK {
 			t.Fatalf("%s: status = %d", target, rec.Code)
 		}
@@ -294,10 +316,9 @@ func TestMercadoPagoWebhookAcceptsBothNotificationFormats(t *testing.T) {
 }
 
 func TestMercadoPagoWebhookReturns500WhenProcessingFails(t *testing.T) {
-	t.Setenv("MERCADOPAGO_WEBHOOK_SECRET", "")
 	svc := &fakeTransferService{webhookErr: errors.New("db down")}
 	rec := httptest.NewRecorder()
-	NewTransferHandler(svc).MercadoPagoWebhook(rec, httptest.NewRequest(http.MethodPost, "/v1/webhooks/mercadopago?topic=payment&id=123", nil))
+	NewTransferHandler(svc).MercadoPagoWebhook(rec, signedWebhookRequest(t, "/v1/webhooks/mercadopago?topic=payment&id=123", "123"))
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("status = %d", rec.Code)
 	}

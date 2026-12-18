@@ -230,8 +230,11 @@ func (s *transferService) CreatePaymentPreference(ctx context.Context, transferI
 	accessToken := strings.TrimSpace(os.Getenv("MERCADOPAGO_ACCESS_TOKEN"))
 	publicAPIURL := os.Getenv("PUBLIC_API_URL")
 
-	if accessToken == "" || publicAPIURL == "" {
-		return "", errors.New("mercadopago integration is not configured")
+	// Sin el secreto del webhook la confirmación del pago se rechaza (ver MercadoPagoWebhook): no se cobra algo que
+	// después no se puede confirmar.
+	webhookSecret := strings.TrimSpace(os.Getenv("MERCADOPAGO_WEBHOOK_SECRET"))
+	if accessToken == "" || publicAPIURL == "" || webhookSecret == "" {
+		return "", domain.ErrPaymentsNotConfigured
 	}
 
 	frontendURL := os.Getenv("FRONTEND_URL")

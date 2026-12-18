@@ -36,6 +36,8 @@ var (
 	ErrTransferForbidden         = errors.New("unauthorized: user is not part of this transfer")
 	ErrTransferInvalidTransition = errors.New("transfer status change not allowed")
 	ErrTransferInvalidInput      = errors.New("invalid transfer data")
+	// ErrPaymentsNotConfigured: faltan MERCADOPAGO_ACCESS_TOKEN, PUBLIC_API_URL o MERCADOPAGO_WEBHOOK_SECRET.
+	ErrPaymentsNotConfigured = errors.New("mercadopago integration is not configured")
 )
 
 // PayableTransferStatuses son los estados desde los que un pago aprobado de MercadoPago pasa la

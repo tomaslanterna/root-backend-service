@@ -485,6 +485,7 @@ func setMercadoPagoEnv(t *testing.T, frontendURL string) {
 	t.Setenv("MERCADOPAGO_ACCESS_TOKEN", "test-token")
 	t.Setenv("PUBLIC_API_URL", "https://api.example.com")
 	t.Setenv("FRONTEND_URL", frontendURL)
+	t.Setenv("MERCADOPAGO_WEBHOOK_SECRET", "mp-secret")
 }
 
 func TestCreatePaymentPreferenceOnlyForBuyerInPayableStatus(t *testing.T) {
@@ -524,13 +525,17 @@ func TestCreatePaymentPreferenceErrorsAreTyped(t *testing.T) {
 }
 
 func TestCreatePaymentPreferenceRequiresConfiguration(t *testing.T) {
-	t.Setenv("MERCADOPAGO_ACCESS_TOKEN", "")
-	t.Setenv("PUBLIC_API_URL", "https://api.example.com")
 	stubMercadoPago(t, failOnHTTP(t))
-	f := newTransferFixture(&domain.Transfer{ID: "t1", SellerID: "seller", BuyerID: strPtr("buyer"), Status: domain.TransferStatusNegotiating})
-	_, err := f.service().CreatePaymentPreference(context.Background(), "t1", "buyer")
-	if err == nil || !strings.Contains(err.Error(), "not configured") {
-		t.Fatalf("se esperaba 'not configured', vino %v", err)
+	for _, missing := range []string{"MERCADOPAGO_ACCESS_TOKEN", "PUBLIC_API_URL", "MERCADOPAGO_WEBHOOK_SECRET"} {
+		t.Run(missing, func(t *testing.T) {
+			setMercadoPagoEnv(t, "https://app.example.com")
+			t.Setenv(missing, "")
+			f := newTransferFixture(&domain.Transfer{ID: "t1", SellerID: "seller", BuyerID: strPtr("buyer"), Status: domain.TransferStatusNegotiating})
+			_, err := f.service().CreatePaymentPreference(context.Background(), "t1", "buyer")
+			if !errors.Is(err, domain.ErrPaymentsNotConfigured) {
+				t.Fatalf("sin %s: se esperaba ErrPaymentsNotConfigured, vino %v", missing, err)
+			}
+		})
 	}
 }
 

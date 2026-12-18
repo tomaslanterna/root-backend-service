@@ -172,13 +172,17 @@ func (h *TransferHandler) MercadoPagoWebhook(w http.ResponseWriter, r *http.Requ
 		respondWithError(w, http.StatusBadRequest, "id inválido")
 		return
 	}
-	// Con MERCADOPAGO_WEBHOOK_SECRET configurado, solo se aceptan notificaciones firmadas por MercadoPago.
-	// Sin el secreto se sigue aceptando (el pago igual se vuelve a consultar a MercadoPago antes de marcarlo).
-	if secret := os.Getenv("MERCADOPAGO_WEBHOOK_SECRET"); secret != "" {
-		if !validMercadoPagoSignature(r.Header.Get("x-signature"), r.Header.Get("x-request-id"), id, secret) {
-			respondWithError(w, http.StatusUnauthorized, "firma inválida")
-			return
-		}
+	// Solo se aceptan notificaciones firmadas por MercadoPago. Sin MERCADOPAGO_WEBHOOK_SECRET no se acepta ninguna
+	// (antes se aceptaban todas); por eso PayTransfer tampoco crea pagos sin el secreto.
+	secret := strings.TrimSpace(os.Getenv("MERCADOPAGO_WEBHOOK_SECRET"))
+	if secret == "" {
+		log.Printf("MercadoPago webhook %s %s rechazado: falta MERCADOPAGO_WEBHOOK_SECRET", topic, id)
+		respondWithError(w, http.StatusUnauthorized, "firma inválida")
+		return
+	}
+	if !validMercadoPagoSignature(r.Header.Get("x-signature"), r.Header.Get("x-request-id"), id, secret) {
+		respondWithError(w, http.StatusUnauthorized, "firma inválida")
+		return
 	}
 
 	if err := h.transferService.HandleMercadoPagoWebhook(r.Context(), topic, id); err != nil {

@@ -20,6 +20,9 @@ func respondTransferError(w http.ResponseWriter, err error) {
 		respondWithError(w, http.StatusNotFound, err.Error())
 	case errors.Is(err, domain.ErrTransferInvalidTransition):
 		respondWithError(w, http.StatusConflict, err.Error())
+	case errors.Is(err, domain.ErrPaymentsNotConfigured):
+		log.Printf("transfers: %v", err)
+		respondWithError(w, http.StatusServiceUnavailable, "Los pagos todavía no están disponibles")
 	default:
 		log.Printf("transfers: %v", err)
 		respondWithError(w, http.StatusInternalServerError, "No se pudo procesar la transferencia")
