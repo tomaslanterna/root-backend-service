@@ -173,6 +173,11 @@ func (a *APNS) Send(ctx context.Context, job domain.PushJob) error {
 	if threadID != "" {
 		aps["thread-id"] = threadID
 	}
+	// "X te está buscando" también despierta la app unos segundos en segundo plano (si no se cerró a mano): así, con
+	// el teléfono bloqueado, recibe el token UWB de quien busca y arma la sesión sin que la persona toque nada.
+	if job.NotificationType == "crew.finder_ping" {
+		aps["content-available"] = 1
+	}
 	payload := map[string]any{"aps": aps}
 	for key, value := range custom {
 		payload[key] = value

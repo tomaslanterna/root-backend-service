@@ -63,17 +63,25 @@ func (r *crewFinderRepository) FinderMembers(ctx context.Context, crewID, viewer
 		SELECT u.id::text, COALESCE(u.name, ''), COALESCE(u.username, ''), u.avatar_url,
 		       l.latitude, l.longitude, l.accuracy_m, l.located_at, l.updated_at,
 		       t.token,
-		       `+crewFinderAutoSQL("sm.squad_id", "sm.user_id")+`
+		       `+crewFinderAutoSQL("sm.squad_id", "sm.user_id")+`,
+		       (b.user_id IS NOT NULL AND `+crewFinderAutoSQL("sm.squad_id", "sm.user_id")+`),
+		       EXISTS(SELECT 1 FROM crew_finder_searching s
+		              WHERE s.squad_id = sm.squad_id AND s.searcher_id = sm.user_id AND s.target_id = $2::uuid
+		                AND s.updated_at > NOW() - $6::interval)
 		FROM squad_members sm
 		JOIN users u ON u.id = sm.user_id
 		LEFT JOIN crew_finder_locations l
 		       ON l.squad_id = sm.squad_id AND l.user_id = sm.user_id AND l.updated_at > $3
 		LEFT JOIN crew_finder_uwb_tokens t
-		       ON t.squad_id = sm.squad_id AND t.from_user = sm.user_id AND t.to_user = $2::uuid AND t.updated_at > $4
+		       ON t.squad_id = sm.squad_id AND t.from_user = sm.user_id AND t.to_user = $2::uuid
+		      AND t.updated_at > CASE WHEN t.background THEN NOW() - $5::interval ELSE $4 END
+		LEFT JOIN crew_finder_background b
+		       ON b.user_id = sm.user_id AND b.updated_at > NOW() - $5::interval
 		WHERE sm.squad_id = $1::uuid AND sm.user_id <> $2::uuid
 		  AND NOT `+crewFinderBlockedSQL("$2::uuid", "sm.user_id")+`
 		ORDER BY (l.updated_at IS NULL), l.updated_at DESC, LOWER(COALESCE(u.name, u.username, '')), u.id`,
-		uuidArg(crewID), uuidArg(viewerID), locatedAfter, tokenAfter)
+		uuidArg(crewID), uuidArg(viewerID), locatedAfter, tokenAfter,
+		pgInterval(domain.CrewFinderBackgroundWindow), pgInterval(domain.CrewFinderSearchingWindow))
 	if err != nil {
 		return nil, viewer, fmt.Errorf("listing crew finder members: %w", err)
 	}
@@ -86,7 +94,7 @@ func (r *crewFinderRepository) FinderMembers(ctx context.Context, crewID, viewer
 			lat, lng, accuracy  sql.NullFloat64
 			locatedAt, lastSeen sql.NullTime
 		)
-		if err := rows.Scan(&m.UserID, &m.Name, &m.Username, &avatar, &lat, &lng, &accuracy, &locatedAt, &lastSeen, &token, &m.AutoShare); err != nil {
+		if err := rows.Scan(&m.UserID, &m.Name, &m.Username, &avatar, &lat, &lng, &accuracy, &locatedAt, &lastSeen, &token, &m.AutoShare, &m.Reachable, &m.SearchingYou); err != nil {
 			return nil, viewer, fmt.Errorf("scanning crew finder member: %w", err)
 		}
 		if avatar.Valid && avatar.String != "" {
@@ -156,11 +164,11 @@ func (r *crewFinderRepository) ShareFinder(ctx context.Context, crewID, userID s
 	for _, token := range tokens {
 		// Solo para integrantes de la misma crew; para otra persona no hace nada.
 		_, err := tx.ExecContext(ctx, `
-			INSERT INTO crew_finder_uwb_tokens (squad_id, from_user, to_user, token, updated_at)
-			SELECT $1::uuid, $2::uuid, sm.user_id, $4, NOW()
+			INSERT INTO crew_finder_uwb_tokens (squad_id, from_user, to_user, token, updated_at, background)
+			SELECT $1::uuid, $2::uuid, sm.user_id, $4, NOW(), FALSE
 			FROM squad_members sm
 			WHERE sm.squad_id = $1::uuid AND sm.user_id = $3::uuid AND sm.user_id <> $2::uuid
-			ON CONFLICT (squad_id, from_user, to_user) DO UPDATE SET token = EXCLUDED.token, updated_at = NOW()`,
+			ON CONFLICT (squad_id, from_user, to_user) DO UPDATE SET token = EXCLUDED.token, updated_at = NOW(), background = FALSE`,
 			uuidArg(crewID), uuidArg(userID), uuidArg(token.ToUserID), token.Token)
 		if err != nil {
 			return fmt.Errorf("saving crew finder token: %w", err)
@@ -182,6 +190,10 @@ func (r *crewFinderRepository) StopFinder(ctx context.Context, crewID, userID st
 	if _, err := tx.ExecContext(ctx, `DELETE FROM crew_finder_uwb_tokens WHERE squad_id = $1::uuid AND (from_user = $2::uuid OR to_user = $2::uuid)`,
 		uuidArg(crewID), uuidArg(userID)); err != nil {
 		return fmt.Errorf("deleting crew finder tokens: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM crew_finder_searching WHERE squad_id = $1::uuid AND (searcher_id = $2::uuid OR target_id = $2::uuid)`,
+		uuidArg(crewID), uuidArg(userID)); err != nil {
+		return fmt.Errorf("deleting crew finder searching: %w", err)
 	}
 	return tx.Commit()
 }
@@ -325,6 +337,8 @@ func (r *crewFinderRepository) SetGlobalAutoShare(ctx context.Context, userID st
 		`DELETE FROM crew_finder_auto_share WHERE user_id = $1::uuid`,
 		`DELETE FROM crew_finder_locations WHERE user_id = $1::uuid`,
 		`DELETE FROM crew_finder_uwb_tokens WHERE from_user = $1::uuid OR to_user = $1::uuid`,
+		`DELETE FROM crew_finder_searching WHERE searcher_id = $1::uuid OR target_id = $1::uuid`,
+		`DELETE FROM crew_finder_background WHERE user_id = $1::uuid`,
 	} {
 		if _, err := tx.ExecContext(ctx, q, uuidArg(userID)); err != nil {
 			return fmt.Errorf("disabling crew finder global auto share: %w", err)

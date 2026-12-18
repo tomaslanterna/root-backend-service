@@ -27,6 +27,7 @@ import (
 //	GET    /v1/finder/auto-share        → {"enabled"}: "compartir en las fiestas" para todas las crews
 //	PUT    /v1/finder/auto-share        {"enabled"} → {"enabled"}: un solo sí (o apagarlo en todas)
 //	POST   /v1/finder/auto-share        {"lat","lng","accuracy","observedAt"} → {"crews":n}: la app al abrirse
+//	POST   /v1/finder/background        {"uwb"} → CrewFinderBackgroundState: la app nativa, también bloqueada
 type CrewFinderHandler struct {
 	service ports.CrewFinderService
 	s3      s3.S3Service
@@ -197,6 +198,27 @@ func (h *CrewFinderHandler) SetGlobalAutoShare(w http.ResponseWriter, r *http.Re
 	}
 	w.Header().Set("Cache-Control", "private, no-store")
 	respondWithJSON(w, http.StatusOK, map[string]bool{"enabled": enabled})
+}
+
+// Background: POST /v1/finder/background {"uwb":[{"userId","token"}]} → CrewFinderBackgroundState. Lo llama la app
+// nativa de iOS durante una fiesta, también con el teléfono bloqueado (ver domain/crew_finder_background.go).
+func (h *CrewFinderHandler) Background(w http.ResponseWriter, r *http.Request) {
+	userID, ok := apiUser(w, r)
+	if !ok {
+		return
+	}
+	var req ports.CrewFinderBackgroundRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 96<<10)).Decode(&req); err != nil {
+		respondWithAPIError(w, http.StatusBadRequest, "invalid_request", "Cuerpo inválido")
+		return
+	}
+	state, err := h.service.Background(r.Context(), userID, req)
+	if err != nil {
+		writeCrewFinderError(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	respondWithJSON(w, http.StatusOK, state)
 }
 
 // signAvatars firma las fotos guardadas como clave de S3. La pantalla pide el estado cada ~4 s: con una URL nueva

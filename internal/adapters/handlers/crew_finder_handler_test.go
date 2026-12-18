@@ -36,6 +36,12 @@ func (s *crewFinderRepoStub) SetGlobalAutoShare(_ context.Context, _ string, ena
 	return nil
 }
 
+func (s *crewFinderRepoStub) SetSearching(context.Context, string, string, string) error { return nil }
+
+func (s *crewFinderRepoStub) BackgroundShare(context.Context, string, []domain.CrewFinderToken, time.Duration, time.Duration) (*domain.CrewFinderBackgroundState, error) {
+	return &domain.CrewFinderBackgroundState{}, nil
+}
+
 func (s *crewFinderRepoStub) member(id string) bool { return id == finderUserID || id == finderPeerID }
 
 func (s *crewFinderRepoStub) FinderMembers(_ context.Context, crewID, viewerID string, _, _ time.Time) ([]domain.CrewFinderMember, domain.CrewFinderViewer, error) {

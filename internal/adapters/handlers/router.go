@@ -367,6 +367,7 @@ func NewRouter(cfg RouterConfig) http.Handler {
 			r.With(AuthMiddleware).Post("/finder/auto-share", cfg.CrewFinderHandler.AutoShare)
 			r.With(AuthMiddleware).Get("/finder/auto-share", cfg.CrewFinderHandler.GlobalAutoShare)
 			r.With(AuthMiddleware).Put("/finder/auto-share", cfg.CrewFinderHandler.SetGlobalAutoShare)
+			r.With(AuthMiddleware).Post("/finder/background", cfg.CrewFinderHandler.Background)
 		}
 		if cfg.RRPPReferralHandler != nil {
 			r.With(AuthMiddleware).Post("/rrpp/referrals", cfg.RRPPReferralHandler.Claim)

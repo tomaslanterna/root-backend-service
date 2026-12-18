@@ -33,6 +33,24 @@ type crewFinderRepoFake struct {
 	autoFix       *domain.CrewFinderFix
 	autoLead      time.Duration
 	autoTail      time.Duration
+	searching     *string
+	background    *domain.CrewFinderBackgroundState
+	bgTokens      []domain.CrewFinderToken
+}
+
+func (f *crewFinderRepoFake) SetSearching(_ context.Context, _, _ string, targetID string) error {
+	f.searching = &targetID
+	return nil
+}
+
+func (f *crewFinderRepoFake) BackgroundShare(_ context.Context, _ string, tokens []domain.CrewFinderToken, lead, tail time.Duration) (*domain.CrewFinderBackgroundState, error) {
+	f.bgTokens, f.autoLead, f.autoTail = tokens, lead, tail
+	if f.background == nil {
+		return &domain.CrewFinderBackgroundState{}, nil
+	}
+	copyState := *f.background
+	copyState.Peers = append([]domain.CrewFinderBackgroundPeer(nil), f.background.Peers...)
+	return &copyState, nil
 }
 
 func (f *crewFinderRepoFake) FinderMembers(_ context.Context, _, _ string, locatedAfter, tokenAfter time.Time) ([]domain.CrewFinderMember, domain.CrewFinderViewer, error) {
