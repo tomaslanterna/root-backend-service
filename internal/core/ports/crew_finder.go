@@ -32,6 +32,13 @@ type CrewFinderRepository interface {
 	ShareFinder(ctx context.Context, crewID, userID string, fix *domain.CrewFinderFix, tokens []domain.CrewFinderToken) error
 	// StopFinder deja de compartir: borra la ubicación de userID en la crew y sus tokens.
 	StopFinder(ctx context.Context, crewID, userID string) error
+	// SetSearching anota a quién está localizando userID en la crew (targetID vacío = a nadie). Un targetID que no es
+	// de la crew o es userID se ignora.
+	SetSearching(ctx context.Context, crewID, userID, targetID string) error
+	// BackgroundShare: la app de userID sigue viva (por ejemplo con el teléfono bloqueado). Si tiene una fiesta con
+	// "voy" entre lead antes del inicio y tail después del fin y alguna crew con "compartir en las fiestas", lo anota,
+	// guarda sus tokens UWB y devuelve con quién puede armar sesiones. Si no, Active false y no guarda nada.
+	BackgroundShare(ctx context.Context, userID string, tokens []domain.CrewFinderToken, lead, tail time.Duration) (*domain.CrewFinderBackgroundState, error)
 	// PingTarget devuelve el nombre de actorID si actorID y targetID son de la crew y no hay bloqueo entre ellos.
 	// domain.ErrCrewFinderNotMember si actorID no es parte; domain.ErrCrewFinderPeer si targetID no está disponible.
 	PingTarget(ctx context.Context, crewID, actorID, targetID string) (actorName string, err error)
@@ -53,6 +60,13 @@ type CrewFinderService interface {
 	// GlobalAutoShare / SetGlobalAutoShare: "compartir en las fiestas" con un solo sí para todas las crews.
 	GlobalAutoShare(ctx context.Context, userID string) (bool, error)
 	SetGlobalAutoShare(ctx context.Context, userID string, enabled bool) (bool, error)
+	// Background: la app nativa avisa que sigue ahí (también con el teléfono bloqueado) y manda sus tokens UWB.
+	Background(ctx context.Context, userID string, req CrewFinderBackgroundRequest) (*domain.CrewFinderBackgroundState, error)
+}
+
+// CrewFinderBackgroundRequest es el body de POST /v1/finder/background.
+type CrewFinderBackgroundRequest struct {
+	UWB []CrewFinderUWBOffer `json:"uwb"`
 }
 
 // CrewFinderShareRequest es el body de PUT /v1/crews/{id}/finder. Sin lat/lng/accuracy solo renueva los tokens
@@ -63,6 +77,8 @@ type CrewFinderShareRequest struct {
 	Accuracy   *float64             `json:"accuracy"`
 	ObservedAt *time.Time           `json:"observedAt"`
 	UWB        []CrewFinderUWBOffer `json:"uwb"`
+	// Searching: a quién está localizando la pantalla (vacío o null = a nadie). Al buscado le llega "searchingYou".
+	Searching *string `json:"searching"`
 }
 
 // CrewFinderUWBOffer: el token que la app generó para hablar con UserID.

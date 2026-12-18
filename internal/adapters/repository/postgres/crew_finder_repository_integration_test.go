@@ -72,6 +72,8 @@ func TestCrewFinderPostgresIntegration(t *testing.T) {
 		`CREATE TABLE event_rsvps (user_id UUID NOT NULL, event_id UUID NOT NULL, status TEXT NOT NULL, PRIMARY KEY (user_id, event_id))`,
 		gooseUp("00010_buscar_a_la_crew.sql"),
 		gooseUp("00011_compartir_en_fiestas.sql"),
+		gooseUp("00013_compartir_en_todas_las_crews.sql"),
+		gooseUp("00014_buscar_con_el_telefono_bloqueado.sql"),
 	} {
 		if _, err := db.ExecContext(ctx, stmt); err != nil {
 			t.Fatalf("%s: %v", stmt, err)
@@ -292,5 +294,80 @@ func TestCrewFinderPostgresIntegration(t *testing.T) {
 	var anaLeft int
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM crew_finder_locations WHERE user_id = $1`, ana).Scan(&anaLeft); err != nil || anaLeft != 0 {
 		t.Fatalf("disabling leaves %d rows (%v)", anaLeft, err)
+	}
+
+	// Con el teléfono bloqueado (00014). Beto y yo vamos a la fiesta de hoy y compartimos en todas las crews.
+	mustExec(`INSERT INTO crew_finder_auto_share_all (user_id) VALUES ($1), ($2)`, me, beto)
+	mustExec(`INSERT INTO event_rsvps VALUES ($1, $3, 'going'), ($2, $3, 'going')`, me, beto, tonight)
+	// Caro tenía la pantalla abierta: la cierra, así solo quedan los de segundo plano.
+	if err := repo.StopFinder(ctx, crew, caro); err != nil {
+		t.Fatal(err)
+	}
+	// Sin fiesta (alguien de otra crew) no se anota nada.
+	if state, err := repo.BackgroundShare(ctx, outsider, nil, lead, tail); err != nil || state.Active {
+		t.Fatalf("outsider background: %+v %v", state, err)
+	}
+	// Beto avisa desde segundo plano con su token para mí; todavía no hay nadie más (yo no avisé).
+	state, err := repo.BackgroundShare(ctx, beto, []domain.CrewFinderToken{{ToUserID: me, Token: "YmV0by1tZQ=="}, {ToUserID: outsider, Token: "bm8="}}, lead, tail)
+	if err != nil || !state.Active || state.Until == nil || len(state.Peers) != 0 {
+		t.Fatalf("beto background: %+v %v", state, err)
+	}
+	// Yo aviso: veo a Beto con su token (Caro no: bloqueo y sin interruptor; Ana apagó el suyo).
+	state, err = repo.BackgroundShare(ctx, me, []domain.CrewFinderToken{{ToUserID: beto, Token: "bWUtYmV0bw=="}}, lead, tail)
+	if err != nil || !state.Active || len(state.Peers) != 1 || state.Peers[0].UserID != beto ||
+		state.Peers[0].UWBToken == nil || *state.Peers[0].UWBToken != "YmV0by1tZQ==" || state.Peers[0].SearchingYou {
+		t.Fatalf("my background peers: %+v %v", state, err)
+	}
+	// Lo busco desde la pantalla: a él le llega searchingYou y mi token.
+	if err := repo.SetSearching(ctx, crew, me, beto); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.SetSearching(ctx, crew, me, outsider); err != nil {
+		t.Fatal(err)
+	}
+	var searchingRows int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM crew_finder_searching WHERE searcher_id = $1 AND target_id = $2`, me, beto).Scan(&searchingRows); err != nil || searchingRows != 1 {
+		t.Fatalf("searching an outsider must keep beto (%d, %v)", searchingRows, err)
+	}
+	state, err = repo.BackgroundShare(ctx, beto, nil, lead, tail)
+	if err != nil || len(state.Peers) != 1 || state.Peers[0].UserID != me || !state.Peers[0].SearchingYou ||
+		state.Peers[0].UWBToken == nil || *state.Peers[0].UWBToken != "bWUtYmV0bw==" {
+		t.Fatalf("beto sees me searching: %+v %v", state, err)
+	}
+	// En la pantalla, Beto se puede localizar aunque no la tenga abierta, con el token de segundo plano.
+	located, tokenAfter = window()
+	members, _, err = repo.FinderMembers(ctx, crew, me, located, tokenAfter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var betoRow *domain.CrewFinderMember
+	for i := range members {
+		if members[i].UserID == beto {
+			betoRow = &members[i]
+		}
+	}
+	if betoRow == nil || !betoRow.Reachable || betoRow.UWBToken == nil || *betoRow.UWBToken != "YmV0by1tZQ==" {
+		t.Fatalf("beto reachable from my screen: %+v", betoRow)
+	}
+	members, _, _ = repo.FinderMembers(ctx, crew, beto, located, tokenAfter)
+	for _, m := range members {
+		if m.UserID == me && !m.SearchingYou {
+			t.Fatalf("beto must see that I am searching him: %+v", m)
+		}
+	}
+	// Dejar de buscar lo borra.
+	if err := repo.SetSearching(ctx, crew, me, ""); err != nil {
+		t.Fatal(err)
+	}
+	if state, err = repo.BackgroundShare(ctx, beto, nil, lead, tail); err != nil || len(state.Peers) != 1 || state.Peers[0].SearchingYou {
+		t.Fatalf("after clearing searching: %+v %v", state, err)
+	}
+	// Apagar el sí global borra el aviso de segundo plano.
+	if err := repo.SetGlobalAutoShare(ctx, beto, false); err != nil {
+		t.Fatal(err)
+	}
+	var bgRows int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM crew_finder_background WHERE user_id = $1`, beto).Scan(&bgRows); err != nil || bgRows != 0 {
+		t.Fatalf("disabling leaves the background row (%d, %v)", bgRows, err)
 	}
 }

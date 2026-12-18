@@ -14,7 +14,8 @@ Pantalla `/crews/[id]/find` de la app. Dos etapas:
 - Compartir es explícito: la app lo explica y pide un toque antes del primer `PUT`.
 - Solo integrantes de la misma crew (`squad_members`), y solo ven ubicaciones y tokens quienes **también** comparten.
 - Nunca entre personas con un bloqueo en cualquier sentido (`user_blocks`).
-- Solo con la pantalla abierta (nunca en segundo plano). La última ubicación se sigue viendo 30 min
+- Con la pantalla abierta, o con la app nativa en una fiesta con "compartir en las fiestas" (también bloqueado, solo
+  UWB, ver abajo). La última ubicación se sigue viendo 30 min
   (`domain.CrewFinderLocationTTL`) o hasta `DELETE`.
 
 ## Endpoints (sesión obligatoria; 404 `crew_not_found` si no sos de la crew)
@@ -108,6 +109,26 @@ backend solo da las claves; no ve nada de lo que pasa por Bluetooth.
   - Quien recibe reconoce la etiqueta con las claves de la crew (ventana actual ± 1), verifica la mac y le pasa el
     token a la página como si hubiera llegado del backend. Alguien de afuera de la crew no puede mandar un token
     válido ni saber quién es quién.
+
+## Con el teléfono bloqueado (migración 00014, dic 2026)
+
+En iOS 18.4+ una sesión UWB sigue en segundo plano si la app tiene una Live Activity (la de pasos de la fiesta). La app
+nativa (no la página, que se congela al bloquear) avisa que sigue ahí y pasa sus tokens:
+
+- `POST /v1/finder/background` `{"uwb":[{"userId","token"}]}` → `{"active","until","nextPollMs","peers":[{"userId","name",
+  "crewId","uwbToken","live","searchingYou"}],"serverTime"}`. Solo con una fiesta con "voy" en la ventana de "compartir
+  en las fiestas" (2 h antes a 1 h después) y alguna crew con ese interruptor; si no, `active:false`, no guarda nada y
+  `nextPollMs` de 10 min. Anota a quien llama en `crew_finder_background` y guarda sus tokens con `background=TRUE`
+  (viven `CrewFinderBackgroundWindow`, 90 s, en vez de 30 s). `peers`: integrantes de tus crews con el interruptor que
+  tienen la pantalla abierta o también avisan desde segundo plano, sin bloqueos, quienes te buscan primero, máx. 8.
+  `nextPollMs`: 30 s, o 4 s mientras alguien te busca. No manda ubicación (el GPS en segundo plano es otra etapa).
+- `PUT /v1/crews/{id}/finder` acepta `"searching": "<userId>"` (a quién localiza la pantalla; `""` = a nadie, sin el
+  campo no cambia). A esa persona le llega `searchingYou` 30 s (`crew_finder_searching`).
+- Los integrantes del estado suman `reachable` (no tiene la pantalla abierta pero su app avisó desde segundo plano hace
+  menos de 90 s y comparte en las fiestas en esta crew: se la puede localizar por UWB) y `searchingYou`.
+- El push `crew.finder_ping` va con `content-available: 1`: además del aviso, despierta la app unos segundos (si no se
+  cerró a mano) para que reciba el token de quien busca.
+- "Dejar de compartir" y apagar el sí global también borran la búsqueda y el aviso de segundo plano.
 
 ## Código
 

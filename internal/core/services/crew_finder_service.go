@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -87,6 +88,16 @@ func (s *crewFinderService) Share(ctx context.Context, crewID, userID string, re
 	}
 	if err := s.repo.ShareFinder(ctx, crewID, userID, fix, tokens); err != nil {
 		return nil, fmt.Errorf("crew finder share: %w", err)
+	}
+	// Las apps anteriores no lo mandan: sin el campo no se toca lo anotado.
+	if req.Searching != nil {
+		target := strings.ToLower(strings.TrimSpace(*req.Searching))
+		if target != "" && (!validFinderIDs(target) || target == strings.ToLower(userID)) {
+			return nil, &domain.ValidationError{Message: "searching inválido"}
+		}
+		if err := s.repo.SetSearching(ctx, crewID, userID, target); err != nil {
+			return nil, fmt.Errorf("crew finder searching: %w", err)
+		}
 	}
 	return s.State(ctx, crewID, userID)
 }
@@ -244,4 +255,51 @@ func (s *crewFinderService) AutoShare(ctx context.Context, userID string, req po
 		return 0, fmt.Errorf("crew finder auto share fix: %w", err)
 	}
 	return crews, nil
+}
+
+// Background: ver domain/crew_finder_background.go.
+func (s *crewFinderService) Background(ctx context.Context, userID string, req ports.CrewFinderBackgroundRequest) (*domain.CrewFinderBackgroundState, error) {
+	if !validFinderIDs(userID) {
+		return nil, domain.ErrCrewFinderNotMember
+	}
+	tokens, err := finderTokens(userID, req.UWB)
+	if err != nil {
+		return nil, err
+	}
+	state, err := s.repo.BackgroundShare(ctx, userID, tokens, domain.CrewFinderPartyLead, domain.CrewFinderPartyTail)
+	if err != nil {
+		return nil, fmt.Errorf("crew finder background: %w", err)
+	}
+	if state == nil {
+		state = &domain.CrewFinderBackgroundState{}
+	}
+	state.ServerAt = s.now().UTC()
+	if state.Peers == nil {
+		state.Peers = []domain.CrewFinderBackgroundPeer{}
+	}
+	if !state.Active {
+		state.Until = nil
+		state.Peers = []domain.CrewFinderBackgroundPeer{}
+		state.NextPollMs = domain.CrewFinderBackgroundIdlePoll.Milliseconds()
+		return state, nil
+	}
+	// Primero quienes te buscan, después quienes tienen la pantalla abierta; como mucho CrewFinderBackgroundMaxPeers.
+	sort.SliceStable(state.Peers, func(i, j int) bool {
+		a, b := state.Peers[i], state.Peers[j]
+		if a.SearchingYou != b.SearchingYou {
+			return a.SearchingYou
+		}
+		return a.Live && !b.Live
+	})
+	if len(state.Peers) > domain.CrewFinderBackgroundMaxPeers {
+		state.Peers = state.Peers[:domain.CrewFinderBackgroundMaxPeers]
+	}
+	state.NextPollMs = domain.CrewFinderBackgroundPoll.Milliseconds()
+	for _, peer := range state.Peers {
+		if peer.SearchingYou {
+			state.NextPollMs = domain.CrewFinderBackgroundFastPoll.Milliseconds()
+			break
+		}
+	}
+	return state, nil
 }

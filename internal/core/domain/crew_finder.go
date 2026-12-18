@@ -110,6 +110,11 @@ type CrewFinderMember struct {
 	LastSeenAt *time.Time `json:"lastSeenAt"`
 	// AutoShare: activó "compartir en las fiestas" en esta crew.
 	AutoShare bool `json:"autoShare"`
+	// Reachable: no tiene la pantalla abierta pero su app sigue avisando (por ejemplo con el teléfono bloqueado en una
+	// fiesta, ver crew_finder_background.go): se la puede localizar por UWB.
+	Reachable bool `json:"reachable"`
+	// SearchingYou: te está localizando ahora en su pantalla.
+	SearchingYou bool `json:"searchingYou"`
 }
 
 // CrewFinderViewer: lo que se sabe de quien pide el estado.
