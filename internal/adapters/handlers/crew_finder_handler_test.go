@@ -38,7 +38,7 @@ func (s *crewFinderRepoStub) SetGlobalAutoShare(_ context.Context, _ string, ena
 
 func (s *crewFinderRepoStub) SetSearching(context.Context, string, string, string) error { return nil }
 
-func (s *crewFinderRepoStub) BackgroundShare(context.Context, string, []domain.CrewFinderToken, time.Duration, time.Duration) (*domain.CrewFinderBackgroundState, error) {
+func (s *crewFinderRepoStub) BackgroundShare(context.Context, string, *domain.CrewFinderFix, []domain.CrewFinderToken, time.Duration, time.Duration) (*domain.CrewFinderBackgroundState, error) {
 	return &domain.CrewFinderBackgroundState{}, nil
 }
 

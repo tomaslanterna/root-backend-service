@@ -106,8 +106,11 @@ type CrewFinderMember struct {
 	// NearbyKeys: con qué claves se identifica esta persona por Bluetooth (ver CrewFinderNearbyKeys). Solo si las dos
 	// comparten.
 	NearbyKeys []CrewFinderNearbyKey `json:"nearbyKeys,omitempty"`
-	// LastSeenAt: último envío desde la pantalla (null si no comparte).
+	// LastSeenAt: último envío desde la pantalla o, con el teléfono bloqueado, desde la app (null si no comparte).
 	LastSeenAt *time.Time `json:"lastSeenAt"`
+	// SeenInBackground: el último envío vino de la app con el teléfono bloqueado (POST /v1/finder/background con
+	// ubicación): comparte, pero no cuenta como Live. No sale en el JSON: para la app es Reachable sin Live.
+	SeenInBackground bool `json:"-"`
 	// AutoShare: activó "compartir en las fiestas" en esta crew.
 	AutoShare bool `json:"autoShare"`
 	// Reachable: no tiene la pantalla abierta pero su app sigue avisando (por ejemplo con el teléfono bloqueado en una

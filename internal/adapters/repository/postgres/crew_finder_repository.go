@@ -61,7 +61,7 @@ func (r *crewFinderRepository) FinderMembers(ctx context.Context, crewID, viewer
 	}
 	rows, err := r.db.QueryContext(ctx, `
 		SELECT u.id::text, COALESCE(u.name, ''), COALESCE(u.username, ''), u.avatar_url,
-		       l.latitude, l.longitude, l.accuracy_m, l.located_at, l.updated_at,
+		       l.latitude, l.longitude, l.accuracy_m, l.located_at, l.updated_at, COALESCE(l.background, FALSE),
 		       t.token,
 		       `+crewFinderAutoSQL("sm.squad_id", "sm.user_id")+`,
 		       (b.user_id IS NOT NULL AND `+crewFinderAutoSQL("sm.squad_id", "sm.user_id")+`),
@@ -94,7 +94,7 @@ func (r *crewFinderRepository) FinderMembers(ctx context.Context, crewID, viewer
 			lat, lng, accuracy  sql.NullFloat64
 			locatedAt, lastSeen sql.NullTime
 		)
-		if err := rows.Scan(&m.UserID, &m.Name, &m.Username, &avatar, &lat, &lng, &accuracy, &locatedAt, &lastSeen, &token, &m.AutoShare, &m.Reachable, &m.SearchingYou); err != nil {
+		if err := rows.Scan(&m.UserID, &m.Name, &m.Username, &avatar, &lat, &lng, &accuracy, &locatedAt, &lastSeen, &m.SeenInBackground, &token, &m.AutoShare, &m.Reachable, &m.SearchingYou); err != nil {
 			return nil, viewer, fmt.Errorf("scanning crew finder member: %w", err)
 		}
 		if avatar.Valid && avatar.String != "" {
@@ -154,7 +154,7 @@ func (r *crewFinderRepository) ShareFinder(ctx context.Context, crewID, userID s
 	} else {
 		_, err = tx.ExecContext(ctx, `
 			INSERT INTO crew_finder_locations (squad_id, user_id, updated_at) VALUES ($1::uuid, $2::uuid, NOW())
-			ON CONFLICT (squad_id, user_id) DO UPDATE SET updated_at = NOW()`,
+			ON CONFLICT (squad_id, user_id) DO UPDATE SET updated_at = NOW(), background = FALSE`,
 			uuidArg(crewID), uuidArg(userID))
 	}
 	if err != nil {
@@ -225,13 +225,15 @@ func (r *crewFinderRepository) PingTarget(ctx context.Context, crewID, actorID, 
 }
 
 // crewFinderLocationUpsertSQL: una lectura más vieja que la guardada no la pisa (llegan fuera de orden con mala
-// señal), pero igual renueva updated_at.
+// señal), pero igual renueva updated_at. background es siempre el del último envío (la pantalla abierta o la app con
+// el teléfono bloqueado, migración 00015).
 const crewFinderLocationUpsertSQL = `ON CONFLICT (squad_id, user_id) DO UPDATE SET
 	latitude   = CASE WHEN crew_finder_locations.located_at IS NULL OR EXCLUDED.located_at >= crew_finder_locations.located_at THEN EXCLUDED.latitude ELSE crew_finder_locations.latitude END,
 	longitude  = CASE WHEN crew_finder_locations.located_at IS NULL OR EXCLUDED.located_at >= crew_finder_locations.located_at THEN EXCLUDED.longitude ELSE crew_finder_locations.longitude END,
 	accuracy_m = CASE WHEN crew_finder_locations.located_at IS NULL OR EXCLUDED.located_at >= crew_finder_locations.located_at THEN EXCLUDED.accuracy_m ELSE crew_finder_locations.accuracy_m END,
 	located_at = GREATEST(crew_finder_locations.located_at, EXCLUDED.located_at),
-	updated_at = NOW()`
+	updated_at = NOW(),
+	background = EXCLUDED.background`
 
 func (r *crewFinderRepository) SetAutoShare(ctx context.Context, crewID, userID string, enabled bool) error {
 	tx, err := r.db.BeginTx(ctx, nil)
