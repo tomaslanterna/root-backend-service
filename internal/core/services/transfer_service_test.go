@@ -31,6 +31,10 @@ type fakeTransferRepo struct {
 	createErr   error
 	getErr      error
 	updateErr   error
+
+	// full: CreatePublished responde que el vendedor llegó al tope; maxOpen guarda el tope pedido.
+	full    bool
+	maxOpen int
 }
 
 type transferStatusCall struct {
@@ -51,13 +55,17 @@ func newFakeTransferRepo(transfers ...*domain.Transfer) *fakeTransferRepo {
 	return repo
 }
 
-func (f *fakeTransferRepo) CreateTransfer(_ context.Context, t *domain.Transfer) error {
+func (f *fakeTransferRepo) CreatePublished(_ context.Context, t *domain.Transfer, maxOpen int) (bool, error) {
+	f.maxOpen = maxOpen
 	if f.createErr != nil {
-		return f.createErr
+		return false, f.createErr
+	}
+	if f.full {
+		return false, nil
 	}
 	f.created = append(f.created, t)
 	f.transfers[t.ID] = t
-	return nil
+	return true, nil
 }
 
 func (f *fakeTransferRepo) GetTransferByID(_ context.Context, id string) (*domain.Transfer, error) {
@@ -241,29 +249,6 @@ func failOnHTTP(t *testing.T) roundTripFunc {
 	return func(r *http.Request) (*http.Response, error) {
 		t.Fatalf("no debería llamar a MercadoPago: %s %s", r.Method, r.URL)
 		return nil, nil
-	}
-}
-
-func TestCreateTransferStartsAvailableWithSellerAndPrice(t *testing.T) {
-	f := newTransferFixture()
-	transfer, err := f.service().CreateTransfer(context.Background(), transferEventID, "seller-1", 1500)
-	if err != nil {
-		t.Fatalf("CreateTransfer: %v", err)
-	}
-	if transfer.ID == "" || transfer.Status != domain.TransferStatusAvailable || transfer.SellerID != "seller-1" ||
-		transfer.EventID != transferEventID || transfer.PriceAgreed != 1500 || transfer.BuyerID != nil || transfer.ChatID != nil {
-		t.Fatalf("transferencia inesperada: %+v", transfer)
-	}
-	if len(f.repo.created) != 1 || f.repo.created[0] != transfer {
-		t.Fatalf("no se guardó la transferencia: %+v", f.repo.created)
-	}
-}
-
-func TestCreateTransferPropagatesRepositoryError(t *testing.T) {
-	f := newTransferFixture()
-	f.repo.createErr = errors.New("db down")
-	if _, err := f.service().CreateTransfer(context.Background(), transferEventID, "seller-1", 10); err == nil {
-		t.Fatal("se esperaba el error del repositorio")
 	}
 }
 

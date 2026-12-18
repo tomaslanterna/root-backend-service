@@ -3,15 +3,18 @@ package services
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/ioutil"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
 	"root-backend-service/internal/core/domain"
 	"root-backend-service/internal/core/ports"
+	"strconv"
 	"strings"
 	"time"
 
@@ -23,6 +26,73 @@ type transferService struct {
 	chatRepo      ports.ChatRepository
 	messageRepo   ports.MessageRepository
 	notifications ports.NotificationPublisher
+	publishing    *TransferPublishing
+}
+
+// TransferEventReader lee el evento de una publicación (ports.EventRepository lo cumple).
+type TransferEventReader interface {
+	GetEventByID(ctx context.Context, id string, currentUserID string) (*domain.Event, error)
+}
+
+// TransferAccountReader lee la cuenta de cobro del vendedor (ports.PaymentAccountRepository lo cumple).
+type TransferAccountReader interface {
+	GetByUser(ctx context.Context, userID, provider string) (*domain.PaymentAccount, error)
+}
+
+// TransferPublishing es lo que hace falta para publicar. Sin esto, publicar responde "pagos no configurados".
+type TransferPublishing struct {
+	Events   TransferEventReader
+	Accounts TransferAccountReader
+	Rules    domain.TransferPublishRules
+	Now      func() time.Time
+}
+
+// NewTransferServiceWithPublishing es NewTransferService con la publicación de B5 prendida.
+func NewTransferServiceWithPublishing(
+	publishing TransferPublishing,
+	transferRepo ports.TransferRepository,
+	chatRepo ports.ChatRepository,
+	messageRepo ports.MessageRepository,
+	publishers ...ports.NotificationPublisher,
+) ports.TransferService {
+	service := NewTransferService(transferRepo, chatRepo, messageRepo, publishers...).(*transferService)
+	if publishing.Events != nil && publishing.Accounts != nil {
+		if publishing.Now == nil {
+			publishing.Now = time.Now
+		}
+		service.publishing = &publishing
+	}
+	return service
+}
+
+// TransferPublishRulesFromEnv lee las reglas configurables; un valor que no se entiende deja el de por defecto (y
+// lo avisa en el log).
+//
+//	TRANSFERS_SERVICE_FEE_PERCENT  cargo de servicio al comprador, en % (por defecto 15)
+//	TRANSFERS_MAX_OPEN_PER_EVENT   transferencias sin cerrar por persona y evento (por defecto 4)
+//	TRANSFERS_TICKETERAS           slugs aceptados separados por coma (vacío: cualquiera)
+func TransferPublishRulesFromEnv() domain.TransferPublishRules {
+	rules := domain.DefaultTransferPublishRules()
+	if raw := strings.TrimSpace(os.Getenv("TRANSFERS_SERVICE_FEE_PERCENT")); raw != "" {
+		if v, err := strconv.ParseFloat(raw, 64); err == nil && v >= 0 && v <= 50 {
+			rules.ServiceFeePercent = v
+		} else {
+			log.Printf("⚠️ TRANSFERS_SERVICE_FEE_PERCENT inválido (%q): uso %.1f", raw, rules.ServiceFeePercent)
+		}
+	}
+	if raw := strings.TrimSpace(os.Getenv("TRANSFERS_MAX_OPEN_PER_EVENT")); raw != "" {
+		if v, err := strconv.Atoi(raw); err == nil && v > 0 && v <= 50 {
+			rules.MaxOpenPerEvent = v
+		} else {
+			log.Printf("⚠️ TRANSFERS_MAX_OPEN_PER_EVENT inválido (%q): uso %d", raw, rules.MaxOpenPerEvent)
+		}
+	}
+	for _, item := range strings.Split(os.Getenv("TRANSFERS_TICKETERAS"), ",") {
+		if item = strings.ToLower(strings.TrimSpace(item)); item != "" {
+			rules.Ticketeras = append(rules.Ticketeras, item)
+		}
+	}
+	return rules
 }
 
 func NewTransferService(
@@ -42,30 +112,68 @@ func NewTransferService(
 	return service
 }
 
-func (s *transferService) CreateTransfer(ctx context.Context, eventID, sellerID string, price float64) (*domain.Transfer, error) {
-	// Sin precio positivo MercadoPago rechaza el pago recién al final; un event_id que no es UUID terminaba en 500.
-	if price <= 0 {
-		return nil, fmt.Errorf("%w: price must be greater than zero", domain.ErrTransferInvalidInput)
+// PublishTransfer publica una entrada para transferir: valida el pedido, la cuenta de Mercado Pago del vendedor y el
+// evento (tanda, precio tope, moneda, país, fecha), calcula el cargo de servicio y la guarda respetando el tope por
+// evento. El KYC lo exige el router (RequireKyc).
+func (s *transferService) PublishTransfer(ctx context.Context, sellerID string, input domain.PublishTransferInput) (*domain.Transfer, error) {
+	if s.publishing == nil {
+		return nil, domain.ErrPaymentsNotConfigured
 	}
-	if _, err := uuid.Parse(eventID); err != nil {
-		return nil, fmt.Errorf("%w: invalid event_id", domain.ErrTransferInvalidInput)
-	}
-	transfer := &domain.Transfer{
-		ID:          uuid.New().String(),
-		EventID:     eventID,
-		SellerID:    sellerID,
-		BuyerID:     nil,
-		ChatID:      nil,
-		Status:      domain.TransferStatusAvailable,
-		PriceAgreed: price,
-		CreatedAt:   time.Now(),
-		UpdatedAt:   time.Now(),
-	}
-
-	if err := s.transferRepo.CreateTransfer(ctx, transfer); err != nil {
+	p := s.publishing
+	in, err := domain.NormalizePublishInput(input, sellerID, p.Rules)
+	if err != nil {
 		return nil, err
 	}
 
+	account, err := p.Accounts.GetByUser(ctx, sellerID, domain.PaymentProviderMercadoPago)
+	if errors.Is(err, domain.ErrPaymentAccountNotFound) {
+		account, err = nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("reading seller payment account: %w", err)
+	}
+	if err := domain.CheckPublishAccount(account); err != nil {
+		return nil, err
+	}
+
+	event, err := p.Events.GetEventByID(ctx, in.EventID, sellerID)
+	if errors.Is(err, sql.ErrNoRows) || errors.Is(err, domain.ErrEventNotFound) {
+		event, err = nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("reading transfer event: %w", err)
+	}
+	now := p.Now()
+	ticket, err := domain.CheckPublishEvent(event, in, now)
+	if err != nil {
+		return nil, err
+	}
+
+	fee := domain.TransferServiceFee(in.Price, p.Rules.ServiceFeePercent)
+	transfer := &domain.Transfer{
+		ID:              uuid.New().String(),
+		EventID:         event.ID,
+		SellerID:        sellerID,
+		Status:          domain.TransferStatusAvailable,
+		PriceAgreed:     in.Price,
+		CreatedAt:       now,
+		UpdatedAt:       now,
+		Currency:        &ticket.Currency,
+		FaceValue:       &ticket.FaceValue,
+		TicketTierName:  &ticket.TierName,
+		ServiceFee:      &fee,
+		DeliveryMethod:  &in.DeliveryMethod,
+		Ticketera:       &in.Ticketera,
+		ProofFileKey:    &in.ProofFileKey,
+		SellerAccountID: &account.ID,
+	}
+	created, err := s.transferRepo.CreatePublished(ctx, transfer, p.Rules.MaxOpenPerEvent)
+	if err != nil {
+		return nil, fmt.Errorf("saving transfer: %w", err)
+	}
+	if !created {
+		return nil, domain.PublishLimitError()
+	}
 	return transfer, nil
 }
 

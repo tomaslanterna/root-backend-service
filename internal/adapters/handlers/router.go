@@ -339,7 +339,10 @@ func NewRouter(cfg RouterConfig) http.Handler {
 			r.Group(func(r chi.Router) {
 				r.Use(requireTransfersAccess(cfg.ViewerAccess))
 				r.Get("/transfers", cfg.TransferHandler.GetTransfers)
-				r.Post("/transfers", cfg.TransferHandler.CreateTransfer)
+				// Publicar pide la identidad verificada; las demás reglas (cuenta de Mercado Pago, tanda, precio) las
+				// valida el servicio.
+				r.With(RequireKyc(cfg.ViewerAccess)).Post("/transfers", cfg.TransferHandler.CreateTransfer)
+				r.With(RequireKyc(cfg.ViewerAccess)).Post("/transfers/proofs", cfg.TransferHandler.UploadProof)
 				r.Get("/transfers/{id}", cfg.TransferHandler.GetTransfer)
 				r.Post("/transfers/{id}/start-deal", cfg.TransferHandler.StartDeal)
 				r.Post("/transfers/{id}/pay", cfg.TransferHandler.PayTransfer)

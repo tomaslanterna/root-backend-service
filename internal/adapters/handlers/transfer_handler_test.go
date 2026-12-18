@@ -18,9 +18,10 @@ import (
 
 type fakeTransferService struct {
 	createCalls []struct {
-		eventID, sellerID string
-		price             float64
+		sellerID string
+		input    domain.PublishTransferInput
 	}
+	createErr     error
 	listStatus    *string
 	listViewer    string
 	startDealErr  error
@@ -34,12 +35,15 @@ type fakeTransferService struct {
 	webhookErr    error
 }
 
-func (f *fakeTransferService) CreateTransfer(_ context.Context, eventID, sellerID string, price float64) (*domain.Transfer, error) {
+func (f *fakeTransferService) PublishTransfer(_ context.Context, sellerID string, in domain.PublishTransferInput) (*domain.Transfer, error) {
 	f.createCalls = append(f.createCalls, struct {
-		eventID, sellerID string
-		price             float64
-	}{eventID, sellerID, price})
-	return &domain.Transfer{ID: "t1", EventID: eventID, SellerID: sellerID, PriceAgreed: price, Status: domain.TransferStatusAvailable}, nil
+		sellerID string
+		input    domain.PublishTransferInput
+	}{sellerID, in})
+	if f.createErr != nil {
+		return nil, f.createErr
+	}
+	return &domain.Transfer{ID: "t1", EventID: in.EventID, SellerID: sellerID, PriceAgreed: in.Price, Status: domain.TransferStatusAvailable}, nil
 }
 
 func (f *fakeTransferService) GetTransfer(_ context.Context, transferID, userID string) (*domain.Transfer, error) {
@@ -91,12 +95,13 @@ func TestTransferHandlerCreateUsesSessionUserAsSeller(t *testing.T) {
 	svc := &fakeTransferService{}
 	rec := httptest.NewRecorder()
 	NewTransferHandler(svc).CreateTransfer(rec, transferRequest(http.MethodPost, "/v1/transfers",
-		`{"event_id":"e1","price":1200,"seller_id":"someone-else"}`, "seller-1", ""))
+		`{"event_id":"e1","price":1200,"ticket_tier_name":"General","ticketera":"redtickets","delivery_method":"nominal","proof_file_key":"k","seller_id":"someone-else"}`, "seller-1", ""))
 
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
 	}
-	if len(svc.createCalls) != 1 || svc.createCalls[0].sellerID != "seller-1" || svc.createCalls[0].eventID != "e1" || svc.createCalls[0].price != 1200 {
+	want := domain.PublishTransferInput{EventID: "e1", TicketTierName: "General", Price: 1200, Ticketera: "redtickets", DeliveryMethod: "nominal", ProofFileKey: "k"}
+	if len(svc.createCalls) != 1 || svc.createCalls[0].sellerID != "seller-1" || svc.createCalls[0].input != want {
 		t.Fatalf("CreateTransfer recibió %+v", svc.createCalls)
 	}
 }

@@ -383,7 +383,11 @@ func main() {
 	postService := coreServices.NewPostService(postRepo, communityRepo, notificationService)
 
 	chatService := coreServices.NewChatService(chatRepo, messageRepo)
-	transferService := coreServices.NewTransferService(transferRepo, chatRepo, messageRepo, notificationService)
+	transferService := coreServices.NewTransferServiceWithPublishing(coreServices.TransferPublishing{
+		Events:   eventRepo,
+		Accounts: postgres.NewPaymentAccountRepository(db),
+		Rules:    coreServices.TransferPublishRulesFromEnv(),
+	}, transferRepo, chatRepo, messageRepo, notificationService)
 	surveyService := survey.NewSurveyService(surveyRepo)
 	communityService := community.NewCommunityService(communityRepo)
 	community.UseModerator(communityService, contentModerator)
@@ -435,7 +439,7 @@ func main() {
 	}
 	chatRealtime.SetCommunityRepository(communityRepo)
 	defer chatRealtime.Close()
-	transferHandler := handlers.NewTransferHandler(transferService)
+	transferHandler := handlers.NewTransferHandler(transferService).WithStorage(s3Service)
 	paymentAccountHandler := handlers.NewPaymentAccountHandler(newPaymentAccountService(db), os.Getenv("FRONTEND_URL"))
 	surveyHandler := handlers.NewSurveyHandler(surveyService, eventService)
 	badgeHandler := handlers.NewBadgeHandler(coreServices.NewBadgeService(badgeRepo))

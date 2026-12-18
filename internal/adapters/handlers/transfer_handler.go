@@ -1,23 +1,29 @@
 package handlers
 
 import (
+	"bytes"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"io"
 	"log"
 	"net/http"
 	"os"
 	"regexp"
-	"strings"
 	"root-backend-service/internal/core/domain"
 	"root-backend-service/internal/core/ports"
+	"root-backend-service/internal/services/s3"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 )
 
 type TransferHandler struct {
 	transferService ports.TransferService
+	storage         s3.S3Service
 }
 
 func NewTransferHandler(transferService ports.TransferService) *TransferHandler {
@@ -26,31 +32,128 @@ func NewTransferHandler(transferService ports.TransferService) *TransferHandler 
 	}
 }
 
-type CreateTransferRequest struct {
-	EventID string  `json:"event_id"`
-	Price   float64 `json:"price"`
+// WithStorage habilita la subida de comprobantes (POST /v1/transfers/proofs).
+func (h *TransferHandler) WithStorage(storage s3.S3Service) *TransferHandler {
+	h.storage = storage
+	return h
 }
 
+// CreateTransfer publica una entrada (POST /v1/transfers). El cuerpo es domain.PublishTransferInput; el vendedor sale
+// de la sesión. Los rechazos van como {"status","message","code"} con el código de domain/transfer_publish.go.
 func (h *TransferHandler) CreateTransfer(w http.ResponseWriter, r *http.Request) {
-	currentUserID, ok := authenticatedUser(w, r)
+	sellerID, ok := apiUser(w, r)
 	if !ok {
 		return
 	}
-
-	var req CreateTransferRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		respondWithError(w, http.StatusBadRequest, "Invalid request payload")
+	var req domain.PublishTransferInput
+	if !decodeAPIBody(w, r, &req, false) {
 		return
 	}
-
-	// currentUserID acts as the Seller
-	transfer, err := h.transferService.CreateTransfer(r.Context(), req.EventID, currentUserID, req.Price)
+	transfer, err := h.transferService.PublishTransfer(r.Context(), sellerID, req)
 	if err != nil {
-		respondTransferError(w, err)
+		writePublishTransferError(w, err)
 		return
 	}
-
 	respondWithJSON(w, http.StatusCreated, transfer)
+}
+
+// writePublishTransferError: los rechazos de las reglas con su código; el resto como antes.
+func writePublishTransferError(w http.ResponseWriter, err error) {
+	var publishErr *domain.TransferPublishError
+	if !errors.As(err, &publishErr) {
+		if errors.Is(err, domain.ErrPaymentsNotConfigured) {
+			log.Printf("transfers: %v", err)
+			respondWithAPIError(w, http.StatusServiceUnavailable, "payments_unavailable", "Las ventas todavía no están disponibles")
+			return
+		}
+		log.Printf("transfers publish: %v", err)
+		respondWithAPIError(w, http.StatusInternalServerError, "internal_error", "No se pudo publicar la entrada")
+		return
+	}
+	status := http.StatusUnprocessableEntity
+	switch publishErr.Code {
+	case domain.PublishErrInvalidRequest, domain.PublishErrProofRequired:
+		status = http.StatusBadRequest
+	case domain.PublishErrPaymentAccount, domain.PublishErrPaymentReconnect, domain.PublishErrPaymentCountry:
+		status = http.StatusConflict
+	case domain.PublishErrEventNotFound:
+		status = http.StatusNotFound
+	case domain.PublishErrLimitReached:
+		status = http.StatusTooManyRequests
+	}
+	respondWithAPIError(w, status, publishErr.Code, publishErr.Message)
+}
+
+// maxTransferProofBytes: el comprobante es una foto (la web la pasa a JPEG) o un PDF de la ticketera.
+const maxTransferProofBytes = 10 << 20
+
+// UploadProof guarda el comprobante de compra en la carpeta privada del vendedor y devuelve su clave
+// (POST /v1/transfers/proofs, multipart con "file"). La clave se manda después en proof_file_key al publicar.
+func (h *TransferHandler) UploadProof(w http.ResponseWriter, r *http.Request) {
+	sellerID, ok := apiUser(w, r)
+	if !ok {
+		return
+	}
+	if h.storage == nil {
+		respondWithAPIError(w, http.StatusServiceUnavailable, "unavailable", "No se pueden subir archivos ahora")
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxTransferProofBytes+(1<<20))
+	if err := r.ParseMultipartForm(maxTransferProofBytes); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			respondWithAPIError(w, http.StatusRequestEntityTooLarge, "file_too_large", "El archivo pesa más de 10 MB")
+			return
+		}
+		respondWithAPIError(w, http.StatusBadRequest, "invalid_request", "Adjuntá el comprobante")
+		return
+	}
+	file, _, err := r.FormFile("file")
+	if err != nil {
+		respondWithAPIError(w, http.StatusBadRequest, "invalid_request", "Adjuntá el comprobante")
+		return
+	}
+	defer file.Close()
+	data, contentType, ext, err := readProofUpload(file)
+	if err != nil {
+		status, msg := imageUploadErrorStatus(err)
+		if errors.Is(err, errImageUnsupported) {
+			msg = "Formato no soportado: usá una foto (JPG, PNG o WebP) o un PDF"
+		}
+		respondWithAPIError(w, status, "invalid_file", msg)
+		return
+	}
+	key := domain.TransferProofPrefix(sellerID) + uuid.New().String() + "." + ext
+	if _, err := h.storage.UploadToS3(r.Context(), bytes.NewReader(data), key, contentType); err != nil {
+		log.Printf("transfers proof upload: %v", err)
+		respondWithAPIError(w, http.StatusInternalServerError, "internal_error", "No se pudo subir el comprobante")
+		return
+	}
+	respondWithJSON(w, http.StatusCreated, map[string]string{"proof_file_key": key})
+}
+
+// readProofUpload acepta las mismas imágenes que el resto de las subidas o un PDF (el tipo se decide por el
+// contenido, no por lo que dice el cliente).
+func readProofUpload(file io.Reader) ([]byte, string, string, error) {
+	data, err := io.ReadAll(io.LimitReader(file, maxTransferProofBytes+1))
+	if err != nil {
+		return nil, "", "", err
+	}
+	if len(data) == 0 {
+		return nil, "", "", errImageEmpty
+	}
+	if len(data) > maxTransferProofBytes {
+		return nil, "", "", errImageTooLarge
+	}
+	contentType := http.DetectContentType(data)
+	if contentType == "application/pdf" {
+		return data, contentType, "pdf", nil
+	}
+	ext, ok := imageExtensions[contentType]
+	if !ok {
+		return nil, "", "", errImageUnsupported
+	}
+	return data, contentType, ext, nil
 }
 
 func (h *TransferHandler) GetTransfers(w http.ResponseWriter, r *http.Request) {

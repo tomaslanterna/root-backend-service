@@ -18,17 +18,46 @@ func NewTransferRepository(db *sql.DB) ports.TransferRepository {
 	return &transferRepository{db: db}
 }
 
-func (r *transferRepository) CreateTransfer(ctx context.Context, transfer *domain.Transfer) error {
-	query := `
-		INSERT INTO transfers (id, event_id, seller_id, buyer_id, chat_id, ticket_file_url, status, price_agreed, created_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-	`
-	_, err := r.db.ExecContext(ctx, query,
-		transfer.ID, transfer.EventID, transfer.SellerID, transfer.BuyerID,
-		transfer.ChatID, transfer.TicketFileURL, transfer.Status, transfer.PriceAgreed,
-		transfer.CreatedAt, transfer.UpdatedAt,
-	)
-	return err
+// CreatePublished guarda la transferencia si el vendedor no llegó al tope de transferencias sin cerrar en el evento.
+// El lock de la transacción (por vendedor y evento) hace que dos publicaciones a la vez se cuenten una después de la
+// otra.
+func (r *transferRepository) CreatePublished(ctx context.Context, t *domain.Transfer, maxOpen int) (bool, error) {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('transfer_publish:' || $1 || ':' || $2, 0))`,
+		t.SellerID, t.EventID); err != nil {
+		return false, err
+	}
+	if maxOpen > 0 {
+		closed := make([]string, len(domain.ClosedTransferStatuses))
+		for i, status := range domain.ClosedTransferStatuses {
+			closed[i] = string(status)
+		}
+		var open int
+		if err := tx.QueryRowContext(ctx, `
+			SELECT COUNT(*) FROM transfers
+			WHERE seller_id = $1 AND event_id = $2 AND status <> ALL($3::text[])`,
+			t.SellerID, t.EventID, pq.Array(closed)).Scan(&open); err != nil {
+			return false, err
+		}
+		if open >= maxOpen {
+			return false, nil
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO transfers (id, event_id, seller_id, status, price_agreed, created_at, updated_at,
+			currency, face_value, ticket_tier_name, service_fee, delivery_method, ticketera, proof_file_key, seller_account_id)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
+		t.ID, t.EventID, t.SellerID, t.Status, t.PriceAgreed, t.CreatedAt, t.UpdatedAt,
+		t.Currency, t.FaceValue, t.TicketTierName, t.ServiceFee, t.DeliveryMethod, t.Ticketera, t.ProofFileKey, t.SellerAccountID,
+	); err != nil {
+		return false, err
+	}
+	return true, tx.Commit()
 }
 
 func (r *transferRepository) GetTransferByID(ctx context.Context, id string) (*domain.Transfer, error) {

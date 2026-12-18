@@ -57,7 +57,8 @@ type ChatService interface {
 }
 
 type TransferService interface {
-	CreateTransfer(ctx context.Context, eventID, sellerID string, price float64) (*domain.Transfer, error)
+	// PublishTransfer publica una entrada con las reglas de domain/transfer_publish.go (KYC lo valida el router).
+	PublishTransfer(ctx context.Context, sellerID string, input domain.PublishTransferInput) (*domain.Transfer, error)
 	GetTransfer(ctx context.Context, transferID, currentUserID string) (*domain.Transfer, error)
 	UpdateTransferStatus(ctx context.Context, transferID, currentUserID string, status domain.TransferStatus, ticketURL *string) error
 	StartDeal(ctx context.Context, transferID, buyerID string) error

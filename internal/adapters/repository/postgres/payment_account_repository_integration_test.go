@@ -20,56 +20,12 @@ import (
 //
 //	PAYMENTS_TEST_DATABASE_URL=postgres://... go test ./internal/adapters/repository/postgres -run TestPaymentAccountPostgres -v
 func TestPaymentAccountPostgresIntegration(t *testing.T) {
-	dsn := os.Getenv("PAYMENTS_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("set PAYMENTS_TEST_DATABASE_URL to run the PostgreSQL integration")
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	admin, err := sql.Open("postgres", dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer admin.Close()
-	schema := "payments_" + strings.ReplaceAll(uuid.NewString(), "-", "")
-	if _, err := admin.ExecContext(ctx, `CREATE SCHEMA `+pq.QuoteIdentifier(schema)); err != nil {
-		t.Fatal(err)
-	}
-	defer admin.Exec(`DROP SCHEMA ` + pq.QuoteIdentifier(schema) + ` CASCADE`)
-	parsed, err := url.Parse(dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	params := parsed.Query()
-	params.Set("options", "-c search_path="+schema)
-	parsed.RawQuery = params.Encode()
-	db, err := sql.Open("postgres", parsed.String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	var active string
-	if err := db.QueryRowContext(ctx, `SELECT current_schema()`).Scan(&active); err != nil || active != schema {
-		t.Fatalf("refusing writes: expected isolated schema %s, got %s (%v)", schema, active, err)
-	}
-
-	migration, err := os.ReadFile("migrations/sql/00015_transferencias_mercado_pago.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	up := strings.SplitN(strings.SplitN(string(migration), "-- +goose Up", 2)[1], "-- +goose Down", 2)[0]
+	db := openPaymentsTestSchema(t, ctx)
 	seller, other := uuid.NewString(), uuid.NewString()
-	for _, stmt := range []string{
-		`CREATE TABLE users (id UUID PRIMARY KEY)`,
-		`CREATE TABLE transfers (id VARCHAR PRIMARY KEY, event_id VARCHAR NOT NULL, seller_id VARCHAR NOT NULL, buyer_id VARCHAR,
-			chat_id VARCHAR, ticket_file_url TEXT, status VARCHAR NOT NULL, price_agreed NUMERIC NOT NULL,
-			created_at TIMESTAMP NOT NULL DEFAULT now(), updated_at TIMESTAMP NOT NULL DEFAULT now())`,
-		up,
-		`INSERT INTO users (id) VALUES ('` + seller + `'), ('` + other + `')`,
-	} {
-		if _, err := db.ExecContext(ctx, stmt); err != nil {
-			t.Fatalf("%s: %v", stmt, err)
-		}
+	if _, err := db.ExecContext(ctx, `INSERT INTO users (id) VALUES ($1), ($2)`, seller, other); err != nil {
+		t.Fatal(err)
 	}
 
 	repo := NewPaymentAccountRepository(db)
@@ -145,4 +101,58 @@ func TestPaymentAccountPostgresIntegration(t *testing.T) {
 	if _, err := repo.GetByUser(ctx, seller, domain.PaymentProviderMercadoPago); !errors.Is(err, domain.ErrPaymentAccountNotFound) {
 		t.Fatalf("la fila revocada vieja se libera: %v", err)
 	}
+}
+
+// openPaymentsTestSchema abre PAYMENTS_TEST_DATABASE_URL en un esquema aleatorio (se borra al terminar el test) con
+// users, la tabla transfers vieja y la migración 00015. Sin la variable, el test se saltea.
+func openPaymentsTestSchema(t *testing.T, ctx context.Context) *sql.DB {
+	t.Helper()
+	dsn := os.Getenv("PAYMENTS_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("set PAYMENTS_TEST_DATABASE_URL to run the PostgreSQL integration")
+	}
+	admin, err := sql.Open("postgres", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { admin.Close() })
+	schema := "payments_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	if _, err := admin.ExecContext(ctx, `CREATE SCHEMA `+pq.QuoteIdentifier(schema)); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { admin.Exec(`DROP SCHEMA ` + pq.QuoteIdentifier(schema) + ` CASCADE`) })
+	parsed, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	params := parsed.Query()
+	params.Set("options", "-c search_path="+schema)
+	parsed.RawQuery = params.Encode()
+	db, err := sql.Open("postgres", parsed.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	var active string
+	if err := db.QueryRowContext(ctx, `SELECT current_schema()`).Scan(&active); err != nil || active != schema {
+		t.Fatalf("refusing writes: expected isolated schema %s, got %s (%v)", schema, active, err)
+	}
+
+	migration, err := os.ReadFile("migrations/sql/00015_transferencias_mercado_pago.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	up := strings.SplitN(strings.SplitN(string(migration), "-- +goose Up", 2)[1], "-- +goose Down", 2)[0]
+	for _, stmt := range []string{
+		`CREATE TABLE users (id UUID PRIMARY KEY)`,
+		`CREATE TABLE transfers (id VARCHAR PRIMARY KEY, event_id VARCHAR NOT NULL, seller_id VARCHAR NOT NULL, buyer_id VARCHAR,
+			chat_id VARCHAR, ticket_file_url TEXT, status VARCHAR NOT NULL, price_agreed NUMERIC NOT NULL,
+			created_at TIMESTAMP NOT NULL DEFAULT now(), updated_at TIMESTAMP NOT NULL DEFAULT now())`,
+		up,
+	} {
+		if _, err := db.ExecContext(ctx, stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	return db
 }

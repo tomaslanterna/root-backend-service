@@ -13,9 +13,9 @@ type statusTransferRepo struct {
 	updates   int
 }
 
-func (f *statusTransferRepo) CreateTransfer(_ context.Context, t *domain.Transfer) error {
+func (f *statusTransferRepo) CreatePublished(_ context.Context, t *domain.Transfer, _ int) (bool, error) {
 	f.transfers[t.ID] = t
-	return nil
+	return true, nil
 }
 
 func (f *statusTransferRepo) GetTransferByID(_ context.Context, id string) (*domain.Transfer, error) {
@@ -116,16 +116,6 @@ func TestGetTransfersHidesTicketFromOthers(t *testing.T) {
 	list, _ = svc.GetTransfers(context.Background(), nil, "seller")
 	if list[0].TicketFileURL == nil {
 		t.Fatalf("seller should see own ticket url")
-	}
-}
-
-func TestCreateTransferValidates(t *testing.T) {
-	_, svc := newStatusTransferFixture(domain.TransferStatusAvailable)
-	if _, err := svc.CreateTransfer(context.Background(), "00000000-0000-0000-0000-000000000001", "seller", 0); !errors.Is(err, domain.ErrTransferInvalidInput) {
-		t.Fatalf("price 0 accepted: %v", err)
-	}
-	if _, err := svc.CreateTransfer(context.Background(), "nope", "seller", 10); !errors.Is(err, domain.ErrTransferInvalidInput) {
-		t.Fatalf("bad event id accepted: %v", err)
 	}
 }
 

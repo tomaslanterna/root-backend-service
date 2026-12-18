@@ -108,6 +108,11 @@ func TransferStatusChangeAllowed(current TransferStatus, isSeller bool, to Trans
 	return false
 }
 
+// ClosedTransferStatuses son los estados finales (ver TransferIsClosed).
+var ClosedTransferStatuses = []TransferStatus{
+	TransferStatusCompleted, TransferStatusRefunded, TransferStatusChargeback, TransferStatusCancelled,
+}
+
 // TransferIsClosed: la transferencia terminó y no cambia más (salvo un contracargo que avise Mercado Pago).
 func TransferIsClosed(status TransferStatus) bool {
 	switch status {
