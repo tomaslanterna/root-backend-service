@@ -32,16 +32,8 @@ func (r *transferRepository) CreateTransfer(ctx context.Context, transfer *domai
 }
 
 func (r *transferRepository) GetTransferByID(ctx context.Context, id string) (*domain.Transfer, error) {
-	query := `
-		SELECT id, event_id, seller_id, buyer_id, chat_id, ticket_file_url, status, price_agreed, created_at, updated_at
-		FROM transfers
-		WHERE id = $1
-	`
-	var t domain.Transfer
-	err := r.db.QueryRowContext(ctx, query, id).Scan(
-		&t.ID, &t.EventID, &t.SellerID, &t.BuyerID, &t.ChatID,
-		&t.TicketFileURL, &t.Status, &t.PriceAgreed, &t.CreatedAt, &t.UpdatedAt,
-	)
+	query := `SELECT ` + transferColumns + ` FROM transfers WHERE id = $1`
+	t, err := scanTransfer(r.db.QueryRowContext(ctx, query, id))
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, domain.ErrTransferNotFound
@@ -49,6 +41,27 @@ func (r *transferRepository) GetTransferByID(ctx context.Context, id string) (*d
 		return nil, err
 	}
 	return &t, nil
+}
+
+// transferColumns son las columnas que lee scanTransfer, en ese orden. Las del cobro con split (migración 00015)
+// vienen NULL en las transferencias viejas.
+const transferColumns = `id, event_id, seller_id, buyer_id, chat_id, ticket_file_url, status, price_agreed, created_at, updated_at,
+	currency, face_value, ticket_tier_name, service_fee, marketplace_fee, delivery_method, ticketera, proof_file_key,
+	reserved_until, delivery_due_at, auto_complete_at, seller_account_id`
+
+type rowScanner interface {
+	Scan(dest ...interface{}) error
+}
+
+func scanTransfer(row rowScanner) (domain.Transfer, error) {
+	var t domain.Transfer
+	err := row.Scan(
+		&t.ID, &t.EventID, &t.SellerID, &t.BuyerID, &t.ChatID,
+		&t.TicketFileURL, &t.Status, &t.PriceAgreed, &t.CreatedAt, &t.UpdatedAt,
+		&t.Currency, &t.FaceValue, &t.TicketTierName, &t.ServiceFee, &t.MarketplaceFee, &t.DeliveryMethod, &t.Ticketera,
+		&t.ProofFileKey, &t.ReservedUntil, &t.DeliveryDueAt, &t.AutoCompleteAt, &t.SellerAccountID,
+	)
+	return t, err
 }
 
 // UpdateStatus cambia el estado solo si la transferencia sigue en uno de los estados `from` (UPDATE condicional:
@@ -98,7 +111,7 @@ func (r *transferRepository) UpdateStartDeal(ctx context.Context, transferID, bu
 // Las de otras personas que ya están en trato no se muestran: tienen el chat, el comprador y el link a la entrada.
 func (r *transferRepository) GetTransfers(ctx context.Context, status *string, viewerID string) ([]domain.Transfer, error) {
 	query := `
-		SELECT id, event_id, seller_id, buyer_id, chat_id, ticket_file_url, status, price_agreed, created_at, updated_at
+		SELECT ` + transferColumns + `
 		FROM transfers
 		WHERE (status::text = 'AVAILABLE' OR seller_id::text = $1 OR buyer_id::text = $1)
 	`
@@ -117,11 +130,7 @@ func (r *transferRepository) GetTransfers(ctx context.Context, status *string, v
 
 	transfers := make([]domain.Transfer, 0)
 	for rows.Next() {
-		var t domain.Transfer
-		err := rows.Scan(
-			&t.ID, &t.EventID, &t.SellerID, &t.BuyerID, &t.ChatID,
-			&t.TicketFileURL, &t.Status, &t.PriceAgreed, &t.CreatedAt, &t.UpdatedAt,
-		)
+		t, err := scanTransfer(rows)
 		if err != nil {
 			return nil, err
 		}

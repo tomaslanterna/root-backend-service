@@ -377,7 +377,7 @@ func TestUpdateTransferStatusRejectsStrangers(t *testing.T) {
 
 func TestUpdateTransferStatusPostsSystemMessageAndNotifiesTheOtherSide(t *testing.T) {
 	f := newTransferFixture(&domain.Transfer{ID: "t1", EventID: "e1", SellerID: "seller", BuyerID: strPtr("buyer"), ChatID: strPtr("chat-1"),
-		Status: domain.TransferStatusNegotiating})
+		Status: domain.TransferStatusPaid})
 	ticket := "https://example.com/ticket.pdf"
 	if err := f.service().UpdateTransferStatus(context.Background(), "t1", "seller", domain.TransferStatusTicketSent, &ticket); err != nil {
 		t.Fatalf("UpdateTransferStatus: %v", err)
@@ -414,7 +414,7 @@ func TestUpdateTransferStatusSystemMessagesPerStatus(t *testing.T) {
 		to      domain.TransferStatus
 		message string
 	}{
-		{"vendedor envía la entrada", domain.TransferStatusNegotiating, "seller", domain.TransferStatusTicketSent, "TICKET_SENT"},
+		{"vendedor envía la entrada", domain.TransferStatusPaid, "seller", domain.TransferStatusTicketSent, "TICKET_SENT"},
 		{"comprador confirma", domain.TransferStatusTicketSent, "buyer", domain.TransferStatusCompleted, "COMPLETED"},
 		{"comprador reclama", domain.TransferStatusTicketSent, "buyer", domain.TransferStatusDisputed, "DISPUTED"},
 		{"comprador cancela antes de pagar", domain.TransferStatusNegotiating, "buyer", domain.TransferStatusCancelled, "CANCELLED"},
@@ -591,7 +591,7 @@ func TestCreatePaymentPreferenceReturnsErrorWhenMercadoPagoFails(t *testing.T) {
 	stubMercadoPago(t, func(*http.Request) (*http.Response, error) {
 		return jsonResponse(http.StatusBadRequest, `{"message":"invalid"}`), nil
 	})
-	f := newTransferFixture(&domain.Transfer{ID: "t1", SellerID: "seller", BuyerID: strPtr("buyer"), Status: domain.TransferStatusTicketSent})
+	f := newTransferFixture(&domain.Transfer{ID: "t1", SellerID: "seller", BuyerID: strPtr("buyer"), Status: domain.TransferStatusNegotiating})
 	if _, err := f.service().CreatePaymentPreference(context.Background(), "t1", "buyer"); err == nil {
 		t.Fatal("se esperaba error")
 	}

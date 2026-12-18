@@ -223,7 +223,8 @@ func (s *transferService) CreatePaymentPreference(ctx context.Context, transferI
 	if transfer.BuyerID == nil || *transfer.BuyerID != buyerID {
 		return "", fmt.Errorf("%w: user is not the buyer of this transfer", domain.ErrTransferForbidden)
 	}
-	if transfer.Status != domain.TransferStatusNegotiating && transfer.Status != domain.TransferStatusTicketSent {
+	// Se paga con la transferencia reservada para quien compra; la entrada se entrega después del pago.
+	if transfer.Status != domain.TransferStatusNegotiating && transfer.Status != domain.TransferStatusReserved {
 		return "", fmt.Errorf("%w: transfer is not in a valid status to pay", domain.ErrTransferInvalidTransition)
 	}
 

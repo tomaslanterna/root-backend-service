@@ -18,6 +18,7 @@ espera y después no encuentra nada pendiente.
 | 10 | `sql/00010_buscar_a_la_crew.sql` | "Buscar a la crew": `crew_finder_locations` (última ubicación que comparte cada integrante) y `crew_finder_uwb_tokens` (tokens de Nearby Interaction entre pares). |
 | 11 | `sql/00011_compartir_en_fiestas.sql` | "Compartir en las fiestas": `crew_finder_auto_share` (quién comparte su ubicación con cada crew al abrir la app durante una fiesta con "voy"). |
 | 12 | `sql/00012_links_de_rrpp.sql` | Links de RRPP: `rrpp_event_referrals` (qué RRPP trajo cada "voy"; gana el primero) y `rrpp_signup_referrals` (qué RRPP trajo cada cuenta nueva). |
+| 15 | `sql/00015_transferencias_mercado_pago.sql` | Reventa con Mercado Pago Split: estados y columnas nuevas en `transfers` (moneda, precio original, cargos, plazos), `payment_accounts` (cuenta de Mercado Pago de cada vendedor, tokens cifrados), `payments`, `refunds`, `payment_webhook_events` y `transfer_disputes`. Solo agrega. |
 
 Las tablas base (`users`, `events`, `squads`, `chats`, `messages`, `posts`, `communities`, …) se crearon
 a mano antes de que el esquema viviera en el código, así que el baseline asume que existen. Para poder
