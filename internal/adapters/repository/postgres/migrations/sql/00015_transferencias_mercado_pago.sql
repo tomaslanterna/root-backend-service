@@ -145,7 +145,7 @@ CREATE TABLE IF NOT EXISTS transfer_disputes (
     resolved_by UUID REFERENCES users(id),
     resolved_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    CONSTRAINT transfer_disputes_resolution_check CHECK ((resolution IS NULL) = (resolved_at IS NULL))
+    CONSTRAINT transfer_disputes_resolved_check CHECK ((resolution IS NULL) = (resolved_at IS NULL))
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS transfer_disputes_open_idx ON transfer_disputes (transfer_id) WHERE resolved_at IS NULL;
