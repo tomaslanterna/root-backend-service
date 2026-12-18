@@ -101,7 +101,7 @@ func (f *finderNotificationsFake) Publish(_ context.Context, input domain.Notifi
 }
 
 func newFinderService(repo *crewFinderRepoFake, notes *finderNotificationsFake, now time.Time) *crewFinderService {
-	return &crewFinderService{repo: repo, notifications: notes, now: func() time.Time { return now }}
+	return &crewFinderService{repo: repo, notifications: notes, nearbySecret: []byte("test-secret"), now: func() time.Time { return now }}
 }
 
 func finderPtr[T any](v T) *T { return &v }
@@ -146,6 +146,47 @@ func TestCrewFinderStateHidesLocationsUntilYouShare(t *testing.T) {
 	}
 	if state.Members[0].Location == nil || state.Members[0].UWBToken == nil {
 		t.Fatal("sharing viewers see locations and tokens")
+	}
+}
+
+func TestCrewFinderNearbyKeysFollowSharing(t *testing.T) {
+	now := time.Date(2026, 12, 18, 3, 0, 0, 0, time.UTC)
+	seen := now.Add(-10 * time.Second)
+	repo := &crewFinderRepoFake{members: []domain.CrewFinderMember{{UserID: finderPeer, LastSeenAt: &seen}, {UserID: finderOther}}}
+	svc := newFinderService(repo, nil, now)
+
+	state, err := svc.State(context.Background(), finderCrew, finderMe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.Nearby != nil || state.Members[0].NearbyKeys != nil {
+		t.Fatalf("without sharing there are no Bluetooth keys: %+v", state)
+	}
+
+	repo.viewerSharing = true
+	state, err = svc.State(context.Background(), finderCrew, finderMe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := domain.CrewFinderNearbyKeys([]byte("test-secret"), finderMe, now)
+	if state.Nearby == nil || len(state.Nearby.Keys) != 2 || state.Nearby.Keys[0] != want[0] {
+		t.Fatalf("your own keys for today and tomorrow: %+v", state.Nearby)
+	}
+	peerKeys := domain.CrewFinderNearbyKeys([]byte("test-secret"), finderPeer, now)
+	if got := state.Members[0].NearbyKeys; len(got) != 2 || got[0] != peerKeys[0] {
+		t.Fatalf("a sharing member's keys: %+v", got)
+	}
+	if state.Members[1].NearbyKeys != nil {
+		t.Fatal("someone who is not sharing has no keys")
+	}
+
+	svc.nearbySecret = nil
+	state, err = svc.State(context.Background(), finderCrew, finderMe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.Nearby != nil || state.Members[0].NearbyKeys != nil {
+		t.Fatal("without a secret the app only uses the backend")
 	}
 }
 

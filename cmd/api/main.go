@@ -18,6 +18,7 @@ import (
 	pushadapter "root-backend-service/internal/adapters/push"
 	"root-backend-service/internal/adapters/repository/postgres"
 	"root-backend-service/internal/adapters/repository/postgres/migrations"
+	"root-backend-service/internal/core/domain"
 	"root-backend-service/internal/core/ports"
 	aiservice "root-backend-service/internal/services/ai"
 	"root-backend-service/internal/services/auth"
@@ -500,7 +501,7 @@ func main() {
 		TestEventHandler: handlers.NewTestEventHandler(coreServices.NewTestEventService(testEventRepo)),
 		EventVisibility:  testEventRepo,
 		// "Buscar a la crew" en la fiesta: ubicación compartida con la crew y tokens UWB (migración 00010).
-		CrewFinderHandler: handlers.NewCrewFinderHandler(coreServices.NewCrewFinderService(postgres.NewCrewFinderRepository(db), notificationService), s3Service),
+		CrewFinderHandler: handlers.NewCrewFinderHandler(coreServices.NewCrewFinderService(postgres.NewCrewFinderRepository(db), notificationService, domain.CrewFinderNearbySecret(os.Getenv("CREW_FINDER_NEARBY_SECRET"), os.Getenv("JWT_SECRET"))), s3Service),
 		// Links de RRPP (?rp=): quién trajo cada "voy" y cada cuenta, panel del RRPP y ranking por evento (migración 00012).
 		RRPPReferralHandler: handlers.NewRRPPReferralHandler(coreServices.NewRRPPReferralService(postgres.NewRRPPReferralRepository(db)), s3Service),
 		// Deadline por pedido: la espera de una conexión del pool termina en 503 en vez de colgar el pedido.
