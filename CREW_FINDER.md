@@ -44,10 +44,14 @@ Respuesta (también de `GET`):
  "members": [{"userId", "name", "username", "avatarUrl", "sharing": true, "live": true,
    "location": {"lat", "lng", "accuracy", "at"} | null,
    "uwbToken": "<base64 que esa persona generó para vos>" | null,
-   "lastSeenAt": "..." | null, "autoShare": false}]}
+   "nearbyKeys": [{"day": "2026-12-18", "key": "<base64, 16 bytes>"}, {"day": "2026-12-19", "key": "..."}],
+   "lastSeenAt": "..." | null, "autoShare": false}],
+ "nearby": {"keys": [{"day": "2026-12-18", "key": "..."}, {"day": "2026-12-19", "key": "..."}]}}
 ```
 
 `live` = mandó algo hace menos de un minuto (tiene la pantalla abierta). Primero quienes comparten, del más reciente.
+`nearby` (tus claves) y `nearbyKeys` (las de cada integrante que comparte) vienen solo si vos compartís: ver
+"Bluetooth directo".
 
 ### `DELETE /v1/crews/{id}/finder` → 204
 
@@ -80,6 +84,30 @@ durante una fiesta con "voy", sin entrar a la pantalla de búsqueda.
   el global sin excepción (`crewFinderAutoSQL`). El `POST` y las reglas de la fiesta no cambian.
 - Esa ubicación cuenta como compartir: se ve 30 min y te deja ver la de los demás (reciprocidad).
 - Nunca en segundo plano ni con permiso "Siempre" (Apple rechazó la app por eso): con la app cerrada no se actualiza.
+
+## Bluetooth directo (dic 2026)
+
+Con la pantalla abierta, dos iPhone de la misma crew se pasan los tokens UWB por Bluetooth, además de por el `PUT`:
+conecta antes (sin esperar el ida y vuelta con el servidor) y sigue andando si en la fiesta se caen los datos. El
+backend solo da las claves; no ve nada de lo que pasa por Bluetooth.
+
+- **Claves:** `domain.CrewFinderNearbyKeys`: `HMAC-SHA256(secreto, "nearby|" + userId en minúsculas + "|" + día UTC)`,
+  primeros 16 bytes, para hoy y mañana (una fiesta que cruza la medianoche UTC sigue andando sin datos). No se
+  guardan. El secreto es `CREW_FINDER_NEARBY_SECRET` o, si no está, uno derivado de `JWT_SECRET`
+  (`domain.CrewFinderNearbySecret`). Cambiar cualquiera de los dos cambia todas las claves (no rompe nada: la app
+  las recibe en cada `PUT`).
+- **Quién recibe qué:** las mismas reglas que los tokens. Tus claves y las de cada integrante que comparte, solo si
+  vos compartís; nunca con un bloqueo.
+- **Protocolo (`RootFinder.swift`, app):** servicio `D2B12E02-D90E-427E-8A76-99D3916C4245`, solo con la app abierta.
+  - Etiqueta: `HMAC-SHA256(clave del día, "root-hello" || ventana)` (16 bytes), ventana = segundos Unix / 300 en 8
+    bytes big endian. Cambia cada 5 min y sin la clave no dice de quién es.
+  - Característica `A28071C6-ED83-4DA6-9BE8-862DB12912EB` (lectura): `0x01 || etiqueta`.
+  - Característica `48434997-D069-482F-B8E3-DA663D36971C` (escritura): `0x01 || etiqueta de quien manda || mac ||
+    token`, con `mac = HMAC-SHA256(clave de quien manda, "root-offer" || etiqueta leída del otro || token)` (16
+    bytes). Va en partes: cada escritura empieza con un byte `1` (primera), `2` (última) o `3` (única).
+  - Quien recibe reconoce la etiqueta con las claves de la crew (ventana actual ± 1), verifica la mac y le pasa el
+    token a la página como si hubiera llegado del backend. Alguien de afuera de la crew no puede mandar un token
+    válido ni saber quién es quién.
 
 ## Código
 

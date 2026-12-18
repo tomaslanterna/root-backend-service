@@ -1,9 +1,13 @@
 package domain
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
 	"errors"
 	"math"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -99,6 +103,9 @@ type CrewFinderMember struct {
 	Location *CrewFinderLocation `json:"location"`
 	// UWBToken: el token que esta persona generó para vos (base64). Con él tu iPhone mide la distancia exacta.
 	UWBToken *string `json:"uwbToken"`
+	// NearbyKeys: con qué claves se identifica esta persona por Bluetooth (ver CrewFinderNearbyKeys). Solo si las dos
+	// comparten.
+	NearbyKeys []CrewFinderNearbyKey `json:"nearbyKeys,omitempty"`
 	// LastSeenAt: último envío desde la pantalla (null si no comparte).
 	LastSeenAt *time.Time `json:"lastSeenAt"`
 	// AutoShare: activó "compartir en las fiestas" en esta crew.
@@ -121,6 +128,59 @@ type CrewFinderState struct {
 	AutoShare bool               `json:"autoShare"`
 	Members   []CrewFinderMember `json:"members"`
 	ServerAt  time.Time          `json:"serverTime"`
+	// Nearby: tus claves para el Bluetooth directo (solo si compartís).
+	Nearby *CrewFinderNearby `json:"nearby,omitempty"`
+}
+
+// Bluetooth directo (dic 2026): con la pantalla abierta, dos iPhone de la misma crew se pasan los tokens UWB por
+// Bluetooth, sin esperar al backend (conecta antes y anda aunque en la fiesta no haya datos). Para reconocerse sin
+// decir quiénes son, cada teléfono anuncia una etiqueta que cambia cada 5 minutos, calculada con una clave propia
+// del día; el backend le da a cada uno su clave y las de la crew que comparte (las mismas reglas que los tokens).
+// Las claves salen de un secreto del servidor: no se guardan.
+
+// CrewFinderNearbyKey es la clave (16 bytes en base64) con la que alguien se identifica por Bluetooth un día (UTC).
+type CrewFinderNearbyKey struct {
+	Day string `json:"day"`
+	Key string `json:"key"`
+}
+
+// CrewFinderNearby: tus claves para el Bluetooth directo.
+type CrewFinderNearby struct {
+	Keys []CrewFinderNearbyKey `json:"keys"`
+}
+
+// CrewFinderNearbyKeyBytes: 16 bytes alcanzan para una clave de HMAC y la respuesta queda chica (va en cada PUT).
+const CrewFinderNearbyKeyBytes = 16
+
+// CrewFinderNearbySecret: el secreto de las claves. CREW_FINDER_NEARBY_SECRET si está; si no, uno derivado de
+// JWT_SECRET (con otra etiqueta, así una clave nunca sirve para firmar sesiones). nil si no hay ninguno.
+func CrewFinderNearbySecret(explicit, jwtSecret string) []byte {
+	if explicit = strings.TrimSpace(explicit); explicit != "" {
+		return []byte(explicit)
+	}
+	if jwtSecret == "" {
+		return nil
+	}
+	mac := hmac.New(sha256.New, []byte(jwtSecret))
+	mac.Write([]byte("root.crew-finder.nearby.v1"))
+	return mac.Sum(nil)
+}
+
+// CrewFinderNearbyKeys: las claves de userID para hoy y mañana (UTC). Mañana también, así una fiesta que cruza la
+// medianoche UTC (21 h en Uruguay) sigue andando aunque el teléfono se quede sin datos.
+func CrewFinderNearbyKeys(secret []byte, userID string, now time.Time) []CrewFinderNearbyKey {
+	if len(secret) == 0 {
+		return nil
+	}
+	day := now.UTC()
+	keys := make([]CrewFinderNearbyKey, 0, 2)
+	for i := 0; i < 2; i++ {
+		d := day.AddDate(0, 0, i).Format("2006-01-02")
+		mac := hmac.New(sha256.New, secret)
+		mac.Write([]byte("nearby|" + strings.ToLower(userID) + "|" + d))
+		keys = append(keys, CrewFinderNearbyKey{Day: d, Key: base64.StdEncoding.EncodeToString(mac.Sum(nil)[:CrewFinderNearbyKeyBytes])})
+	}
+	return keys
 }
 
 // CrewFinderLiveWindow: alguien que mandó algo hace menos que esto tiene la pantalla abierta.

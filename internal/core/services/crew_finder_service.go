@@ -18,11 +18,14 @@ import (
 type crewFinderService struct {
 	repo          ports.CrewFinderRepository
 	notifications ports.NotificationPublisher
-	now           func() time.Time
+	// nearbySecret: de dónde salen las claves del Bluetooth directo (domain.CrewFinderNearbySecret). Sin él no se
+	// mandan claves y la app pasa los tokens solo por el backend.
+	nearbySecret []byte
+	now          func() time.Time
 }
 
-func NewCrewFinderService(repo ports.CrewFinderRepository, notifications ports.NotificationPublisher) ports.CrewFinderService {
-	return &crewFinderService{repo: repo, notifications: notifications, now: time.Now}
+func NewCrewFinderService(repo ports.CrewFinderRepository, notifications ports.NotificationPublisher, nearbySecret []byte) ports.CrewFinderService {
+	return &crewFinderService{repo: repo, notifications: notifications, nearbySecret: nearbySecret, now: time.Now}
 }
 
 func validFinderIDs(ids ...string) bool {
@@ -50,13 +53,24 @@ func (s *crewFinderService) State(ctx context.Context, crewID, userID string) (*
 		m := &members[i]
 		m.Sharing = m.LastSeenAt != nil
 		m.Live = m.LastSeenAt != nil && now.Sub(*m.LastSeenAt) < domain.CrewFinderLiveWindow
-		// Reciprocidad: sin compartir la tuya no ves la de nadie (ni los tokens, que también dicen que está cerca).
+		// Reciprocidad: sin compartir la tuya no ves la de nadie (ni los tokens, que también dicen que está cerca, ni las
+		// claves para reconocerlo por Bluetooth).
 		if !viewer.Sharing {
 			m.Location = nil
 			m.UWBToken = nil
+			continue
+		}
+		if m.Sharing {
+			m.NearbyKeys = domain.CrewFinderNearbyKeys(s.nearbySecret, m.UserID, now)
 		}
 	}
-	return &domain.CrewFinderState{CrewID: crewID, Sharing: viewer.Sharing, AutoShare: viewer.AutoShare, Members: members, ServerAt: now.UTC()}, nil
+	state := &domain.CrewFinderState{CrewID: crewID, Sharing: viewer.Sharing, AutoShare: viewer.AutoShare, Members: members, ServerAt: now.UTC()}
+	if viewer.Sharing {
+		if keys := domain.CrewFinderNearbyKeys(s.nearbySecret, userID, now); keys != nil {
+			state.Nearby = &domain.CrewFinderNearby{Keys: keys}
+		}
+	}
+	return state, nil
 }
 
 func (s *crewFinderService) Share(ctx context.Context, crewID, userID string, req ports.CrewFinderShareRequest) (*domain.CrewFinderState, error) {

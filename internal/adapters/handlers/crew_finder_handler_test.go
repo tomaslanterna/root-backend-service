@@ -89,7 +89,7 @@ func (s *crewFinderRepoStub) PingTarget(_ context.Context, crewID, actorID, targ
 }
 
 func crewFinderRouter(repo *crewFinderRepoStub) http.Handler {
-	return NewRouter(RouterConfig{CrewFinderHandler: NewCrewFinderHandler(coreServices.NewCrewFinderService(repo, nil), nil)})
+	return NewRouter(RouterConfig{CrewFinderHandler: NewCrewFinderHandler(coreServices.NewCrewFinderService(repo, nil, []byte("test-nearby-secret")), nil)})
 }
 
 func TestCrewFinderEndpoints(t *testing.T) {
