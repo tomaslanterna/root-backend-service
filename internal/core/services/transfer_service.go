@@ -168,7 +168,8 @@ func (s *transferService) PublishTransfer(ctx context.Context, sellerID string, 
 	if err != nil {
 		return nil, err
 	}
-	if err := checkPublishProof(ctx, p, event, in, ticket); err != nil {
+	purchase, err := checkPublishProof(ctx, p, event, in, ticket)
+	if err != nil {
 		return nil, err
 	}
 
@@ -189,9 +190,16 @@ func (s *transferService) PublishTransfer(ctx context.Context, sellerID string, 
 		Ticketera:       &in.Ticketera,
 		ProofFileKey:    &in.ProofFileKey,
 		SellerAccountID: &account.ID,
+		ProofOrderKey:   &purchase.orderKey,
+		ProofQuantity:   &purchase.quantity,
 	}
 	transfer.FillProofVerified()
+	// El repositorio respeta, en la misma transacción, el tope por evento y el tope por comprobante.
 	created, err := s.transferRepo.CreatePublished(ctx, transfer, p.Rules.MaxOpenPerEvent)
+	if code := domain.PublishErrorCode(err); code != "" {
+		log.Printf("transfers proof check: event=%s verdict=%s", event.ID, code)
+		return nil, err
+	}
 	if err != nil {
 		return nil, fmt.Errorf("saving transfer: %w", err)
 	}
@@ -201,9 +209,16 @@ func (s *transferService) PublishTransfer(ctx context.Context, sellerID string, 
 	return transfer, nil
 }
 
-// checkPublishProof baja el comprobante, lo hace leer y lo compara con la tanda elegida. No guarda lo leído; en el log
-// queda solo el veredicto (sin datos del comprobante).
-func checkPublishProof(ctx context.Context, p *TransferPublishing, event *domain.Event, in domain.PublishTransferInput, ticket domain.PublishedTicket) error {
+// proofPurchase es lo que se guarda de la compra para el tope por comprobante.
+type proofPurchase struct {
+	orderKey string // domain.ProofOrderKey
+	quantity int    // entradas de la tanda elegida (mínimo 1)
+}
+
+// checkPublishProof baja el comprobante, lo hace leer y lo compara con la tanda elegida. De lo leído solo se guarda
+// la clave de la compra y la cantidad de la tanda (para el tope por comprobante); en el log queda solo el veredicto
+// (sin datos del comprobante).
+func checkPublishProof(ctx context.Context, p *TransferPublishing, event *domain.Event, in domain.PublishTransferInput, ticket domain.PublishedTicket) (proofPurchase, error) {
 	verdict := func(code string) {
 		if code == "" {
 			code = "ok"
@@ -213,11 +228,11 @@ func checkPublishProof(ctx context.Context, p *TransferPublishing, event *domain
 	if p.ProofFiles == nil || p.Proofs == nil {
 		log.Printf("transfers proof check: lector de comprobantes sin configurar")
 		verdict(domain.PublishErrProofCheckUnavailable)
-		return domain.ProofCheckUnavailableError()
+		return proofPurchase{}, domain.ProofCheckUnavailableError()
 	}
 	format := domain.TransferProofFormatFromKey(in.ProofFileKey)
 	if format == "" {
-		return domain.ProofScreenshotError()
+		return proofPurchase{}, domain.ProofScreenshotError()
 	}
 	ctx, cancel := context.WithTimeout(ctx, proofCheckTimeout)
 	defer cancel()
@@ -226,7 +241,7 @@ func checkPublishProof(ctx context.Context, p *TransferPublishing, event *domain
 	if err != nil || len(data) == 0 || len(data) > domain.MaxTransferProofBytes {
 		log.Printf("transfers proof check: no se pudo bajar el comprobante (%d bytes): %v", len(data), err)
 		verdict(domain.PublishErrProofCheckUnavailable)
-		return domain.ProofCheckUnavailableError()
+		return proofPurchase{}, domain.ProofCheckUnavailableError()
 	}
 	expected := domain.TransferProofExpectation{
 		EventTitle: event.Title, EventDate: event.Date, TierName: ticket.TierName,
@@ -237,19 +252,25 @@ func checkPublishProof(ctx context.Context, p *TransferPublishing, event *domain
 		var rejected *domain.TransferPublishError
 		if errors.As(err, &rejected) {
 			verdict(rejected.Code)
-			return rejected
+			return proofPurchase{}, rejected
 		}
 		log.Printf("transfers proof check: no se pudo leer: %v", err)
 		verdict(domain.PublishErrProofCheckUnavailable)
-		return domain.ProofCheckUnavailableError()
+		return proofPurchase{}, domain.ProofCheckUnavailableError()
 	}
 	if reading == nil {
 		verdict(domain.PublishErrProofCheckUnavailable)
-		return domain.ProofCheckUnavailableError()
+		return proofPurchase{}, domain.ProofCheckUnavailableError()
 	}
-	err = domain.CheckProofReading(*reading, expected)
-	verdict(domain.PublishErrorCode(err))
-	return err
+	if err := domain.CheckProofReading(*reading, expected); err != nil {
+		verdict(domain.PublishErrorCode(err))
+		return proofPurchase{}, err
+	}
+	verdict("")
+	return proofPurchase{
+		orderKey: domain.ProofOrderKey(in.Ticketera, reading.OrderID, data),
+		quantity: domain.ProofTierQuantity(reading.Quantity),
+	}, nil
 }
 
 func (s *transferService) GetTransfers(ctx context.Context, status *string, viewerID string) ([]domain.Transfer, error) {

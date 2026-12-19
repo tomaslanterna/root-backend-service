@@ -1,6 +1,8 @@
 package domain
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -179,5 +181,81 @@ func TestTransferProofFormatFromKey(t *testing.T) {
 		if got := TransferProofFormatFromKey(key); got != want {
 			t.Errorf("%s: %q, se esperaba %q", key, got, want)
 		}
+	}
+}
+
+func TestProofOrderKey(t *testing.T) {
+	file := []byte("%PDF-1.7 comprobante")
+	sum := sha256.Sum256(file)
+	hash := "sha256:" + hex.EncodeToString(sum[:])
+	cases := []struct {
+		name, ticketera, order string
+		want                   string
+	}{
+		{"orden de RedTickets", "redtickets", "ORD-86UGLEVB", "redtickets:ORD86UGLEVB"},
+		{"minúsculas, espacios y #", " RedTickets ", " # ord 86ug-levb ", "redtickets:ORD86UGLEVB"},
+		{"sin orden", "redtickets", "", hash},
+		{"orden que es solo signos", "entraste", " - # ", hash},
+	}
+	for _, tc := range cases {
+		if got := ProofOrderKey(tc.ticketera, tc.order, file); got != tc.want {
+			t.Errorf("%s: %q, se esperaba %q", tc.name, got, tc.want)
+		}
+	}
+	if ProofOrderKey("", "", []byte("otro archivo")) == hash {
+		t.Fatal("archivos distintos tienen que dar claves distintas")
+	}
+}
+
+func TestProofOrderSlotReleased(t *testing.T) {
+	// Solo una cancelada (antes de pagarse) libera el lugar; todo lo demás ya usó la entrada o la tiene publicada.
+	for status, released := range map[TransferStatus]bool{
+		TransferStatusAvailable: false, TransferStatusNegotiating: false, TransferStatusReserved: false,
+		TransferStatusPaymentPending: false, TransferStatusPaid: false, TransferStatusTicketSent: false,
+		TransferStatusCompleted: false, TransferStatusDisputed: false, TransferStatusRefunded: false,
+		TransferStatusChargeback: false, TransferStatusCancelled: true,
+	} {
+		if got := ProofOrderSlotReleased(status); got != released {
+			t.Errorf("%s: libera = %v, se esperaba %v", status, got, released)
+		}
+	}
+}
+
+func TestCheckProofQuantity(t *testing.T) {
+	own := func(status TransferStatus) ProofOrderUse { return ProofOrderUse{SellerID: "seller-1", Status: status} }
+	other := func(status TransferStatus) ProofOrderUse { return ProofOrderUse{SellerID: "otra", Status: status} }
+	cases := []struct {
+		name     string
+		uses     []ProofOrderUse
+		quantity int
+		message  string // "" = se puede publicar
+	}{
+		{name: "primera", quantity: 3},
+		{name: "quedan", uses: []ProofOrderUse{own(TransferStatusAvailable), own(TransferStatusPaid)}, quantity: 3},
+		{name: "la 4ª de 3", uses: []ProofOrderUse{own(TransferStatusAvailable), own(TransferStatusCompleted), own(TransferStatusRefunded)},
+			quantity: 3, message: "Ya publicaste las 3 entradas de esa compra"},
+		{name: "una sola", uses: []ProofOrderUse{own(TransferStatusAvailable)}, quantity: 1, message: "Ya publicaste la entrada de esa compra"},
+		{name: "cantidad 0 cuenta como 1", uses: []ProofOrderUse{own(TransferStatusDisputed)}, quantity: 0, message: "Ya publicaste la entrada de esa compra"},
+		{name: "otra cuenta", uses: []ProofOrderUse{other(TransferStatusAvailable)}, quantity: 1, message: "Las entradas de esa compra ya están publicadas"},
+		{name: "mezcla", uses: []ProofOrderUse{own(TransferStatusAvailable), other(TransferStatusTicketSent)}, quantity: 2,
+			message: "Las entradas de esa compra ya están publicadas"},
+		{name: "la cancelada libera", uses: []ProofOrderUse{own(TransferStatusCancelled), other(TransferStatusCancelled)}, quantity: 1},
+		{name: "cancelada de otra cuenta no cuenta para el mensaje", uses: []ProofOrderUse{own(TransferStatusAvailable), other(TransferStatusCancelled)},
+			quantity: 1, message: "Ya publicaste la entrada de esa compra"},
+	}
+	for _, tc := range cases {
+		err := CheckProofQuantity(tc.uses, "seller-1", tc.quantity)
+		if tc.message == "" {
+			if err != nil {
+				t.Errorf("%s: err = %v", tc.name, err)
+			}
+			continue
+		}
+		if PublishErrorCode(err) != PublishErrProofQuantityUsed || err.Error() != tc.message {
+			t.Errorf("%s: err = %v (código %q), se esperaba %q", tc.name, err, PublishErrorCode(err), tc.message)
+		}
+	}
+	if ProofTierQuantity(-2) != 1 || ProofTierQuantity(0) != 1 || ProofTierQuantity(4) != 4 {
+		t.Fatal("ProofTierQuantity")
 	}
 }

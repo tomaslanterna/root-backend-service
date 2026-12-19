@@ -2,6 +2,8 @@ package postgres
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -101,5 +103,77 @@ func TestTransferPublishPostgresIntegration(t *testing.T) {
 	}
 	if created != 2 || stored != 2 {
 		t.Fatalf("a la vez: creadas=%d guardadas=%d, se esperaban 2", created, stored)
+	}
+
+	// Tope por comprobante: misma compra y tanda, sumando cuentas; la cancelada libera y otra tanda cuenta aparte.
+	other := uuid.NewString()
+	if _, err := db.ExecContext(ctx, `INSERT INTO users (id) VALUES ($1)`, other); err != nil {
+		t.Fatal(err)
+	}
+	withProof := func(seller, event, tier, key string, quantity int) *domain.Transfer {
+		tr := newTransfer(event)
+		tr.SellerID, tr.TicketTierName, tr.ProofOrderKey, tr.ProofQuantity = seller, &tier, &key, &quantity
+		return tr
+	}
+	proofEvent, proofKey := uuid.NewString(), "redtickets:ORD"+strings.ToUpper(strings.ReplaceAll(uuid.NewString(), "-", ""))
+	firstProof := withProof(seller, proofEvent, "General", proofKey, 2)
+	if ok, err := repo.CreatePublished(ctx, firstProof, 0); err != nil || !ok {
+		t.Fatalf("comprobante 1/2: ok=%v err=%v", ok, err)
+	}
+	if ok, err := repo.CreatePublished(ctx, withProof(seller, proofEvent, "general", proofKey, 2), 0); err != nil || !ok {
+		t.Fatalf("comprobante 2/2: ok=%v err=%v", ok, err)
+	}
+	_, err = repo.CreatePublished(ctx, withProof(seller, proofEvent, "GENERAL", proofKey, 2), 0)
+	if domain.PublishErrorCode(err) != domain.PublishErrProofQuantityUsed || err.Error() != "Ya publicaste las 2 entradas de esa compra" {
+		t.Fatalf("comprobante 3/2: %v", err)
+	}
+	_, err = repo.CreatePublished(ctx, withProof(other, proofEvent, "General", proofKey, 2), 0)
+	if domain.PublishErrorCode(err) != domain.PublishErrProofQuantityUsed || err.Error() != "Las entradas de esa compra ya están publicadas" {
+		t.Fatalf("otra cuenta: %v", err)
+	}
+	if ok, err := repo.CreatePublished(ctx, withProof(seller, proofEvent, "VIP", proofKey, 1), 0); err != nil || !ok {
+		t.Fatalf("otra tanda: ok=%v err=%v", ok, err)
+	}
+	if changed, err := repo.UpdateStatus(ctx, firstProof.ID, []domain.TransferStatus{domain.TransferStatusAvailable}, domain.TransferStatusCancelled, nil); err != nil || !changed {
+		t.Fatalf("cancelar: changed=%v err=%v", changed, err)
+	}
+	if ok, err := repo.CreatePublished(ctx, withProof(other, proofEvent, "General", proofKey, 2), 0); err != nil || !ok {
+		t.Fatalf("después de cancelar: ok=%v err=%v", ok, err)
+	}
+	var savedKey string
+	var savedQuantity int
+	if err := db.QueryRowContext(ctx, `SELECT proof_order_key, proof_quantity FROM transfers WHERE id = $1`, firstProof.ID).Scan(&savedKey, &savedQuantity); err != nil ||
+		savedKey != proofKey || savedQuantity != 2 {
+		t.Fatalf("guardado: %q %d %v", savedKey, savedQuantity, err)
+	}
+
+	// A la vez, varias cuentas con la misma compra de 3: entran exactamente 3.
+	rushKey := "sha256:" + uuid.NewString()
+	rush := make(chan error, 8)
+	var rushWG sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		rushWG.Add(1)
+		go func() {
+			defer rushWG.Done()
+			ok, err := repo.CreatePublished(ctx, withProof(seller, uuid.NewString(), "General", rushKey, 3), 0)
+			if err == nil && !ok {
+				err = errors.New("tope por evento inesperado")
+			}
+			rush <- err
+		}()
+	}
+	rushWG.Wait()
+	close(rush)
+	accepted := 0
+	for err := range rush {
+		switch {
+		case err == nil:
+			accepted++
+		case domain.PublishErrorCode(err) != domain.PublishErrProofQuantityUsed:
+			t.Errorf("a la vez: %v", err)
+		}
+	}
+	if accepted != 3 {
+		t.Fatalf("a la vez con el mismo comprobante: entraron %d, se esperaban 3", accepted)
 	}
 }

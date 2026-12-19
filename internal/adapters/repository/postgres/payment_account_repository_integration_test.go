@@ -104,7 +104,7 @@ func TestPaymentAccountPostgresIntegration(t *testing.T) {
 }
 
 // openPaymentsTestSchema abre PAYMENTS_TEST_DATABASE_URL en un esquema aleatorio (se borra al terminar el test) con
-// users, la tabla transfers vieja y la migración 00015. Sin la variable, el test se saltea.
+// users, la tabla transfers vieja y las migraciones 00015 y 00016. Sin la variable, el test se saltea.
 func openPaymentsTestSchema(t *testing.T, ctx context.Context) *sql.DB {
 	t.Helper()
 	dsn := os.Getenv("PAYMENTS_TEST_DATABASE_URL")
@@ -138,18 +138,20 @@ func openPaymentsTestSchema(t *testing.T, ctx context.Context) *sql.DB {
 		t.Fatalf("refusing writes: expected isolated schema %s, got %s (%v)", schema, active, err)
 	}
 
-	migration, err := os.ReadFile("migrations/sql/00015_transferencias_mercado_pago.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	up := strings.SplitN(strings.SplitN(string(migration), "-- +goose Up", 2)[1], "-- +goose Down", 2)[0]
-	for _, stmt := range []string{
+	stmts := []string{
 		`CREATE TABLE users (id UUID PRIMARY KEY)`,
 		`CREATE TABLE transfers (id VARCHAR PRIMARY KEY, event_id VARCHAR NOT NULL, seller_id VARCHAR NOT NULL, buyer_id VARCHAR,
 			chat_id VARCHAR, ticket_file_url TEXT, status VARCHAR NOT NULL, price_agreed NUMERIC NOT NULL,
 			created_at TIMESTAMP NOT NULL DEFAULT now(), updated_at TIMESTAMP NOT NULL DEFAULT now())`,
-		up,
-	} {
+	}
+	for _, file := range []string{"00015_transferencias_mercado_pago.sql", "00016_tope_por_comprobante.sql"} {
+		migration, err := os.ReadFile("migrations/sql/" + file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stmts = append(stmts, strings.SplitN(strings.SplitN(string(migration), "-- +goose Up", 2)[1], "-- +goose Down", 2)[0])
+	}
+	for _, stmt := range stmts {
 		if _, err := db.ExecContext(ctx, stmt); err != nil {
 			t.Fatalf("%s: %v", stmt, err)
 		}

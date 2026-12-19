@@ -33,6 +33,7 @@ func TestTransferHandlerCreateMapsPublishErrors(t *testing.T) {
 		{domain.ProofCheckUnavailableError(), http.StatusServiceUnavailable, domain.PublishErrProofCheckUnavailable},
 		{domain.ProofEditedPDFError(), http.StatusUnprocessableEntity, domain.PublishErrProofNotOriginal},
 		{&domain.TransferPublishError{Code: domain.PublishErrProofTicketeraMismatch, Message: "x"}, http.StatusUnprocessableEntity, domain.PublishErrProofTicketeraMismatch},
+		{domain.ProofQuantityUsedError(3, true), http.StatusUnprocessableEntity, domain.PublishErrProofQuantityUsed},
 		{&domain.TransferPublishError{Code: domain.PublishErrProofUnreadable, Message: "x"}, http.StatusUnprocessableEntity, domain.PublishErrProofUnreadable},
 		{&domain.TransferPublishError{Code: domain.PublishErrProofEventMismatch, Message: "x"}, http.StatusUnprocessableEntity, domain.PublishErrProofEventMismatch},
 		{&domain.TransferPublishError{Code: domain.PublishErrProofTierMismatch, Message: "x"}, http.StatusUnprocessableEntity, domain.PublishErrProofTierMismatch},

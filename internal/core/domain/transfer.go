@@ -64,7 +64,11 @@ type Transfer struct {
 	// ProofVerified: true si el comprobante es el original de la ticketera (PDF o mail), false si es una captura sin
 	// verificar (ticketeras que solo dan captura). No se guarda: sale de ProofFileKey (FillProofVerified). Sin
 	// comprobante no va en el JSON.
-	ProofVerified   *bool      `json:"proof_verified,omitempty"`
+	ProofVerified *bool `json:"proof_verified,omitempty"`
+	// ProofOrderKey y ProofQuantity (migración 00016): la compra del comprobante (domain.ProofOrderKey) y cuántas
+	// entradas de la tanda tiene. Sirven para el tope por comprobante; no salen en el JSON. Solo se escriben al publicar.
+	ProofOrderKey   *string    `json:"-"`
+	ProofQuantity   *int       `json:"-"`
 	ReservedUntil   *time.Time `json:"reserved_until,omitempty"`
 	DeliveryDueAt   *time.Time `json:"delivery_due_at,omitempty"`
 	AutoCompleteAt  *time.Time `json:"auto_complete_at,omitempty"`

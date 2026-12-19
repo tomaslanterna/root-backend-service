@@ -123,7 +123,7 @@ func proofSchema() *genai.Schema {
 			"tier_matches":      {Type: genai.TypeBoolean, Description: "true si la tanda comprada es la tanda esperada"},
 			"unit_price":        {Type: genai.TypeNumber, Description: "precio de UNA entrada, sin cargos de servicio ni de la ticketera"},
 			"currency":          {Type: genai.TypeString, Description: "UYU, USD u otro código ISO 4217"},
-			"quantity":          {Type: genai.TypeInteger, Description: "cantidad de entradas compradas"},
+			"quantity":          {Type: genai.TypeInteger, Description: "cuántas entradas DE LA TANDA ELEGIDA tiene la compra; 1 si no figura"},
 			"order_id":          {Type: genai.TypeString, Description: "número de orden o de compra; vacío si no figura"},
 		},
 		Required: []string{"is_purchase_proof", "ticketera_matches", "event_matches", "tier_name", "tier_matches", "unit_price", "currency", "quantity", "order_id"},
@@ -157,7 +157,7 @@ Reglas:
 4. tier_name: el nombre de la tanda, lote o tipo de entrada tal como figura. tier_matches se decide por el SENTIDO, no por el texto exacto: en root la tanda puede figurar con un nombre más corto, con otras mayúsculas o abreviaturas. Por ejemplo, "Campo Vip 1 - Acceso hasta las 00:00hs - Preventa Santander" coincide con "Campo VIP 1"; "Lote 2" coincide con "General - Lote 2". No coinciden tandas distintas: "Campo VIP 1" no es "Campo VIP 2", ni VIP es General.
 5. unit_price: el precio de UNA entrada de esa tanda, SIN cargos de servicio, de la ticketera ni de envío. Si se compraron varias, es el precio de una sola: "3 × UYU 1.600,00" con subtotal 4.800 da unit_price 1600, no 4800. Si solo figura el total de varias entradas iguales, dividilo por la cantidad. Número sin símbolos ni separadores de miles (1.600,00 es 1600). 0 si no figura.
 6. currency: "UYU" para pesos uruguayos ($, $U, UYU), "USD" para dólares (US$, U$S, USD); otro código ISO si es otra moneda.
-7. quantity: cuántas entradas se compraron (1 si no figura). order_id: el número de orden o compra, vacío si no figura.
+7. quantity: cuántas entradas DE LA TANDA ELEGIDA tiene la compra, no el total de la compra: en una compra con 2 General + 1 VIP y la tanda VIP, quantity es 1. 1 si no figura; nunca menos de 1. order_id: el número de orden o compra tal como figura (por ejemplo "ORD-86UGLEVB"), vacío si no figura.
 8. No inventes datos: si algo no figura, poné false, 0 o "" (salvo ticketera_matches, que sin dato es true).`, ticketera, expected.EventTitle, date, expected.TierName, expected.Currency)
 }
 

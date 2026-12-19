@@ -75,7 +75,8 @@ func TestProofPromptHasExpectedData(t *testing.T) {
 	})
 	for _, want := range []string{`"Fiesta de fin de año"`, "2026-12-31 23:00", `"General - Tanda 2"`, "UYU", "SIN cargos de servicio",
 		`"RedTickets"`, "ticketera_matches: false SOLO", "3 × UYU 1.600,00", "unit_price 1600", "por el SENTIDO",
-		`"Campo Vip 1 - Acceso hasta las 00:00hs - Preventa Santander" coincide con "Campo VIP 1"`} {
+		`"Campo Vip 1 - Acceso hasta las 00:00hs - Preventa Santander" coincide con "Campo VIP 1"`,
+		"DE LA TANDA ELEGIDA", "2 General + 1 VIP y la tanda VIP, quantity es 1", "nunca menos de 1"} {
 		if !strings.Contains(prompt, want) {
 			t.Errorf("el prompt no dice %q", want)
 		}

@@ -378,3 +378,99 @@ func ptrBool(v bool) *bool { return &v }
 func sameBoolPtr(a, b *bool) bool {
 	return (a == nil && b == nil) || (a != nil && b != nil && *a == *b)
 }
+
+// existingProofTransfer es una transferencia ya guardada de la misma compra.
+func existingProofTransfer(id, seller, tier, key string, status domain.TransferStatus) *domain.Transfer {
+	return &domain.Transfer{ID: id, SellerID: seller, Status: status, TicketTierName: &tier, ProofOrderKey: &key}
+}
+
+func TestPublishTransferProofQuantity(t *testing.T) {
+	const orderKey = "redtickets:ORD86UGLEVB"
+	newFixture := func() *publishFixture {
+		f := newPublishFixture()
+		f.proofs.reading.OrderID, f.proofs.reading.Quantity = "ORD-86UGLEVB", 3
+		return f
+	}
+
+	t.Run("guarda la compra y la cantidad de la tanda", func(t *testing.T) {
+		f := newFixture()
+		transfer, err := f.service().PublishTransfer(context.Background(), "seller-1", publishInput())
+		if err != nil {
+			t.Fatalf("PublishTransfer: %v", err)
+		}
+		if transfer.ProofOrderKey == nil || *transfer.ProofOrderKey != orderKey || transfer.ProofQuantity == nil || *transfer.ProofQuantity != 3 {
+			t.Fatalf("clave = %v, cantidad = %v", transfer.ProofOrderKey, transfer.ProofQuantity)
+		}
+	})
+
+	t.Run("3 entradas: la 4ª se rechaza", func(t *testing.T) {
+		f := newFixture()
+		svc := f.service()
+		for i := 1; i <= 3; i++ {
+			if _, err := svc.PublishTransfer(context.Background(), "seller-1", publishInput()); err != nil {
+				t.Fatalf("entrada %d: %v", i, err)
+			}
+		}
+		_, err := svc.PublishTransfer(context.Background(), "seller-1", publishInput())
+		if domain.PublishErrorCode(err) != domain.PublishErrProofQuantityUsed || err.Error() != "Ya publicaste las 3 entradas de esa compra" {
+			t.Fatalf("4ª: %v", err)
+		}
+		if len(f.repo.created) != 3 {
+			t.Fatalf("guardadas = %d", len(f.repo.created))
+		}
+	})
+
+	t.Run("otra cuenta con el mismo comprobante", func(t *testing.T) {
+		f := newFixture()
+		f.proofs.reading.Quantity = 1
+		f.repo.transfers["t-otra"] = existingProofTransfer("t-otra", "otra-cuenta", "GENERAL", orderKey, domain.TransferStatusPaid)
+		_, err := f.service().PublishTransfer(context.Background(), "seller-1", publishInput())
+		if domain.PublishErrorCode(err) != domain.PublishErrProofQuantityUsed || err.Error() != "Las entradas de esa compra ya están publicadas" {
+			t.Fatalf("err = %v", err)
+		}
+	})
+
+	t.Run("otra tanda del mismo pedido cuenta aparte", func(t *testing.T) {
+		f := newFixture()
+		f.proofs.reading.Quantity = 1
+		f.repo.transfers["t-vip"] = existingProofTransfer("t-vip", "seller-1", "VIP", orderKey, domain.TransferStatusAvailable)
+		if _, err := f.service().PublishTransfer(context.Background(), "seller-1", publishInput()); err != nil {
+			t.Fatalf("err = %v", err)
+		}
+	})
+
+	t.Run("una cancelada libera el lugar", func(t *testing.T) {
+		f := newFixture()
+		f.proofs.reading.Quantity = 1
+		f.repo.transfers["t-cancelada"] = existingProofTransfer("t-cancelada", "seller-1", "General", orderKey, domain.TransferStatusCancelled)
+		if _, err := f.service().PublishTransfer(context.Background(), "seller-1", publishInput()); err != nil {
+			t.Fatalf("err = %v", err)
+		}
+	})
+
+	t.Run("sin orden usa el hash del archivo", func(t *testing.T) {
+		f := newFixture()
+		f.proofs.reading.OrderID, f.proofs.reading.Quantity = "", 0
+		transfer, err := f.service().PublishTransfer(context.Background(), "seller-1", publishInput())
+		if err != nil {
+			t.Fatalf("err = %v", err)
+		}
+		if want := domain.ProofOrderKey("redtickets", "", []byte("%PDF-1.7 comprobante")); *transfer.ProofOrderKey != want || *transfer.ProofQuantity != 1 {
+			t.Fatalf("clave = %q, cantidad = %d", *transfer.ProofOrderKey, *transfer.ProofQuantity)
+		}
+		if _, err := f.service().PublishTransfer(context.Background(), "seller-1", publishInput()); domain.PublishErrorCode(err) != domain.PublishErrProofQuantityUsed ||
+			err.Error() != "Ya publicaste la entrada de esa compra" {
+			t.Fatalf("segunda con el mismo archivo: %v", err)
+		}
+	})
+
+	t.Run("las viejas sin clave no cuentan", func(t *testing.T) {
+		f := newFixture()
+		f.proofs.reading.Quantity = 1
+		tier := "General"
+		f.repo.transfers["t-vieja"] = &domain.Transfer{ID: "t-vieja", SellerID: "seller-1", Status: domain.TransferStatusAvailable, TicketTierName: &tier}
+		if _, err := f.service().PublishTransfer(context.Background(), "seller-1", publishInput()); err != nil {
+			t.Fatalf("err = %v", err)
+		}
+	})
+}

@@ -1,11 +1,14 @@
 package domain
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"math"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // Comprobante de compra de una entrada que se publica para transferir. Solo se acepta el original de la ticketera:
@@ -246,4 +249,84 @@ func FormatMoney(amount float64, currency string) string {
 		text += fmt.Sprintf(",%02d", cents)
 	}
 	return strings.TrimSpace(symbol + " " + text)
+}
+
+// Tope por comprobante: cada publicación es una entrada, y con una misma compra no se pueden publicar más entradas de
+// las que dice para esa tanda, sumando todas las cuentas (si otra persona sube el mismo comprobante, también cuenta).
+
+// PublishErrProofQuantityUsed: ya se publicaron todas las entradas de esa compra en esa tanda.
+const PublishErrProofQuantityUsed = "proof_quantity_used"
+
+// ProofOrderKey identifica la compra: "<ticketera>:<order_id normalizado>" si se leyó el número de orden, o
+// "sha256:<hash del archivo>" si no.
+func ProofOrderKey(ticketera, orderID string, file []byte) string {
+	if order := normalizeOrderID(orderID); order != "" {
+		return strings.ToLower(strings.TrimSpace(ticketera)) + ":" + order
+	}
+	sum := sha256.Sum256(file)
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+// normalizeOrderID: mayúsculas, sin espacios, guiones ni "#" ("ORD-86UGLEVB" → "ORD86UGLEVB").
+func normalizeOrderID(orderID string) string {
+	var b strings.Builder
+	for _, r := range strings.ToUpper(orderID) {
+		if unicode.IsSpace(r) || r == '-' || r == '#' || r == '‐' || r == '–' || r == '—' {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+// ProofTierQuantity: cuántas entradas de la tanda tiene la compra; nunca menos de 1.
+func ProofTierQuantity(quantity int) int {
+	if quantity < 1 {
+		return 1
+	}
+	return quantity
+}
+
+// ProofOrderSlotReleased dice si una transferencia ya no ocupa su lugar en la compra. Solo una cancelada (el vendedor
+// la sacó, o se canceló antes de pagarse: CANCELLED solo se alcanza antes del pago) lo libera. Vendida, pagada,
+// entregada, completada, en reclamo, reembolsada o con contracargo NO: la entrada ya se usó.
+func ProofOrderSlotReleased(status TransferStatus) bool {
+	return status == TransferStatusCancelled
+}
+
+// ProofOrderUse es una transferencia ya guardada con el mismo comprobante y la misma tanda.
+type ProofOrderUse struct {
+	SellerID string
+	Status   TransferStatus
+}
+
+// CheckProofQuantity decide si se puede publicar otra entrada de la compra. quantity es lo que dice la compra para
+// esa tanda (ProofTierQuantity).
+func CheckProofQuantity(uses []ProofOrderUse, sellerID string, quantity int) error {
+	quantity = ProofTierQuantity(quantity)
+	counted, onlyOwn := 0, true
+	for _, use := range uses {
+		if ProofOrderSlotReleased(use.Status) {
+			continue
+		}
+		counted++
+		if use.SellerID != sellerID {
+			onlyOwn = false
+		}
+	}
+	if counted < quantity {
+		return nil
+	}
+	return ProofQuantityUsedError(quantity, onlyOwn)
+}
+
+// ProofQuantityUsedError arma el rechazo. Si alguna de las publicadas es de otra cuenta no se dice de quién.
+func ProofQuantityUsedError(quantity int, onlyOwn bool) error {
+	if !onlyOwn {
+		return publishError(PublishErrProofQuantityUsed, "Las entradas de esa compra ya están publicadas")
+	}
+	if quantity <= 1 {
+		return publishError(PublishErrProofQuantityUsed, "Ya publicaste la entrada de esa compra")
+	}
+	return publishError(PublishErrProofQuantityUsed, fmt.Sprintf("Ya publicaste las %d entradas de esa compra", quantity))
 }

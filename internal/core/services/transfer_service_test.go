@@ -71,6 +71,23 @@ func (f *fakeTransferRepo) CreatePublished(_ context.Context, t *domain.Transfer
 	if f.full {
 		return false, nil
 	}
+	// Tope por comprobante, como el repositorio: misma compra y misma tanda, sin mayúsculas.
+	if t.ProofOrderKey != nil && t.TicketTierName != nil {
+		var uses []domain.ProofOrderUse
+		for _, existing := range f.transfers {
+			if existing.ProofOrderKey != nil && *existing.ProofOrderKey == *t.ProofOrderKey &&
+				existing.TicketTierName != nil && strings.EqualFold(*existing.TicketTierName, *t.TicketTierName) {
+				uses = append(uses, domain.ProofOrderUse{SellerID: existing.SellerID, Status: existing.Status})
+			}
+		}
+		quantity := 1
+		if t.ProofQuantity != nil {
+			quantity = *t.ProofQuantity
+		}
+		if err := domain.CheckProofQuantity(uses, t.SellerID, quantity); err != nil {
+			return false, err
+		}
+	}
 	f.created = append(f.created, t)
 	f.transfers[t.ID] = t
 	return true, nil
@@ -322,9 +339,13 @@ func (f *fakeTransferPublisher) Publish(_ context.Context, in domain.Notificatio
 	f.published = append(f.published, in)
 	return nil
 }
-func (f *fakeTransferPublisher) NotifyFollow(context.Context, string, string) error   { return nil }
-func (f *fakeTransferPublisher) NotifyFollowRequest(context.Context, string, string) error   { return nil }
-func (f *fakeTransferPublisher) NotifyFollowAccepted(context.Context, string, string) error   { return nil }
+func (f *fakeTransferPublisher) NotifyFollow(context.Context, string, string) error { return nil }
+func (f *fakeTransferPublisher) NotifyFollowRequest(context.Context, string, string) error {
+	return nil
+}
+func (f *fakeTransferPublisher) NotifyFollowAccepted(context.Context, string, string) error {
+	return nil
+}
 func (f *fakeTransferPublisher) NotifyPostLike(context.Context, string, string) error { return nil }
 func (f *fakeTransferPublisher) NotifyPostComment(context.Context, string, string, string) error {
 	return nil
@@ -540,4 +561,3 @@ func TestUpdateTransferStatusDoesNotPostMessageOnRepositoryError(t *testing.T) {
 		t.Fatal("no debería avisar un cambio que no se guardó")
 	}
 }
-
