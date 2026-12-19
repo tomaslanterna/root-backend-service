@@ -385,7 +385,7 @@ func existingProofTransfer(id, seller, tier, key string, status domain.TransferS
 }
 
 func TestPublishTransferProofQuantity(t *testing.T) {
-	const orderKey = "redtickets:ORD86UGLEVB"
+	const orderKey = "order:ORD86UGLEVB"
 	newFixture := func() *publishFixture {
 		f := newPublishFixture()
 		f.proofs.reading.OrderID, f.proofs.reading.Quantity = "ORD-86UGLEVB", 3
@@ -455,7 +455,7 @@ func TestPublishTransferProofQuantity(t *testing.T) {
 		if err != nil {
 			t.Fatalf("err = %v", err)
 		}
-		if want := domain.ProofOrderKey("redtickets", "", []byte("%PDF-1.7 comprobante")); *transfer.ProofOrderKey != want || *transfer.ProofQuantity != 1 {
+		if want := domain.ProofOrderKey("", []byte("%PDF-1.7 comprobante")); *transfer.ProofOrderKey != want || *transfer.ProofQuantity != 1 {
 			t.Fatalf("clave = %q, cantidad = %d", *transfer.ProofOrderKey, *transfer.ProofQuantity)
 		}
 		if _, err := f.service().PublishTransfer(context.Background(), "seller-1", publishInput()); domain.PublishErrorCode(err) != domain.PublishErrProofQuantityUsed ||

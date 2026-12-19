@@ -257,11 +257,13 @@ func FormatMoney(amount float64, currency string) string {
 // PublishErrProofQuantityUsed: ya se publicaron todas las entradas de esa compra en esa tanda.
 const PublishErrProofQuantityUsed = "proof_quantity_used"
 
-// ProofOrderKey identifica la compra: "<ticketera>:<order_id normalizado>" si se leyó el número de orden, o
-// "sha256:<hash del archivo>" si no.
-func ProofOrderKey(ticketera, orderID string, file []byte) string {
+// ProofOrderKey identifica la compra: "order:<order_id normalizado>" si se leyó el número de orden, o
+// "sha256:<hash del archivo>" si no. No lleva la ticketera: la elige el vendedor, y con elegir otra el mismo
+// comprobante daba otra clave y pasaba el tope (19/12). Que dos ticketeras repitan un número de orden es raro, y en
+// el peor caso frena una publicación legítima con un mensaje claro.
+func ProofOrderKey(orderID string, file []byte) string {
 	if order := normalizeOrderID(orderID); order != "" {
-		return strings.ToLower(strings.TrimSpace(ticketera)) + ":" + order
+		return "order:" + order
 	}
 	sum := sha256.Sum256(file)
 	return "sha256:" + hex.EncodeToString(sum[:])

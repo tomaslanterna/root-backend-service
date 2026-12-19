@@ -115,7 +115,7 @@ func TestTransferPublishPostgresIntegration(t *testing.T) {
 		tr.SellerID, tr.TicketTierName, tr.ProofOrderKey, tr.ProofQuantity = seller, &tier, &key, &quantity
 		return tr
 	}
-	proofEvent, proofKey := uuid.NewString(), "redtickets:ORD"+strings.ToUpper(strings.ReplaceAll(uuid.NewString(), "-", ""))
+	proofEvent, proofKey := uuid.NewString(), "order:ORD"+strings.ToUpper(strings.ReplaceAll(uuid.NewString(), "-", ""))
 	firstProof := withProof(seller, proofEvent, "General", proofKey, 2)
 	if ok, err := repo.CreatePublished(ctx, firstProof, 0); err != nil || !ok {
 		t.Fatalf("comprobante 1/2: ok=%v err=%v", ok, err)

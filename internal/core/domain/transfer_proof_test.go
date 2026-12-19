@@ -189,20 +189,20 @@ func TestProofOrderKey(t *testing.T) {
 	sum := sha256.Sum256(file)
 	hash := "sha256:" + hex.EncodeToString(sum[:])
 	cases := []struct {
-		name, ticketera, order string
-		want                   string
+		name, order string
+		want        string
 	}{
-		{"orden de RedTickets", "redtickets", "ORD-86UGLEVB", "redtickets:ORD86UGLEVB"},
-		{"minúsculas, espacios y #", " RedTickets ", " # ord 86ug-levb ", "redtickets:ORD86UGLEVB"},
-		{"sin orden", "redtickets", "", hash},
-		{"orden que es solo signos", "entraste", " - # ", hash},
+		{"orden de RedTickets", "ORD-86UGLEVB", "order:ORD86UGLEVB"},
+		{"minúsculas, espacios y #", " # ord 86ug-levb ", "order:ORD86UGLEVB"},
+		{"sin orden", "", hash},
+		{"orden que es solo signos", " - # ", hash},
 	}
 	for _, tc := range cases {
-		if got := ProofOrderKey(tc.ticketera, tc.order, file); got != tc.want {
+		if got := ProofOrderKey(tc.order, file); got != tc.want {
 			t.Errorf("%s: %q, se esperaba %q", tc.name, got, tc.want)
 		}
 	}
-	if ProofOrderKey("", "", []byte("otro archivo")) == hash {
+	if ProofOrderKey("", []byte("otro archivo")) == hash {
 		t.Fatal("archivos distintos tienen que dar claves distintas")
 	}
 }

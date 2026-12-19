@@ -268,7 +268,7 @@ func checkPublishProof(ctx context.Context, p *TransferPublishing, event *domain
 	}
 	verdict("")
 	return proofPurchase{
-		orderKey: domain.ProofOrderKey(in.Ticketera, reading.OrderID, data),
+		orderKey: domain.ProofOrderKey(reading.OrderID, data),
 		quantity: domain.ProofTierQuantity(reading.Quantity),
 	}, nil
 }

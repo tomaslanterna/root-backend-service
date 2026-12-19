@@ -1,5 +1,5 @@
 -- Tope por comprobante (dic 2026): con una misma compra no se publican más entradas de las que dice para esa tanda,
--- sumando todas las cuentas. proof_order_key identifica la compra ("<ticketera>:<orden>" o "sha256:<archivo>", ver
+-- sumando todas las cuentas. proof_order_key identifica la compra ("order:<orden>" o "sha256:<archivo>", ver
 -- domain.ProofOrderKey) y proof_quantity cuántas entradas de la tanda tiene. Solo agrega: las transferencias viejas
 -- quedan en NULL y no cuentan para el tope. La tabla es chica (reventa en prueba): el índice va dentro de la
 -- transacción.
