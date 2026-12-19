@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"flag"
 	"log"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 
 	emailadapter "root-backend-service/internal/adapters/email"
 	"root-backend-service/internal/adapters/handlers"
+	"root-backend-service/internal/adapters/payments/mercadopago"
 	pushadapter "root-backend-service/internal/adapters/push"
 	"root-backend-service/internal/adapters/repository/postgres"
 	"root-backend-service/internal/adapters/repository/postgres/migrations"
@@ -27,6 +29,7 @@ import (
 	kycservice "root-backend-service/internal/services/kyc"
 	s3service "root-backend-service/internal/services/s3"
 	"root-backend-service/internal/services/search"
+	"root-backend-service/internal/services/secretbox"
 	survey "root-backend-service/internal/services/survey"
 
 	coreServices "root-backend-service/internal/core/services"
@@ -50,6 +53,11 @@ func main() {
 		log.Fatalf("❌ %v: definí un secreto aleatorio de al menos %d bytes", err, auth.MinJWTSecretBytes)
 	} else if weak {
 		log.Printf("⚠️ JWT_SECRET tiene menos de %d bytes: conviene rotarlo por uno más largo", auth.MinJWTSecretBytes)
+	}
+	// Sin el secreto del webhook de MercadoPago no se crean pagos ni se aceptan notificaciones (ver transfer_handler.go).
+	// No frena el arranque: la reventa está en desarrollo y solo la ven los ADMIN.
+	if handlers.TransfersAccessMode() != handlers.TransfersOff && strings.TrimSpace(os.Getenv("MERCADOPAGO_WEBHOOK_SECRET")) == "" {
+		log.Printf("⚠️ Falta MERCADOPAGO_WEBHOOK_SECRET: los pagos de transferencias quedan desactivados")
 	}
 
 	// 1. Conexión a la Base de Datos PostgreSQL
@@ -201,10 +209,13 @@ func main() {
 	}
 	// Denuncias: cada una se avisa por email a SUPPORT_EMAIL (mismo proveedor que la recuperación de contraseña).
 	var reportNotifier ports.ReportNotifier
+	// Las disputas de transferencias (B10) también se avisan a SUPPORT_EMAIL.
+	var disputeNotifier coreServices.TransferDisputeNotifier
 	if notifier, err := emailadapter.NewReportNotifier(emailSender, os.Getenv("SUPPORT_EMAIL")); err != nil {
 		log.Fatalf("Could not configure report notifications: %v", err)
 	} else if notifier != nil {
 		reportNotifier = notifier
+		disputeNotifier = notifier
 	} else {
 		log.Println("Report emails disabled; configure SUPPORT_EMAIL and an email provider to receive them")
 	}
@@ -375,7 +386,26 @@ func main() {
 	postService := coreServices.NewPostService(postRepo, communityRepo, notificationService)
 
 	chatService := coreServices.NewChatService(chatRepo, messageRepo)
-	transferService := coreServices.NewTransferService(transferRepo, chatRepo, messageRepo, notificationService)
+	transferService := coreServices.NewTransferServiceWithPublishing(coreServices.TransferPublishing{
+		Events:   eventRepo,
+		Accounts: postgres.NewPaymentAccountRepository(db),
+		Rules:    coreServices.TransferPublishRulesFromEnv(),
+	}, transferRepo, chatRepo, messageRepo, notificationService)
+	paymentAccountService, paymentProvider := newPaymentAccountService(db)
+	if paymentAccountService != nil {
+		// Reservar y cobrar con el token del vendedor (Split). Sin cuenta de Mercado Pago configurada responden 503.
+		transferService = coreServices.WithCheckout(transferService, coreServices.TransferCheckout{
+			Provider:          paymentProvider,
+			Sellers:           paymentAccountService,
+			Payments:          postgres.NewPaymentRepository(db),
+			Accounts:          postgres.NewPaymentAccountRepository(db),
+			Rules:             coreServices.TransferCheckoutRulesFromEnv(),
+			PublicAPIURL:      os.Getenv("PUBLIC_API_URL"),
+			FrontendURL:       os.Getenv("FRONTEND_URL"),
+			WebhookConfigured: strings.TrimSpace(os.Getenv("MERCADOPAGO_WEBHOOK_SECRET")) != "",
+		})
+		paymentAccountService = coreServices.WithPaymentAccountNotifications(paymentAccountService, notificationService)
+	}
 	surveyService := survey.NewSurveyService(surveyRepo)
 	communityService := community.NewCommunityService(communityRepo)
 	community.UseModerator(communityService, contentModerator)
@@ -427,7 +457,13 @@ func main() {
 	}
 	chatRealtime.SetCommunityRepository(communityRepo)
 	defer chatRealtime.Close()
-	transferHandler := handlers.NewTransferHandler(transferService)
+	if s3Service != nil {
+		transferService = coreServices.WithTicketStorage(transferService, s3Service)
+	}
+	transferService = coreServices.WithDisputes(transferService, coreServices.TransferDisputes{
+		Repo: postgres.NewTransferDisputeRepository(db), Notifier: disputeNotifier})
+	transferHandler := handlers.NewTransferHandler(transferService).WithStorage(s3Service)
+	paymentAccountHandler := handlers.NewPaymentAccountHandler(paymentAccountService, os.Getenv("FRONTEND_URL"))
 	surveyHandler := handlers.NewSurveyHandler(surveyService, eventService)
 	badgeHandler := handlers.NewBadgeHandler(coreServices.NewBadgeService(badgeRepo))
 	aiHandler := handlers.NewAIHandler()
@@ -435,6 +471,11 @@ func main() {
 	danceHandler := handlers.NewDanceHandler(danceService, s3Service)
 	danceHandler.SetTempCrewService(tempCrewService)
 	tempCrewHandler := handlers.NewTempCrewHandler(tempCrewService, s3Service)
+	if *backgroundWorkers && paymentAccountService != nil {
+		// Transferencias (B9): reservas vencidas, entregas atrasadas, completar, tokens, notificaciones pendientes y
+		// conciliación diaria con Mercado Pago.
+		go runTransferJobs(pushCtx, transferService, paymentAccountService)
+	}
 	if *backgroundWorkers {
 		// Cierra las solicitudes pendientes de las crews temporales cuyo evento terminó. Idempotente y con lock en PostgreSQL.
 		go func() {
@@ -491,6 +532,9 @@ func main() {
 		DanceHandler:        danceHandler,
 		AppHandler:          handlers.NewAppHandler(eventHandler, danceService),
 		TempCrewHandler:     tempCrewHandler,
+
+		// Cuenta de Mercado Pago del vendedor (transferencias con Split).
+		PaymentAccountHandler: paymentAccountHandler,
 		// Afters y "Mandanos tu evento" (AFTERS.md).
 		AfterHandler:           handlers.NewAfterHandler(afterService, s3Service),
 		EventSubmissionHandler: handlers.NewEventSubmissionHandler(eventSubmissionService, s3Service),
@@ -587,4 +631,23 @@ func envInt(name string, fallback int) int {
 		return fallback
 	}
 	return n
+}
+
+// newPaymentAccountService arma la conexión de cuentas de Mercado Pago (Split) y devuelve también la pasarela, que usa
+// el cobro de transferencias. Sin credenciales de la app de Mercado Pago o sin PAYMENT_TOKENS_KEYS devuelve nil y esos
+// endpoints responden 503.
+func newPaymentAccountService(db *sql.DB) (ports.PaymentAccountService, ports.PaymentProvider) {
+	provider, err := mercadopago.FromEnv()
+	if err != nil {
+		if handlers.TransfersAccessMode() != handlers.TransfersOff {
+			log.Printf("⚠️ Mercado Pago Split desactivado: %v", err)
+		}
+		return nil, nil
+	}
+	sealer, err := secretbox.FromEnv()
+	if err != nil {
+		log.Printf("⚠️ Mercado Pago Split desactivado: %v (PAYMENT_TOKENS_KEYS)", err)
+		return nil, nil
+	}
+	return coreServices.NewPaymentAccountService(postgres.NewPaymentAccountRepository(db), provider, sealer), provider
 }

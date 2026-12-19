@@ -56,6 +56,8 @@ var legacyTables = []string{
 	 created_at TIMESTAMPTZ NOT NULL DEFAULT now(), PRIMARY KEY(blocker_id, blocked_id))`,
 	`CREATE TABLE dance_sessions(id UUID PRIMARY KEY DEFAULT gen_random_uuid(), user_id UUID NOT NULL REFERENCES users(id), event_id UUID NOT NULL REFERENCES events(id),
 	 steps_count INTEGER NOT NULL DEFAULT 0, is_validated BOOLEAN DEFAULT TRUE, UNIQUE(user_id, event_id))`,
+	`CREATE TABLE transfers(id VARCHAR PRIMARY KEY, event_id VARCHAR NOT NULL, seller_id VARCHAR NOT NULL, buyer_id VARCHAR, chat_id VARCHAR,
+	 ticket_file_url TEXT, status VARCHAR NOT NULL, price_agreed NUMERIC NOT NULL, created_at TIMESTAMP NOT NULL DEFAULT now(), updated_at TIMESTAMP NOT NULL DEFAULT now())`,
 }
 
 // isolatedDB abre un pool cuyo search_path es un esquema nuevo con las tablas base.
@@ -161,12 +163,13 @@ func latestVersion(t *testing.T, db *sql.DB) int64 {
 
 // newSchemaObjects son los objetos que las migraciones posteriores al baseline agregan a una base existente:
 // event_rrpps (00002, nunca se creaba al arrancar), los índices de rendimiento (00003) post_likes (00004, antes la
-// creaba el primer like), users.email_verified_at (00005) los eventos de prueba ocultos (00009) , "Buscar a la crew" (00010) y "compartir en las fiestas" (00011) y los links de RRPP (00012).
+// creaba el primer like), users.email_verified_at (00005) los eventos de prueba ocultos (00009) , "Buscar a la crew" (00010) y "compartir en las fiestas" (00011) los links de RRPP (00012) y las transferencias con Mercado Pago (00015).
 var newSchemaObjects = []string{
 	"event_rrpps", "post_likes", "email_verified_at",
 	"event_testers", "events.test_only", "events_test_only_date_idx",
 	"crew_finder_locations", "crew_finder_uwb_tokens", "crew_finder_auto_share",
 	"rrpp_event_referrals", "rrpp_signup_referrals",
+	"transfers.", "transfers_", "payment_accounts", "payments", "refunds", "payment_webhook_events", "transfer_disputes",
 	"event_submissions.country", "event_submissions_country_check",
 	"dance_sessions_event_idx", "event_attendance_event_idx", "post_comments_target_time_idx",
 	"posts_global_feed_idx", "posts_author_profile_idx", "chat_participants_user_idx", "user_blocks_blocked_idx",

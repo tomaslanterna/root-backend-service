@@ -5,6 +5,7 @@ import (
 	"errors"
 	"html"
 	"net/mail"
+	"strconv"
 	"strings"
 
 	"root-backend-service/internal/core/domain"
@@ -80,4 +81,29 @@ func (n *ReportNotifier) SendReportNotification(ctx context.Context, report doma
 	markup.WriteString("</table><p><code>go run ./cmd/moderation show --id " + html.EscapeString(report.ID) + "</code></p>")
 	subject := "Denuncia: " + label + " (" + reason + ")"
 	return n.sender.send(ctx, n.recipient, subject, text.String(), markup.String(), "content-report-"+report.ID)
+}
+
+// SendTransferDisputeNotification avisa al soporte que se abrió una disputa de transferencia (B10): la decide un ADMIN
+// desde el panel de disputas de la app.
+func (n *ReportNotifier) SendTransferDisputeNotification(ctx context.Context, dispute domain.TransferDispute) error {
+	due := "-"
+	if dispute.SellerReplyDueAt != nil {
+		due = dispute.SellerReplyDueAt.UTC().Format("2006-01-02 15:04") + " UTC"
+	}
+	lines := [][2]string{
+		{"Motivo", dispute.Reason},
+		{"Archivos del comprador", strconv.Itoa(len(dispute.BuyerEvidence))},
+		{"Respuesta del vendedor hasta", due},
+		{"ID de la disputa", dispute.ID},
+		{"ID de la transferencia", dispute.TransferID},
+	}
+	var text, markup strings.Builder
+	text.WriteString("Se abrió una disputa de una transferencia en Root. Decidila en Ajustes → Disputas de transferencias.\n\n")
+	markup.WriteString("<h1>Disputa de transferencia</h1><p>Decidila en Ajustes → Disputas de transferencias.</p><table>")
+	for _, line := range lines {
+		text.WriteString(line[0] + ": " + line[1] + "\n")
+		markup.WriteString("<tr><th align=\"left\">" + html.EscapeString(line[0]) + "</th><td>" + html.EscapeString(line[1]) + "</td></tr>")
+	}
+	markup.WriteString("</table>")
+	return n.sender.send(ctx, n.recipient, "Disputa de transferencia", text.String(), markup.String(), "transfer-dispute-"+dispute.ID)
 }

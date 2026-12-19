@@ -53,6 +53,9 @@ type RouterConfig struct {
 	// RequestTimeout es el deadline por pedido (HTTP_REQUEST_TIMEOUT). 0 lo desactiva. No aplica a WebSocket,
 	// subidas multipart ni a los endpoints con Gemini (ver skipsRequestDeadline).
 	RequestTimeout time.Duration
+
+	// Cuenta de Mercado Pago del vendedor (transferencias con Split). Nil o sin service: 503.
+	PaymentAccountHandler *PaymentAccountHandler
 }
 
 func NewRouter(cfg RouterConfig) http.Handler {
@@ -332,15 +335,32 @@ func NewRouter(cfg RouterConfig) http.Handler {
 		r.Group(func(r chi.Router) {
 			r.Use(AuthMiddleware)
 
-			// Transfers (reventa de entradas): apagadas salvo TRANSFERS_ENABLED=true. Ver transfers_flag.go.
+			// Transfers (reventa de entradas): por ahora solo ADMIN; TRANSFERS_ENABLED cambia quién las ve. Ver transfers_flag.go.
 			r.Group(func(r chi.Router) {
-				r.Use(requireTransfersEnabled)
+				r.Use(requireTransfersAccess(cfg.ViewerAccess))
 				r.Get("/transfers", cfg.TransferHandler.GetTransfers)
-				r.Post("/transfers", cfg.TransferHandler.CreateTransfer)
+				// Publicar pide la identidad verificada; las demás reglas (cuenta de Mercado Pago, tanda, precio) las
+				// valida el servicio.
+				r.With(RequireKyc(cfg.ViewerAccess)).Post("/transfers", cfg.TransferHandler.CreateTransfer)
+				r.With(RequireKyc(cfg.ViewerAccess)).Post("/transfers/proofs", cfg.TransferHandler.UploadProof)
 				r.Get("/transfers/{id}", cfg.TransferHandler.GetTransfer)
-				r.Post("/transfers/{id}/start-deal", cfg.TransferHandler.StartDeal)
-				r.Post("/transfers/{id}/pay", cfg.TransferHandler.PayTransfer)
+				// Reservar pide KYC (la reserva abre el chat con el vendedor); start-deal es el nombre viejo.
+				r.With(RequireKyc(cfg.ViewerAccess)).Post("/transfers/{id}/reserve", cfg.TransferHandler.ReserveTransfer)
+				r.With(RequireKyc(cfg.ViewerAccess)).Post("/transfers/{id}/start-deal", cfg.TransferHandler.ReserveTransfer)
+				r.With(RequireKyc(cfg.ViewerAccess)).Post("/transfers/{id}/pay", cfg.TransferHandler.PayTransfer)
 				r.Patch("/transfers/{id}/status", cfg.TransferHandler.UpdateStatus)
+				r.Post("/transfers/{id}/deliver", cfg.TransferHandler.DeliverTicket)
+				r.Post("/transfers/{id}/confirm", cfg.TransferHandler.ConfirmReceived)
+				// Disputas (B10): el comprador reclama, el vendedor responde y un ADMIN decide.
+				r.Post("/transfers/{id}/dispute", cfg.TransferHandler.OpenDispute)
+				r.Get("/transfers/{id}/dispute", cfg.TransferHandler.GetDispute)
+				r.Post("/transfers/{id}/dispute/reply", cfg.TransferHandler.ReplyDispute)
+				r.With(RequireAdmin(cfg.ViewerAccess)).Get("/admin/transfers/disputes", cfg.TransferHandler.AdminListDisputes)
+				r.With(RequireAdmin(cfg.ViewerAccess)).Post("/admin/transfers/{id}/resolve", cfg.TransferHandler.AdminResolveDispute)
+				// Conectar la cuenta de Mercado Pago para vender (el callback va afuera, sin sesión).
+				r.With(RequireKyc(cfg.ViewerAccess)).Get("/payments/mercadopago/connect", cfg.PaymentAccountHandler.Connect)
+				r.Get("/payments/mercadopago/account", cfg.PaymentAccountHandler.Account)
+				r.Delete("/payments/mercadopago/account", cfg.PaymentAccountHandler.Disconnect)
 			})
 
 			// Chats
@@ -408,6 +428,8 @@ func NewRouter(cfg RouterConfig) http.Handler {
 	// Webhooks: sin sesión; MercadoPago se valida con x-signature (ver transfer_handler.go).
 	// El webhook de KYC se quitó: no hay proveedor externo y no validaba firma.
 	r.Post("/v1/webhooks/mercadopago", cfg.TransferHandler.MercadoPagoWebhook)
+	// Vuelta de OAuth de Mercado Pago: sin sesión (llega desde el navegador); quién conecta sale del state cifrado.
+	r.Get("/v1/payments/mercadopago/callback", cfg.PaymentAccountHandler.Callback)
 
 	return r
 }

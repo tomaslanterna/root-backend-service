@@ -50,11 +50,13 @@ func TestGenerateViewUrlCacheReusesURL(t *testing.T) {
 
 func TestIsPrivateKey(t *testing.T) {
 	for key, want := range map[string]bool{
-		"kyc/abc/face.jpg":       true,
-		"/kyc/abc/doc_front.png": true,
-		"events/banner.jpg":      false,
-		"avatars/kyc.jpg":        false,
-		"kycfoo/x.jpg":           false,
+		"kyc/abc/face.jpg":         true,
+		"/kyc/abc/doc_front.png":   true,
+		"events/banner.jpg":        false,
+		"avatars/kyc.jpg":          false,
+		"kycfoo/x.jpg":             false,
+		"transfers/proofs/u/a.pdf": true,
+		"transfersfoo/x.jpg":       false,
 	} {
 		if got := IsPrivateKey(key); got != want {
 			t.Errorf("IsPrivateKey(%q) = %v, want %v", key, got, want)

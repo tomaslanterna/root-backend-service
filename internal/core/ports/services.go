@@ -57,13 +57,60 @@ type ChatService interface {
 }
 
 type TransferService interface {
-	CreateTransfer(ctx context.Context, eventID, sellerID string, price float64) (*domain.Transfer, error)
+	// PublishTransfer publica una entrada con las reglas de domain/transfer_publish.go (KYC lo valida el router).
+	PublishTransfer(ctx context.Context, sellerID string, input domain.PublishTransferInput) (*domain.Transfer, error)
 	GetTransfer(ctx context.Context, transferID, currentUserID string) (*domain.Transfer, error)
 	UpdateTransferStatus(ctx context.Context, transferID, currentUserID string, status domain.TransferStatus, ticketURL *string) error
-	StartDeal(ctx context.Context, transferID, buyerID string) error
+	// ReserveTransfer reserva la entrada para el comprador (DefaultTransferReservationTTL) y abre el chat con el
+	// vendedor. Reservar de nuevo la propia reserva vigente no cambia nada.
+	ReserveTransfer(ctx context.Context, transferID, buyerID string) (*domain.Transfer, error)
 	GetTransfers(ctx context.Context, status *string, viewerID string) ([]domain.Transfer, error)
-	CreatePaymentPreference(ctx context.Context, transferID, buyerID string) (string, error)
-	HandleMercadoPagoWebhook(ctx context.Context, topic, id string) error
+	// StartCheckout crea el cobro de una reserva vigente con el token del vendedor (Mercado Pago Split).
+	StartCheckout(ctx context.Context, transferID, buyerID string) (*domain.TransferCheckoutResult, error)
+	// DeliverTicket: el vendedor entrega la entrada paga (archivo, o nil si la transfirió en la ticketera).
+	DeliverTicket(ctx context.Context, transferID, sellerID string, ticket *domain.TicketUpload) (*domain.Transfer, error)
+	// ConfirmReceived: el comprador confirma que recibió la entrada → COMPLETED.
+	ConfirmReceived(ctx context.Context, transferID, buyerID string) (*domain.Transfer, error)
+	// RefundTransfer devuelve el pago al comprador desde la cuenta del vendedor → REFUNDED (B9 y B10). Idempotente.
+	RefundTransfer(ctx context.Context, transferID, reason string, requestedBy *string) error
+	// ReceivePaymentNotification guarda una notificación del webhook (ya con la firma validada) y la procesa aparte.
+	// Un error es que no se pudo guardar: el webhook tiene que responder 5xx para que Mercado Pago la reintente.
+	ReceivePaymentNotification(ctx context.Context, n domain.PaymentNotification) error
+	// ProcessPaymentEvent consulta el pago con el token del vendedor y aplica el resultado a la transferencia.
+	ProcessPaymentEvent(ctx context.Context, eventID int64) error
+	// Disputas (B10).
+	OpenDispute(ctx context.Context, transferID, buyerID, reason string, files []domain.TicketUpload) (*domain.TransferDispute, error)
+	ReplyDispute(ctx context.Context, transferID, sellerID, reply string, files []domain.TicketUpload) (*domain.TransferDispute, error)
+	GetDispute(ctx context.Context, transferID, viewerID string) (*domain.TransferDispute, error)
+	// ListDisputes y ResolveDispute son del panel de ADMIN (el handler valida el rol).
+	ListDisputes(ctx context.Context, open bool) ([]domain.TransferDisputeCase, error)
+	ResolveDispute(ctx context.Context, transferID, adminID, resolution, note string) (*domain.TransferDispute, error)
+	// Trabajos programados (B9): cada uno devuelve cuántas transferencias tocó (la conciliación, cuántas diferencias
+	// encontró).
+	ReleaseExpiredReservations(ctx context.Context) (int, error)
+	RefundOverdueDeliveries(ctx context.Context) (int, error)
+	RemindPendingDeliveries(ctx context.Context) (int, error)
+	CompleteDueTransfers(ctx context.Context) (int, error)
+	ReconcilePayments(ctx context.Context) (int, error)
+	// RetryPaymentEvents vuelve a procesar las notificaciones pendientes (al arrancar y en el trabajo de B9).
+	RetryPaymentEvents(ctx context.Context) (int, error)
+}
+
+// PaymentAccountService conecta la cuenta de Mercado Pago del vendedor (OAuth) y da su token para cobrar.
+type PaymentAccountService interface {
+	// StartConnect devuelve el link de autorización de Mercado Pago para ese usuario.
+	StartConnect(ctx context.Context, userID string) (string, error)
+	// CompleteConnect procesa el callback de OAuth (sin sesión: el usuario sale del state cifrado).
+	CompleteConnect(ctx context.Context, code, state string) error
+	Account(ctx context.Context, userID string) (domain.PaymentAccountView, error)
+	Disconnect(ctx context.Context, userID string) error
+	// SellerAccessToken devuelve el token vigente del vendedor (lo renueva si está por vencer) y el id de la cuenta.
+	SellerAccessToken(ctx context.Context, userID string) (token, accountID string, err error)
+	// ReportRejectedToken marca la cuenta para volver a conectar cuando la pasarela rechazó su token vigente.
+	ReportRejectedToken(ctx context.Context, userID string) error
+	// RefreshExpiringTokens renueva los tokens que vencen pronto (B9). Las cuentas cuyo refresh token ya no sirve quedan
+	// para volver a conectar y se le avisa al vendedor.
+	RefreshExpiringTokens(ctx context.Context) (refreshed, expired int, err error)
 }
 
 type EventService interface {

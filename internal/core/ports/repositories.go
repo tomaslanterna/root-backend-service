@@ -57,12 +57,60 @@ type MessageRepository interface {
 	AcknowledgeMessages(ctx context.Context, chatID, userID string, messageIDs []string, read bool) error
 }
 
+// TransferDisputeRepository guarda las disputas (B10). Hay una sola abierta por transferencia.
+type TransferDisputeRepository interface {
+	// OpenDispute pasa la transferencia de TICKET_SENT a DISPUTED (si es de ese comprador y no venció auto_complete_at)
+	// y guarda la disputa, todo junto. Si la transferencia ya no está así devuelve domain.ErrTransferInvalidTransition.
+	OpenDispute(ctx context.Context, d domain.TransferDispute, now time.Time) (*domain.TransferDispute, error)
+	// GetLatestDispute: la última disputa de la transferencia. domain.ErrDisputeNotFound si no tiene.
+	GetLatestDispute(ctx context.Context, transferID string) (*domain.TransferDispute, error)
+	// ReplyDispute guarda la respuesta del vendedor si la disputa sigue abierta, sin respuesta y en plazo.
+	ReplyDispute(ctx context.Context, disputeID, reply string, evidence []string, now time.Time) (bool, error)
+	// ResolveDispute anota la decisión si la disputa sigue abierta.
+	ResolveDispute(ctx context.Context, disputeID, resolution, note, resolvedBy string, now time.Time) (bool, error)
+	// ListDisputeCases: las disputas abiertas (open) o resueltas, con su transferencia, las más viejas primero si están
+	// abiertas y las más nuevas primero si no.
+	ListDisputeCases(ctx context.Context, open bool, limit int) ([]domain.TransferDisputeCase, error)
+}
+
 type TransferRepository interface {
-	CreateTransfer(ctx context.Context, transfer *domain.Transfer) error
+	// CreatePublished guarda una transferencia nueva si el vendedor tiene menos de maxOpen sin cerrar en ese evento
+	// (con un lock por vendedor y evento, así dos publicaciones a la vez no pasan el tope). false: llegó al tope.
+	CreatePublished(ctx context.Context, transfer *domain.Transfer, maxOpen int) (bool, error)
 	GetTransferByID(ctx context.Context, id string) (*domain.Transfer, error)
 	// UpdateStatus cambia el estado solo si la transferencia está en alguno de `from`; false si no cambió nada.
 	UpdateStatus(ctx context.Context, transferID string, from []domain.TransferStatus, status domain.TransferStatus, ticketURL *string) (bool, error)
-	UpdateStartDeal(ctx context.Context, transferID, buyerID, chatID string) error
+	// Reserve reserva la transferencia para buyerID hasta `until`, si está disponible o su reserva venció (antes de
+	// `now`) y no es del mismo vendedor. Si buyerID ya tenía el chat con el vendedor lo mantiene; si no, pone chatID.
+	// Devuelve la transferencia como quedó, o nil si otro la reservó antes.
+	Reserve(ctx context.Context, transferID, buyerID, chatID string, until, now time.Time) (*domain.Transfer, error)
+	// ReleaseReservation vuelve la transferencia a AVAILABLE si sigue reservada para buyerID; false si no cambió nada.
+	ReleaseReservation(ctx context.Context, transferID, buyerID string) (bool, error)
+	// SetMarketplaceFee guarda la comisión de root del último checkout creado.
+	SetMarketplaceFee(ctx context.Context, transferID string, fee float64) error
+	// MarkPaid pasa a PAID una transferencia reservada (o con pago pendiente) para buyerID y fija el plazo de entrega.
+	// false si ya no estaba así.
+	MarkPaid(ctx context.Context, transferID, buyerID string, deliveryDueAt time.Time) (bool, error)
+	// MarkTicketSent pasa a TICKET_SENT una transferencia paga de sellerID, con la clave de la entrada (nil si se
+	// transfirió en la ticketera) y cuándo se completa sola. false si ya no estaba paga.
+	MarkTicketSent(ctx context.Context, transferID, sellerID string, ticketKey *string, autoCompleteAt time.Time) (bool, error)
+	// Trabajos programados (B9). Los que cambian estado toman de a `limit` filas con FOR UPDATE SKIP LOCKED y devuelven
+	// las transferencias ya cambiadas.
+	// ReleaseExpiredReservations vuelve a AVAILABLE las reservas vencidas antes de `before`.
+	ReleaseExpiredReservations(ctx context.Context, before time.Time, limit int) ([]domain.Transfer, error)
+	// ListOverdueDeliveries: ids de las transferencias pagas cuyo plazo de entrega venció antes de `now`.
+	ListOverdueDeliveries(ctx context.Context, now time.Time, limit int) ([]string, error)
+	// ListDeliveriesDueSoon: las pagas sin entregar cuyo plazo vence entre now y before, pagadas antes de paidBefore
+	// (updated_at: después del pago no cambia hasta la entrega).
+	ListDeliveriesDueSoon(ctx context.Context, now, before, paidBefore time.Time, limit int) ([]domain.Transfer, error)
+	// CompleteDue pasa a COMPLETED las entradas enviadas cuyo auto_complete_at venció (las disputadas no).
+	CompleteDue(ctx context.Context, now time.Time, limit int) ([]domain.Transfer, error)
+	// ListReconcileCandidates: transferencias cobrables (con cargo de servicio) que cambiaron desde `since`.
+	ListReconcileCandidates(ctx context.Context, since time.Time, limit int) ([]domain.Transfer, error)
+	// MarkPaymentPending pasa a PAYMENT_PENDING una transferencia reservada para buyerID (pago en efectivo iniciado).
+	MarkPaymentPending(ctx context.Context, transferID, buyerID string) (bool, error)
+	// ReleasePendingPayment vuelve a AVAILABLE una transferencia con el pago en efectivo de buyerID rechazado o vencido.
+	ReleasePendingPayment(ctx context.Context, transferID, buyerID string) (bool, error)
 	// GetTransfers lista las disponibles y las de viewerID (vendedor o comprador).
 	GetTransfers(ctx context.Context, status *string, viewerID string) ([]domain.Transfer, error)
 }

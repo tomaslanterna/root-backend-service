@@ -12,6 +12,10 @@ import (
 // 404 no existe, 409 cambio de estado no permitido y 500 (sin el detalle interno) para lo demás.
 func respondTransferError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, domain.ErrTicketRequired):
+		respondWithAPIError(w, http.StatusBadRequest, "ticket_required", "Adjuntá la entrada")
+	case errors.Is(err, domain.ErrTicketStorageUnavailable):
+		respondWithAPIError(w, http.StatusServiceUnavailable, "unavailable", "No se pueden subir archivos ahora")
 	case errors.Is(err, domain.ErrTransferInvalidInput):
 		respondWithError(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, domain.ErrTransferForbidden):
@@ -20,6 +24,9 @@ func respondTransferError(w http.ResponseWriter, err error) {
 		respondWithError(w, http.StatusNotFound, err.Error())
 	case errors.Is(err, domain.ErrTransferInvalidTransition):
 		respondWithError(w, http.StatusConflict, err.Error())
+	case errors.Is(err, domain.ErrPaymentsNotConfigured):
+		log.Printf("transfers: %v", err)
+		respondWithError(w, http.StatusServiceUnavailable, "Los pagos todavía no están disponibles")
 	default:
 		log.Printf("transfers: %v", err)
 		respondWithError(w, http.StatusInternalServerError, "No se pudo procesar la transferencia")
