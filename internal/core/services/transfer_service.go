@@ -88,8 +88,10 @@ func NewTransferServiceWithPublishing(
 //	TRANSFERS_SERVICE_FEE_PERCENT  cargo de servicio al comprador, en % (por defecto 15)
 //	TRANSFERS_MAX_OPEN_PER_EVENT   transferencias sin cerrar por persona y evento (por defecto 4)
 //	TRANSFERS_TICKETERAS           slugs aceptados separados por coma (vacío: cualquiera)
+//	TRANSFER_PROOF_SCREENSHOT_TICKETERAS  ticketeras que solo dan una captura, por coma (vacío: entraste)
 func TransferPublishRulesFromEnv() domain.TransferPublishRules {
 	rules := domain.DefaultTransferPublishRules()
+	rules.ScreenshotTicketeras = domain.TransferScreenshotTicketeras(os.Getenv("TRANSFER_PROOF_SCREENSHOT_TICKETERAS"))
 	if raw := strings.TrimSpace(os.Getenv("TRANSFERS_SERVICE_FEE_PERCENT")); raw != "" {
 		if v, err := strconv.ParseFloat(raw, 64); err == nil && v >= 0 && v <= 50 {
 			rules.ServiceFeePercent = v
@@ -188,6 +190,7 @@ func (s *transferService) PublishTransfer(ctx context.Context, sellerID string, 
 		ProofFileKey:    &in.ProofFileKey,
 		SellerAccountID: &account.ID,
 	}
+	transfer.FillProofVerified()
 	created, err := s.transferRepo.CreatePublished(ctx, transfer, p.Rules.MaxOpenPerEvent)
 	if err != nil {
 		return nil, fmt.Errorf("saving transfer: %w", err)
@@ -227,7 +230,7 @@ func checkPublishProof(ctx context.Context, p *TransferPublishing, event *domain
 	}
 	expected := domain.TransferProofExpectation{
 		EventTitle: event.Title, EventDate: event.Date, TierName: ticket.TierName,
-		FaceValue: ticket.FaceValue, Currency: ticket.Currency,
+		FaceValue: ticket.FaceValue, Currency: ticket.Currency, Ticketera: in.Ticketera,
 	}
 	reading, err := p.Proofs.ReadProof(ctx, domain.TransferProofDocument{Format: format, Data: data}, expected)
 	if err != nil {

@@ -87,6 +87,7 @@ type rowScanner interface {
 func scanTransfer(row rowScanner) (domain.Transfer, error) {
 	var t domain.Transfer
 	err := row.Scan(transferScanDest(&t)...)
+	t.FillProofVerified()
 	return t, err
 }
 

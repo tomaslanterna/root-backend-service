@@ -53,14 +53,18 @@ type Transfer struct {
 	UpdatedAt     time.Time      `json:"updated_at"`
 
 	// Cobro con Mercado Pago Split (migración 00015). Las transferencias viejas no los tienen.
-	Currency        *string    `json:"currency,omitempty"`
-	FaceValue       *float64   `json:"face_value,omitempty"`
-	TicketTierName  *string    `json:"ticket_tier_name,omitempty"`
-	ServiceFee      *float64   `json:"service_fee,omitempty"`
-	MarketplaceFee  *float64   `json:"-"` // interno: lo que root se lleva en Mercado Pago, después de su comisión
-	DeliveryMethod  *string    `json:"delivery_method,omitempty"`
-	Ticketera       *string    `json:"ticketera,omitempty"`
-	ProofFileKey    *string    `json:"-"` // clave S3 del comprobante de compra; se muestra con URL firmada
+	Currency       *string  `json:"currency,omitempty"`
+	FaceValue      *float64 `json:"face_value,omitempty"`
+	TicketTierName *string  `json:"ticket_tier_name,omitempty"`
+	ServiceFee     *float64 `json:"service_fee,omitempty"`
+	MarketplaceFee *float64 `json:"-"` // interno: lo que root se lleva en Mercado Pago, después de su comisión
+	DeliveryMethod *string  `json:"delivery_method,omitempty"`
+	Ticketera      *string  `json:"ticketera,omitempty"`
+	ProofFileKey   *string  `json:"-"` // clave S3 del comprobante de compra; se muestra con URL firmada
+	// ProofVerified: true si el comprobante es el original de la ticketera (PDF o mail), false si es una captura sin
+	// verificar (ticketeras que solo dan captura). No se guarda: sale de ProofFileKey (FillProofVerified). Sin
+	// comprobante no va en el JSON.
+	ProofVerified   *bool      `json:"proof_verified,omitempty"`
 	ReservedUntil   *time.Time `json:"reserved_until,omitempty"`
 	DeliveryDueAt   *time.Time `json:"delivery_due_at,omitempty"`
 	AutoCompleteAt  *time.Time `json:"auto_complete_at,omitempty"`

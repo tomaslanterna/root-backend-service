@@ -25,12 +25,14 @@ type Config struct {
 	LookupTXT func(ctx context.Context, name string) ([]string, error)
 	// DNSTimeout: 0 usa DefaultDNSTimeout.
 	DNSTimeout time.Duration
+	// ScreenshotTicketeras: ticketeras que solo dan una captura; para estas se acepta una imagen sin verificar.
+	ScreenshotTicketeras []string
 }
 
 // ConfigFromEnv lee TRANSFER_PROOF_SENDER_DOMAINS (dominios separados por coma; vacío acepta cualquier dominio que
-// no sea un correo personal).
+// no sea un correo personal) y TRANSFER_PROOF_SCREENSHOT_TICKETERAS (vacío: domain.DefaultTransferScreenshotTicketeras).
 func ConfigFromEnv() Config {
-	var cfg Config
+	cfg := Config{ScreenshotTicketeras: domain.TransferScreenshotTicketeras(os.Getenv("TRANSFER_PROOF_SCREENSHOT_TICKETERAS"))}
 	for _, item := range strings.Split(os.Getenv("TRANSFER_PROOF_SENDER_DOMAINS"), ",") {
 		if item = strings.Trim(strings.ToLower(strings.TrimSpace(item)), "."); item != "" {
 			cfg.SenderDomains = append(cfg.SenderDomains, item)
@@ -41,14 +43,15 @@ func ConfigFromEnv() Config {
 
 // Checker decide si un archivo es el comprobante original de la ticketera. Es seguro para uso concurrente.
 type Checker struct {
-	senderDomains []string
-	lookupTXT     func(ctx context.Context, name string) ([]string, error)
-	dnsTimeout    time.Duration
+	senderDomains        []string
+	screenshotTicketeras []string
+	lookupTXT            func(ctx context.Context, name string) ([]string, error)
+	dnsTimeout           time.Duration
 }
 
 // NewChecker arma el revisor de autenticidad.
 func NewChecker(cfg Config) *Checker {
-	c := &Checker{senderDomains: cfg.SenderDomains, lookupTXT: cfg.LookupTXT, dnsTimeout: cfg.DNSTimeout}
+	c := &Checker{senderDomains: cfg.SenderDomains, screenshotTicketeras: cfg.ScreenshotTicketeras, lookupTXT: cfg.LookupTXT, dnsTimeout: cfg.DNSTimeout}
 	if c.lookupTXT == nil {
 		c.lookupTXT = net.DefaultResolver.LookupTXT
 	}
@@ -58,10 +61,11 @@ func NewChecker(cfg Config) *Checker {
 	return c
 }
 
-// Check devuelve el formato ("pdf" o "eml") y el Content-Type con el que se guarda, o un rechazo
-// (*domain.TransferPublishError: proof_not_original, o proof_check_unavailable si el DNS no respondió). El tipo se
-// decide por el contenido, nunca por el nombre ni el Content-Type que manda el cliente.
-func (c *Checker) Check(ctx context.Context, data []byte) (format, contentType string, err error) {
+// Check devuelve el formato ("pdf", "eml" o, para una ticketera que solo da captura, "jpg"/"png"/"webp") y el
+// Content-Type con el que se guarda, o un rechazo (*domain.TransferPublishError: proof_not_original, o
+// proof_check_unavailable si el DNS no respondió). El tipo se decide por el contenido, nunca por el nombre ni el
+// Content-Type que manda el cliente. ticketera es el slug que eligió el vendedor (puede venir vacío).
+func (c *Checker) Check(ctx context.Context, data []byte, ticketera string) (format, contentType string, err error) {
 	if len(data) == 0 {
 		return "", "", domain.ProofScreenshotError()
 	}
@@ -72,6 +76,10 @@ func (c *Checker) Check(ctx context.Context, data []byte) (format, contentType s
 		return domain.TransferProofPDF, "application/pdf", nil
 	}
 	if isImage(data) {
+		// Entraste (y las de la lista) no dan comprobante: la captura se acepta sin verificar.
+		if format, contentType, ok := screenshotFormat(data); ok && domain.AcceptsScreenshotProof(c.screenshotTicketeras, ticketera) {
+			return format, contentType, nil
+		}
 		return "", "", domain.ProofScreenshotError()
 	}
 	if msg, ok := looksLikeMail(data); ok {
@@ -81,6 +89,20 @@ func (c *Checker) Check(ctx context.Context, data []byte) (format, contentType s
 		return domain.TransferProofEML, "message/rfc822", nil
 	}
 	return "", "", domain.ProofScreenshotError()
+}
+
+// screenshotFormat: las capturas que se guardan (la web las manda ya pasadas a JPEG).
+func screenshotFormat(data []byte) (format, contentType string, ok bool) {
+	contentType = http.DetectContentType(data)
+	switch contentType {
+	case "image/jpeg":
+		return domain.TransferProofJPG, contentType, true
+	case "image/png":
+		return domain.TransferProofPNG, contentType, true
+	case "image/webp":
+		return domain.TransferProofWEBP, contentType, true
+	}
+	return "", "", false
 }
 
 // isImage: cualquier imagen (JPG, PNG, WebP, GIF, HEIC/HEIF de los iPhone).

@@ -57,8 +57,17 @@ func TestNormalizePublishInput(t *testing.T) {
 		{name: "comprobante en mail", mutate: func(in *PublishTransferInput) {
 			in.ProofFileKey = "transfers/proofs/seller-1/0b5c1a3e-7f0e-4a51-9d0c-3f5b2a1c9e77.eml"
 		}},
-		{name: "comprobante en foto (subido antes)", mutate: func(in *PublishTransferInput) {
+		{name: "captura de una ticketera que da comprobante", mutate: func(in *PublishTransferInput) {
 			in.ProofFileKey = "transfers/proofs/seller-1/0b5c1a3e-7f0e-4a51-9d0c-3f5b2a1c9e77.jpg"
+		}, code: PublishErrProofNotOriginal},
+		{name: "captura de Entraste", mutate: func(in *PublishTransferInput) {
+			in.Ticketera, in.ProofFileKey = "Entraste", "transfers/proofs/seller-1/0b5c1a3e-7f0e-4a51-9d0c-3f5b2a1c9e77.jpg"
+		}},
+		{name: "captura de Entraste sin lista de capturas", mutate: func(in *PublishTransferInput) {
+			in.Ticketera, in.ProofFileKey = "entraste", "transfers/proofs/seller-1/0b5c1a3e-7f0e-4a51-9d0c-3f5b2a1c9e77.png"
+		}, rules: &TransferPublishRules{}, code: PublishErrProofNotOriginal},
+		{name: "gif", mutate: func(in *PublishTransferInput) {
+			in.Ticketera, in.ProofFileKey = "entraste", "transfers/proofs/seller-1/0b5c1a3e-7f0e-4a51-9d0c-3f5b2a1c9e77.gif"
 		}, code: PublishErrProofRequired},
 	}
 	for _, tc := range cases {

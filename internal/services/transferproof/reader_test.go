@@ -30,6 +30,12 @@ func TestVerifierChecksAuthenticityBeforeReading(t *testing.T) {
 			Data: signMail(t, rawMail("ventas@tickets.example.uy", mailBody), "tickets.example.uy")}, err: ai.ErrGeminiNotConfigured},
 		{name: "PDF original pero sin Gemini", doc: domain.TransferProofDocument{Format: domain.TransferProofPDF, Data: buildPDF(pdfOptions{})},
 			err: ai.ErrGeminiNotConfigured},
+		{name: "captura sin chequeo de autenticidad, se lee igual", doc: domain.TransferProofDocument{Format: domain.TransferProofJPG,
+			Data: sampleImages(t).jpg}, err: ai.ErrGeminiNotConfigured},
+		{name: "captura que no es la imagen que dice la clave", doc: domain.TransferProofDocument{Format: domain.TransferProofJPG,
+			Data: sampleImages(t).png}, code: domain.PublishErrProofNotOriginal},
+		{name: "PDF guardado como captura", doc: domain.TransferProofDocument{Format: domain.TransferProofPNG,
+			Data: buildPDF(pdfOptions{})}, code: domain.PublishErrProofNotOriginal},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -45,12 +51,12 @@ func TestVerifierChecksAuthenticityBeforeReading(t *testing.T) {
 }
 
 func TestDecodeProofReading(t *testing.T) {
-	reading, err := decodeProofReading("```json\n{\"is_purchase_proof\":true,\"event_matches\":true,\"tier_name\":\"Tanda 2\",\"tier_matches\":true," +
+	reading, err := decodeProofReading("```json\n{\"is_purchase_proof\":true,\"ticketera_matches\":true,\"event_matches\":true,\"tier_name\":\"Tanda 2\",\"tier_matches\":true," +
 		"\"unit_price\":1500.5,\"currency\":\"UYU\",\"quantity\":2,\"order_id\":\"A-9\"}\n```")
 	if err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	want := domain.TransferProofReading{IsPurchaseProof: true, EventMatches: true, TierName: "Tanda 2", TierMatches: true,
+	want := domain.TransferProofReading{IsPurchaseProof: true, TicketeraMatches: true, EventMatches: true, TierName: "Tanda 2", TierMatches: true,
 		UnitPrice: 1500.5, Currency: "UYU", Quantity: 2, OrderID: "A-9"}
 	if *reading != want {
 		t.Fatalf("lectura = %+v", *reading)
@@ -65,15 +71,17 @@ func TestDecodeProofReading(t *testing.T) {
 func TestProofPromptHasExpectedData(t *testing.T) {
 	prompt := proofPrompt(domain.TransferProofExpectation{
 		EventTitle: "Fiesta de fin de año", EventDate: time.Date(2027, 1, 1, 2, 0, 0, 0, time.UTC),
-		TierName: "General - Tanda 2", FaceValue: 1500, Currency: "UYU",
+		TierName: "General - Tanda 2", FaceValue: 1500, Currency: "UYU", Ticketera: "redtickets",
 	})
-	for _, want := range []string{`"Fiesta de fin de año"`, "2026-12-31 23:00", `"General - Tanda 2"`, "UYU", "SIN cargos de servicio"} {
+	for _, want := range []string{`"Fiesta de fin de año"`, "2026-12-31 23:00", `"General - Tanda 2"`, "UYU", "SIN cargos de servicio",
+		`"RedTickets"`, "ticketera_matches: false SOLO", "3 × UYU 1.600,00", "unit_price 1600", "por el SENTIDO",
+		`"Campo Vip 1 - Acceso hasta las 00:00hs - Preventa Santander" coincide con "Campo VIP 1"`} {
 		if !strings.Contains(prompt, want) {
 			t.Errorf("el prompt no dice %q", want)
 		}
 	}
 	schema := proofSchema()
-	if len(schema.Required) != 8 || schema.Properties["unit_price"] == nil {
+	if len(schema.Required) != 9 || schema.Properties["unit_price"] == nil || schema.Properties["ticketera_matches"] == nil {
 		t.Fatalf("schema = %+v", schema)
 	}
 }

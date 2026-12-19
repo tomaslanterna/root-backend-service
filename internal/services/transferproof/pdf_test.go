@@ -113,7 +113,7 @@ func TestCheckerPDF(t *testing.T) {
 	checker := NewChecker(Config{LookupTXT: fakeDNS(t)})
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			format, contentType, err := checker.Check(context.Background(), buildPDF(tc.opts))
+			format, contentType, err := checker.Check(context.Background(), buildPDF(tc.opts), "")
 			if tc.edited {
 				if domain.PublishErrorCode(err) != domain.PublishErrProofNotOriginal || !bytes.Contains([]byte(err.Error()), []byte("editado")) {
 					t.Fatalf("tenía que rechazarse como editado: %v", err)
@@ -141,7 +141,10 @@ func TestReadPDFFacts(t *testing.T) {
 	}
 }
 
-func TestCheckerRejectsImagesAndOtherFiles(t *testing.T) {
+type testImages struct{ jpg, png, webp, heic []byte }
+
+func sampleImages(t *testing.T) testImages {
+	t.Helper()
 	img := image.NewRGBA(image.Rect(0, 0, 4, 4))
 	img.Set(1, 1, color.White)
 	var jpg, pngBuf bytes.Buffer
@@ -151,16 +154,49 @@ func TestCheckerRejectsImagesAndOtherFiles(t *testing.T) {
 	if err := png.Encode(&pngBuf, img); err != nil {
 		t.Fatal(err)
 	}
-	heic := append([]byte{0, 0, 0, 24}, []byte("ftypheic\x00\x00\x00\x00mif1heic")...)
-	webp := []byte("RIFF\x24\x00\x00\x00WEBPVP8 ")
-	checker := NewChecker(Config{LookupTXT: fakeDNS(t)})
-	for name, data := range map[string][]byte{
-		"jpeg": jpg.Bytes(), "png": pngBuf.Bytes(), "heic": heic, "webp": webp,
-		"html": []byte("<html><body>Entrada</body></html>"), "texto": []byte("hola"), "vacío": nil,
+	return testImages{
+		jpg: jpg.Bytes(), png: pngBuf.Bytes(),
+		webp: []byte("RIFF\x24\x00\x00\x00WEBPVP8 "),
+		heic: append([]byte{0, 0, 0, 24}, []byte("ftypheic\x00\x00\x00\x00mif1heic")...),
+	}
+}
+
+func TestCheckerRejectsImagesAndOtherFiles(t *testing.T) {
+	imgs := sampleImages(t)
+	checker := NewChecker(Config{LookupTXT: fakeDNS(t), ScreenshotTicketeras: []string{"entraste"}})
+	for name, tc := range map[string]struct {
+		data      []byte
+		ticketera string
+	}{
+		"jpeg sin ticketera": {imgs.jpg, ""}, "jpeg de redtickets": {imgs.jpg, "redtickets"}, "png": {imgs.png, "tickantel"},
+		"webp": {imgs.webp, ""}, "heic de entraste": {imgs.heic, "entraste"},
+		"html": {[]byte("<html><body>Entrada</body></html>"), "entraste"}, "texto": {[]byte("hola"), ""}, "vacío": {nil, "entraste"},
 	} {
-		_, _, err := checker.Check(context.Background(), data)
+		_, _, err := checker.Check(context.Background(), tc.data, tc.ticketera)
 		if domain.PublishErrorCode(err) != domain.PublishErrProofNotOriginal || err.Error() != "Subí el PDF o el mail original de la ticketera: capturas y fotos no sirven" {
 			t.Errorf("%s: err = %v", name, err)
 		}
+	}
+}
+
+func TestCheckerAcceptsScreenshotOfScreenshotTicketera(t *testing.T) {
+	imgs := sampleImages(t)
+	checker := NewChecker(Config{LookupTXT: fakeDNS(t), ScreenshotTicketeras: []string{"entraste"}})
+	for name, tc := range map[string]struct {
+		data              []byte
+		format, mediaType string
+	}{
+		"jpeg": {imgs.jpg, domain.TransferProofJPG, "image/jpeg"},
+		"png":  {imgs.png, domain.TransferProofPNG, "image/png"},
+		"webp": {imgs.webp, domain.TransferProofWEBP, "image/webp"},
+	} {
+		format, contentType, err := checker.Check(context.Background(), tc.data, "Entraste")
+		if err != nil || format != tc.format || contentType != tc.mediaType {
+			t.Errorf("%s: formato = %q, tipo = %q, err = %v", name, format, contentType, err)
+		}
+	}
+	// Un PDF sigue pasando por la revisión con cualquier ticketera.
+	if _, _, err := checker.Check(context.Background(), buildPDF(pdfOptions{info: "/Producer (iLovePDF)"}), "entraste"); domain.PublishErrorCode(err) != domain.PublishErrProofNotOriginal {
+		t.Fatalf("PDF editado de entraste: err = %v", err)
 	}
 }

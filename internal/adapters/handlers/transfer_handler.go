@@ -30,9 +30,10 @@ type TransferHandler struct {
 }
 
 // TransferProofChecker decide si el comprobante subido es el original de la ticketera (transferproof.Checker lo
-// cumple). Devuelve el formato ("pdf" o "eml") y el Content-Type, o un *domain.TransferPublishError.
+// cumple). Devuelve el formato ("pdf", "eml" o, para una ticketera que solo da captura, "jpg"/"png"/"webp") y el
+// Content-Type, o un *domain.TransferPublishError. ticketera es el slug que manda el vendedor (puede venir vacío).
 type TransferProofChecker interface {
-	Check(ctx context.Context, data []byte) (format, contentType string, err error)
+	Check(ctx context.Context, data []byte, ticketera string) (format, contentType string, err error)
 }
 
 // NewTransferHandler arma el handler. El comprobante se revisa con transferproof y la configuración del entorno hasta
@@ -110,9 +111,11 @@ func writePublishTransferError(w http.ResponseWriter, err error) {
 const maxTransferProofBytes = domain.MaxTransferProofBytes
 
 // UploadProof guarda el comprobante de compra en la carpeta privada del vendedor y devuelve su clave
-// (POST /v1/transfers/proofs, multipart con "file"). Solo el original de la ticketera: el PDF tal cual llegó o el
-// mail de la compra (.eml, con firma DKIM). Fotos, capturas y PDF editados se rechazan con proof_not_original (422).
-// La clave se manda después en proof_file_key al publicar.
+// (POST /v1/transfers/proofs, multipart con "file" y "ticketera" opcional, el slug). Solo el original de la
+// ticketera: el PDF tal cual llegó o el mail de la compra (.eml, con firma DKIM). Fotos, capturas y PDF editados se
+// rechazan con proof_not_original (422), salvo una captura (JPG/PNG/WebP) de una ticketera que no da comprobante
+// (Entraste, domain.DefaultTransferScreenshotTicketeras), que se acepta sin verificar. La clave se manda después en
+// proof_file_key al publicar.
 func (h *TransferHandler) UploadProof(w http.ResponseWriter, r *http.Request) {
 	sellerID, ok := apiUser(w, r)
 	if !ok {
@@ -151,7 +154,8 @@ func (h *TransferHandler) UploadProof(w http.ResponseWriter, r *http.Request) {
 		respondWithAPIError(w, http.StatusRequestEntityTooLarge, "file_too_large", "El archivo pesa más de 10 MB")
 		return
 	}
-	ext, contentType, err := h.proofs.Check(r.Context(), data)
+	ticketera := strings.ToLower(strings.TrimSpace(r.FormValue("ticketera")))
+	ext, contentType, err := h.proofs.Check(r.Context(), data, ticketera)
 	if err != nil {
 		writePublishTransferError(w, err)
 		return

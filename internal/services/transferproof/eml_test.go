@@ -162,7 +162,7 @@ func TestCheckerMail(t *testing.T) {
 				lookup = fakeDNS(t, tc.dns...)
 			}
 			checker := NewChecker(Config{SenderDomains: tc.senders, LookupTXT: lookup})
-			format, contentType, err := checker.Check(context.Background(), tc.data(t))
+			format, contentType, err := checker.Check(context.Background(), tc.data(t), "")
 			if got := domain.PublishErrorCode(err); got != tc.code {
 				t.Fatalf("código = %q, se esperaba %q (err %v)", got, tc.code, err)
 			}
@@ -180,7 +180,7 @@ func TestCheckerMailDNSUsesRequestContextWithTimeout(t *testing.T) {
 		_, hadDeadline = ctx.Deadline()
 		return lookup(ctx, name)
 	}})
-	if _, _, err := checker.Check(context.Background(), signMail(t, rawMail("ventas@tickets.example.uy", mailBody), "tickets.example.uy")); err != nil {
+	if _, _, err := checker.Check(context.Background(), signMail(t, rawMail("ventas@tickets.example.uy", mailBody), "tickets.example.uy"), ""); err != nil {
 		t.Fatalf("Check: %v", err)
 	}
 	if !hadDeadline {
@@ -209,6 +209,15 @@ func TestConfigFromEnv(t *testing.T) {
 	t.Setenv("TRANSFER_PROOF_SENDER_DOMAINS", "")
 	if cfg := ConfigFromEnv(); cfg.SenderDomains != nil {
 		t.Fatalf("vacío tenía que aceptar cualquier dominio: %q", cfg.SenderDomains)
+	}
+
+	t.Setenv("TRANSFER_PROOF_SCREENSHOT_TICKETERAS", "")
+	if cfg := ConfigFromEnv(); len(cfg.ScreenshotTicketeras) != 1 || cfg.ScreenshotTicketeras[0] != "entraste" {
+		t.Fatalf("por defecto solo entraste: %q", cfg.ScreenshotTicketeras)
+	}
+	t.Setenv("TRANSFER_PROOF_SCREENSHOT_TICKETERAS", " Entraste, Otra ")
+	if cfg := ConfigFromEnv(); len(cfg.ScreenshotTicketeras) != 2 || cfg.ScreenshotTicketeras[1] != "otra" {
+		t.Fatalf("lista = %q", cfg.ScreenshotTicketeras)
 	}
 }
 

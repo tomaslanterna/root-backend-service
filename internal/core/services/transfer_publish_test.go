@@ -111,10 +111,10 @@ func newPublishFixture() *publishFixture {
 		accounts: &fakePublishAccounts{account: &domain.PaymentAccount{
 			ID: "acct-1", UserID: "seller-1", Provider: domain.PaymentProviderMercadoPago, Country: "UY", Status: domain.PaymentAccountActive,
 		}},
-		rules: domain.TransferPublishRules{ServiceFeePercent: 15, MaxOpenPerEvent: 3},
+		rules: domain.TransferPublishRules{ServiceFeePercent: 15, MaxOpenPerEvent: 3, ScreenshotTicketeras: []string{"entraste"}},
 		files: &fakeProofFiles{data: map[string][]byte{publishProofKey: []byte("%PDF-1.7 comprobante")}},
 		proofs: &fakeProofReader{reading: &domain.TransferProofReading{
-			IsPurchaseProof: true, EventMatches: true, TierName: "General", TierMatches: true, UnitPrice: 1500, Currency: "UYU", Quantity: 1,
+			IsPurchaseProof: true, TicketeraMatches: true, EventMatches: true, TierName: "General", TierMatches: true, UnitPrice: 1500, Currency: "UYU", Quantity: 1,
 		}},
 	}
 }
@@ -168,12 +168,62 @@ func TestPublishTransferReadsProofAgainstChosenTier(t *testing.T) {
 	if f.proofs.calls != 1 || f.proofs.got.Format != domain.TransferProofPDF || string(f.proofs.got.Data) != "%PDF-1.7 comprobante" {
 		t.Fatalf("lectura = %d, documento = %+v", f.proofs.calls, f.proofs.got)
 	}
-	want := domain.TransferProofExpectation{EventTitle: "Fiesta de fin de año", EventDate: f.events.event.Date, TierName: "General", FaceValue: 1500, Currency: "UYU"}
+	want := domain.TransferProofExpectation{EventTitle: "Fiesta de fin de año", EventDate: f.events.event.Date, TierName: "General", FaceValue: 1500, Currency: "UYU", Ticketera: "redtickets"}
 	if f.proofs.expected != want {
 		t.Fatalf("esperado = %+v", f.proofs.expected)
 	}
 	if !f.proofs.deadline || f.files.max != domain.MaxTransferProofBytes {
 		t.Fatalf("la lectura tiene que tener timeout (%v) y la descarga tope (%d)", f.proofs.deadline, f.files.max)
+	}
+}
+
+const publishScreenshotKey = "transfers/proofs/seller-1/0b5c1a3e-7f0e-4a51-9d0c-3f5b2a1c9e77.jpg"
+
+func TestPublishTransferProofVerifiedFlag(t *testing.T) {
+	f := newPublishFixture()
+	transfer, err := f.service().PublishTransfer(context.Background(), "seller-1", publishInput())
+	if err != nil || transfer.ProofVerified == nil || !*transfer.ProofVerified {
+		t.Fatalf("PDF: proof_verified = %v, err = %v", transfer.ProofVerified, err)
+	}
+}
+
+func TestPublishTransferScreenshotOfEntraste(t *testing.T) {
+	f := newPublishFixture()
+	f.files.data[publishScreenshotKey] = []byte("\xff\xd8\xff captura")
+	in := publishInput()
+	in.Ticketera, in.ProofFileKey = "entraste", publishScreenshotKey
+	transfer, err := f.service().PublishTransfer(context.Background(), "seller-1", in)
+	if err != nil {
+		t.Fatalf("PublishTransfer: %v", err)
+	}
+	// La captura se lee igual (evento, tanda, precio) y la transferencia queda sin verificar.
+	if f.proofs.calls != 1 || f.proofs.got.Format != domain.TransferProofJPG || f.proofs.expected.Ticketera != "entraste" {
+		t.Fatalf("lectura = %d, documento = %q, esperado = %+v", f.proofs.calls, f.proofs.got.Format, f.proofs.expected)
+	}
+	if transfer.ProofVerified == nil || *transfer.ProofVerified {
+		t.Fatalf("proof_verified = %v, se esperaba false", transfer.ProofVerified)
+	}
+
+	// La misma captura no se lee si la tanda no coincide.
+	f = newPublishFixture()
+	f.files.data[publishScreenshotKey] = []byte("\xff\xd8\xff captura")
+	f.proofs.reading.TierMatches = false
+	if _, err := f.service().PublishTransfer(context.Background(), "seller-1", in); domain.PublishErrorCode(err) != domain.PublishErrProofTierMismatch {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestPublishTransferScreenshotOfOtherTicketeraIsRejected(t *testing.T) {
+	f := newPublishFixture()
+	f.files.data[publishScreenshotKey] = []byte("\xff\xd8\xff captura")
+	in := publishInput() // redtickets
+	in.ProofFileKey = publishScreenshotKey
+	_, err := f.service().PublishTransfer(context.Background(), "seller-1", in)
+	if domain.PublishErrorCode(err) != domain.PublishErrProofNotOriginal || len(f.repo.created) != 0 {
+		t.Fatalf("err = %v, guardadas = %d", err, len(f.repo.created))
+	}
+	if f.proofs.calls != 0 {
+		t.Fatalf("no tenía que leer el comprobante: %d", f.proofs.calls)
 	}
 }
 
@@ -184,6 +234,7 @@ func TestPublishTransferProofRejections(t *testing.T) {
 		code   string
 	}{
 		{name: "no es un comprobante", mutate: func(f *publishFixture) { f.proofs.reading.IsPurchaseProof = false }, code: domain.PublishErrProofUnreadable},
+		{name: "otra ticketera", mutate: func(f *publishFixture) { f.proofs.reading.TicketeraMatches = false }, code: domain.PublishErrProofTicketeraMismatch},
 		{name: "otro evento", mutate: func(f *publishFixture) { f.proofs.reading.EventMatches = false }, code: domain.PublishErrProofEventMismatch},
 		{name: "otra tanda", mutate: func(f *publishFixture) { f.proofs.reading.TierMatches = false }, code: domain.PublishErrProofTierMismatch},
 		{name: "otro precio", mutate: func(f *publishFixture) { f.proofs.reading.UnitPrice = 1800 }, code: domain.PublishErrProofPriceMismatch},
@@ -295,4 +346,35 @@ func TestTransferPublishRulesFromEnv(t *testing.T) {
 	if rules.ServiceFeePercent != domain.DefaultTransferServiceFeePercent || rules.MaxOpenPerEvent != domain.DefaultTransferMaxOpenPerEvent || rules.Ticketeras != nil {
 		t.Fatalf("con valores inválidos tenían que quedar los de por defecto: %+v", rules)
 	}
+}
+
+func TestTransferListingAndDetailShowProofVerified(t *testing.T) {
+	repo := newFakeTransferRepo()
+	pdf, shot := publishProofKey, publishScreenshotKey
+	repo.transfers["t-pdf"] = &domain.Transfer{ID: "t-pdf", SellerID: "seller-1", Status: domain.TransferStatusAvailable, ProofFileKey: &pdf}
+	repo.transfers["t-shot"] = &domain.Transfer{ID: "t-shot", SellerID: "seller-1", Status: domain.TransferStatusAvailable, ProofFileKey: &shot}
+	repo.transfers["t-old"] = &domain.Transfer{ID: "t-old", SellerID: "seller-1", Status: domain.TransferStatusAvailable}
+	svc := NewTransferService(repo, &fakeTransferChatRepo{}, &fakeTransferMessageRepo{})
+
+	want := map[string]*bool{"t-pdf": ptrBool(true), "t-shot": ptrBool(false), "t-old": nil}
+	// El listado lo ve quien compra (no es parte del trato).
+	list, err := svc.GetTransfers(context.Background(), nil, "buyer-x")
+	if err != nil || len(list) != 3 {
+		t.Fatalf("GetTransfers: %d, %v", len(list), err)
+	}
+	for _, transfer := range list {
+		if !sameBoolPtr(transfer.ProofVerified, want[transfer.ID]) {
+			t.Fatalf("listado %s: proof_verified = %v", transfer.ID, transfer.ProofVerified)
+		}
+	}
+	detail, err := svc.GetTransfer(context.Background(), "t-shot", "seller-1")
+	if err != nil || !sameBoolPtr(detail.ProofVerified, ptrBool(false)) {
+		t.Fatalf("detalle: proof_verified = %v, err = %v", detail.ProofVerified, err)
+	}
+}
+
+func ptrBool(v bool) *bool { return &v }
+
+func sameBoolPtr(a, b *bool) bool {
+	return (a == nil && b == nil) || (a != nil && b != nil && *a == *b)
 }

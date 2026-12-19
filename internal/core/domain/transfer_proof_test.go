@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -19,7 +20,7 @@ func proofExpectation() TransferProofExpectation {
 
 func okReading() TransferProofReading {
 	return TransferProofReading{
-		IsPurchaseProof: true, EventMatches: true, TierName: "Tanda 2", TierMatches: true,
+		IsPurchaseProof: true, TicketeraMatches: true, EventMatches: true, TierName: "Tanda 2", TierMatches: true,
 		UnitPrice: 1500, Currency: "UYU", Quantity: 1, OrderID: "A-1",
 	}
 }
@@ -40,8 +41,23 @@ func TestCheckProofReading(t *testing.T) {
 		{name: "en dólares", mutate: func(r *TransferProofReading, e *TransferProofExpectation) {
 			e.FaceValue, e.Currency, r.UnitPrice, r.Currency = 40, TransferCurrencyUSD, 40, "U$S"
 		}},
+		{name: "varias entradas: cuenta el precio de una (RedTickets, 3 × UYU 1.600)", mutate: func(r *TransferProofReading, e *TransferProofExpectation) {
+			e.TierName, e.FaceValue = "Campo VIP 1", 1600
+			r.TierName, r.Quantity, r.UnitPrice = "Campo Vip 1 - Acceso hasta las 00:00hs - Preventa Santander", 3, 1600
+		}},
 		{name: "no es comprobante", mutate: func(r *TransferProofReading, _ *TransferProofExpectation) { r.IsPurchaseProof = false },
 			code: PublishErrProofUnreadable},
+		{name: "no es comprobante gana a otra ticketera", mutate: func(r *TransferProofReading, _ *TransferProofExpectation) {
+			r.IsPurchaseProof, r.TicketeraMatches = false, false
+		}, code: PublishErrProofUnreadable},
+		{name: "otra ticketera", mutate: func(r *TransferProofReading, _ *TransferProofExpectation) { r.TicketeraMatches = false },
+			code: PublishErrProofTicketeraMismatch, contains: []string{"elegí la ticketera donde compraste"}},
+		{name: "otra ticketera gana a otro evento", mutate: func(r *TransferProofReading, _ *TransferProofExpectation) {
+			r.TicketeraMatches, r.EventMatches = false, false
+		}, code: PublishErrProofTicketeraMismatch},
+		{name: "el total de varias no es el precio", mutate: func(r *TransferProofReading, _ *TransferProofExpectation) {
+			r.Quantity, r.UnitPrice = 3, 4500
+		}, code: PublishErrProofPriceMismatch},
 		{name: "otro evento", mutate: func(r *TransferProofReading, _ *TransferProofExpectation) { r.EventMatches = false },
 			code: PublishErrProofEventMismatch, contains: []string{"Fiesta de prueba"}},
 		{name: "otra tanda", mutate: func(r *TransferProofReading, _ *TransferProofExpectation) { r.TierMatches = false },
@@ -99,11 +115,66 @@ func TestFormatMoney(t *testing.T) {
 	}
 }
 
+func TestTransferProofVerified(t *testing.T) {
+	key := func(s string) *string { return &s }
+	cases := []struct {
+		name string
+		key  *string
+		want *bool
+	}{
+		{"pdf", key("transfers/proofs/u/x.pdf"), boolPtr(true)},
+		{"eml", key("transfers/proofs/u/x.eml"), boolPtr(true)},
+		{"captura", key("transfers/proofs/u/x.jpg"), boolPtr(false)},
+		{"png", key("transfers/proofs/u/x.png"), boolPtr(false)},
+		{"sin comprobante", nil, nil},
+		{"clave vacía", key(""), nil},
+	}
+	for _, tc := range cases {
+		transfer := &Transfer{ID: "t1", ProofFileKey: tc.key}
+		transfer.FillProofVerified()
+		got := transfer.ProofVerified
+		if (got == nil) != (tc.want == nil) || (got != nil && *got != *tc.want) {
+			t.Fatalf("%s: proof_verified = %v, se esperaba %v", tc.name, got, tc.want)
+		}
+		raw, _ := json.Marshal(transfer)
+		has := strings.Contains(string(raw), `"proof_verified"`)
+		if has != (tc.want != nil) {
+			t.Fatalf("%s: JSON %s", tc.name, raw)
+		}
+		if tc.want != nil && !*tc.want && !strings.Contains(string(raw), `"proof_verified":false`) {
+			t.Fatalf("%s: una captura tiene que ir como false: %s", tc.name, raw)
+		}
+		if strings.Contains(string(raw), "transfers/proofs") {
+			t.Fatalf("%s: la clave del comprobante no se muestra: %s", tc.name, raw)
+		}
+	}
+}
+
+func boolPtr(v bool) *bool { return &v }
+
+func TestTransferScreenshotTicketeras(t *testing.T) {
+	if got := TransferScreenshotTicketeras(""); len(got) != 1 || got[0] != "entraste" {
+		t.Fatalf("por defecto = %q", got)
+	}
+	got := TransferScreenshotTicketeras(" Entraste , Otra,,")
+	if len(got) != 2 || got[0] != "entraste" || got[1] != "otra" {
+		t.Fatalf("lista = %q", got)
+	}
+	if !AcceptsScreenshotProof(got, " ENTRASTE ") || AcceptsScreenshotProof(got, "redtickets") || AcceptsScreenshotProof(got, "") {
+		t.Fatal("AcceptsScreenshotProof")
+	}
+	if TicketeraDisplayName("redtickets") != "RedTickets" || TicketeraDisplayName("nueva") != "nueva" {
+		t.Fatal("TicketeraDisplayName")
+	}
+}
+
 func TestTransferProofFormatFromKey(t *testing.T) {
 	for key, want := range map[string]string{
-		"transfers/proofs/u/x.pdf": TransferProofPDF,
-		"transfers/proofs/u/x.eml": TransferProofEML,
-		"transfers/proofs/u/x.jpg": "",
+		"transfers/proofs/u/x.pdf":  TransferProofPDF,
+		"transfers/proofs/u/x.eml":  TransferProofEML,
+		"transfers/proofs/u/x.jpg":  TransferProofJPG,
+		"transfers/proofs/u/x.webp": TransferProofWEBP,
+		"transfers/proofs/u/x.gif":  "",
 	} {
 		if got := TransferProofFormatFromKey(key); got != want {
 			t.Errorf("%s: %q, se esperaba %q", key, got, want)

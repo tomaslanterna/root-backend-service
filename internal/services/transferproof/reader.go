@@ -18,7 +18,9 @@ import (
 const geminiProofModel = "gemini-2.5-flash"
 
 // Verifier revisa el comprobante al publicar: primero otra vez la autenticidad (los comprobantes subidos antes de
-// estas reglas no pasaron por ella) y después lee la compra con Gemini. Cumple services.TransferProofReader.
+// estas reglas no pasaron por ella) y después lee la compra con Gemini. Las capturas (solo ticketeras que no dan
+// comprobante; eso lo decide domain.NormalizePublishInput) no tienen chequeo de autenticidad, pero se leen igual.
+// Cumple services.TransferProofReader.
 type Verifier struct {
 	checker *Checker
 	gemini  *ai.GeminiClient
@@ -33,12 +35,21 @@ func NewVerifier(checker *Checker, gemini *ai.GeminiClient) *Verifier {
 // ReadProof devuelve lo que dice el comprobante. Los rechazos del archivo vienen como *domain.TransferPublishError;
 // cualquier otro error es que no se pudo leer ahora.
 func (v *Verifier) ReadProof(ctx context.Context, proof domain.TransferProofDocument, expected domain.TransferProofExpectation) (*domain.TransferProofReading, error) {
-	format, _, err := v.checker.Check(ctx, proof.Data)
-	if err != nil {
-		return nil, err
-	}
-	if format != proof.Format {
-		return nil, domain.ProofScreenshotError()
+	format, contentType := proof.Format, ""
+	if domain.IsTransferProofImage(proof.Format) {
+		sniffed, sniffedType, ok := screenshotFormat(proof.Data)
+		if !ok || sniffed != proof.Format {
+			return nil, domain.ProofScreenshotError()
+		}
+		contentType = sniffedType
+	} else {
+		checked, _, err := v.checker.Check(ctx, proof.Data, "")
+		if err != nil {
+			return nil, err
+		}
+		if checked != proof.Format {
+			return nil, domain.ProofScreenshotError()
+		}
 	}
 	if !v.gemini.Configured() {
 		return nil, ai.ErrGeminiNotConfigured
@@ -47,6 +58,8 @@ func (v *Verifier) ReadProof(ctx context.Context, proof domain.TransferProofDocu
 	switch format {
 	case domain.TransferProofPDF:
 		content = genai.Blob{MIMEType: "application/pdf", Data: proof.Data}
+	case domain.TransferProofJPG, domain.TransferProofPNG, domain.TransferProofWEBP:
+		content = genai.Blob{MIMEType: contentType, Data: proof.Data}
 	case domain.TransferProofEML:
 		text, err := MailText(proof.Data)
 		if err != nil {
@@ -104,6 +117,7 @@ func proofSchema() *genai.Schema {
 		Type: genai.TypeObject,
 		Properties: map[string]*genai.Schema{
 			"is_purchase_proof": {Type: genai.TypeBoolean, Description: "true si es un comprobante o entrada de una compra hecha en una ticketera"},
+			"ticketera_matches": {Type: genai.TypeBoolean, Description: "false solo si el comprobante es claramente de otra ticketera; true si es de la esperada o no dice cuál es"},
 			"event_matches":     {Type: genai.TypeBoolean, Description: "true si la compra es del evento esperado (nombre y fecha)"},
 			"tier_name":         {Type: genai.TypeString, Description: "nombre de la tanda, lote o tipo de entrada tal como figura"},
 			"tier_matches":      {Type: genai.TypeBoolean, Description: "true si la tanda comprada es la tanda esperada"},
@@ -112,33 +126,39 @@ func proofSchema() *genai.Schema {
 			"quantity":          {Type: genai.TypeInteger, Description: "cantidad de entradas compradas"},
 			"order_id":          {Type: genai.TypeString, Description: "número de orden o de compra; vacío si no figura"},
 		},
-		Required: []string{"is_purchase_proof", "event_matches", "tier_name", "tier_matches", "unit_price", "currency", "quantity", "order_id"},
+		Required: []string{"is_purchase_proof", "ticketera_matches", "event_matches", "tier_name", "tier_matches", "unit_price", "currency", "quantity", "order_id"},
 	}
 }
 
-// proofPrompt arma las instrucciones con el evento y la tanda esperados.
+// proofPrompt arma las instrucciones con la ticketera, el evento y la tanda esperados.
 func proofPrompt(expected domain.TransferProofExpectation) string {
 	date := "sin fecha"
 	if !expected.EventDate.IsZero() {
 		date = expected.EventDate.In(montevideo()).Format("2006-01-02 15:04") + " (hora de Uruguay)"
 	}
+	ticketera := domain.TicketeraDisplayName(expected.Ticketera)
+	if ticketera == "" {
+		ticketera = "sin indicar"
+	}
 	return fmt.Sprintf(`Sos un verificador de comprobantes de compra de entradas para eventos en Uruguay.
-Te paso el comprobante original que mandó una ticketera (PDF o el texto del mail de la compra).
+Te paso el comprobante que mandó una ticketera: el PDF, el texto del mail de la compra o una captura de la app de la ticketera.
 
 Datos esperados:
+- Ticketera: %q
 - Evento: %q
 - Fecha del evento: %s
 - Tanda (tipo de entrada) elegida: %q
 - Moneda de la tanda: %s
 
 Reglas:
-1. is_purchase_proof: true solo si es un comprobante, ticket o confirmación de una compra en una ticketera. Una captura de una página, una lista de precios, una reserva sin pagar o un documento que no es de compra es false.
-2. event_matches: true si el comprobante es de ese evento (el nombre puede variar un poco: mayúsculas, abreviaturas, el nombre del lugar o del artista). Si es de otra fecha u otro evento, false.
-3. tier_name: el nombre de la tanda, lote o tipo de entrada tal como figura. tier_matches: true si es la tanda esperada (aceptá variaciones como "Lote 2" y "General - Lote 2"; no aceptes otra tanda, VIP por General ni al revés).
-4. unit_price: el precio de UNA entrada de esa tanda, SIN cargos de servicio, de la ticketera ni de envío. Si el comprobante solo muestra el total de varias entradas iguales, dividilo por la cantidad. Número sin símbolos ni separadores de miles. 0 si no figura.
-5. currency: "UYU" para pesos uruguayos ($, $U, UYU), "USD" para dólares (US$, U$S, USD); otro código ISO si es otra moneda.
-6. quantity: cuántas entradas se compraron (1 si no figura). order_id: el número de orden o compra, vacío si no figura.
-7. No inventes datos: si algo no figura, poné false, 0 o "".`, expected.EventTitle, date, expected.TierName, expected.Currency)
+1. is_purchase_proof: true solo si es un comprobante, ticket o confirmación de una compra en una ticketera. Una lista de precios, una reserva sin pagar o un documento que no es de compra es false.
+2. ticketera_matches: false SOLO si el comprobante es claramente de otra ticketera (muestra el nombre, logo o dominio de otra). Si no dice de qué ticketera es (por ejemplo, solo muestra el evento y un número de orden), true.
+3. event_matches: true si el comprobante es de ese evento (el nombre puede variar un poco: mayúsculas, abreviaturas, el nombre del lugar o del artista). Si es de otra fecha u otro evento, false.
+4. tier_name: el nombre de la tanda, lote o tipo de entrada tal como figura. tier_matches se decide por el SENTIDO, no por el texto exacto: en root la tanda puede figurar con un nombre más corto, con otras mayúsculas o abreviaturas. Por ejemplo, "Campo Vip 1 - Acceso hasta las 00:00hs - Preventa Santander" coincide con "Campo VIP 1"; "Lote 2" coincide con "General - Lote 2". No coinciden tandas distintas: "Campo VIP 1" no es "Campo VIP 2", ni VIP es General.
+5. unit_price: el precio de UNA entrada de esa tanda, SIN cargos de servicio, de la ticketera ni de envío. Si se compraron varias, es el precio de una sola: "3 × UYU 1.600,00" con subtotal 4.800 da unit_price 1600, no 4800. Si solo figura el total de varias entradas iguales, dividilo por la cantidad. Número sin símbolos ni separadores de miles (1.600,00 es 1600). 0 si no figura.
+6. currency: "UYU" para pesos uruguayos ($, $U, UYU), "USD" para dólares (US$, U$S, USD); otro código ISO si es otra moneda.
+7. quantity: cuántas entradas se compraron (1 si no figura). order_id: el número de orden o compra, vacío si no figura.
+8. No inventes datos: si algo no figura, poné false, 0 o "" (salvo ticketera_matches, que sin dato es true).`, ticketera, expected.EventTitle, date, expected.TierName, expected.Currency)
 }
 
 func montevideo() *time.Location {

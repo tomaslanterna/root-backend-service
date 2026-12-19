@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"root-backend-service/internal/core/domain"
+	"root-backend-service/internal/services/transferproof"
 )
 
 // Tests de publicar una entrada (POST /v1/transfers) y de subir el comprobante (POST /v1/transfers/proofs).
@@ -31,6 +32,7 @@ func TestTransferHandlerCreateMapsPublishErrors(t *testing.T) {
 		{domain.PublishLimitError(), http.StatusTooManyRequests, domain.PublishErrLimitReached},
 		{domain.ProofCheckUnavailableError(), http.StatusServiceUnavailable, domain.PublishErrProofCheckUnavailable},
 		{domain.ProofEditedPDFError(), http.StatusUnprocessableEntity, domain.PublishErrProofNotOriginal},
+		{&domain.TransferPublishError{Code: domain.PublishErrProofTicketeraMismatch, Message: "x"}, http.StatusUnprocessableEntity, domain.PublishErrProofTicketeraMismatch},
 		{&domain.TransferPublishError{Code: domain.PublishErrProofUnreadable, Message: "x"}, http.StatusUnprocessableEntity, domain.PublishErrProofUnreadable},
 		{&domain.TransferPublishError{Code: domain.PublishErrProofEventMismatch, Message: "x"}, http.StatusUnprocessableEntity, domain.PublishErrProofEventMismatch},
 		{&domain.TransferPublishError{Code: domain.PublishErrProofTierMismatch, Message: "x"}, http.StatusUnprocessableEntity, domain.PublishErrProofTierMismatch},
@@ -54,9 +56,17 @@ func TestTransferHandlerCreateMapsPublishErrors(t *testing.T) {
 }
 
 func proofRequest(t *testing.T, userID string, payload []byte) *http.Request {
+	return proofRequestFor(t, userID, payload, "")
+}
+
+// proofRequestFor suma el campo "ticketera" (si no está vacío).
+func proofRequestFor(t *testing.T, userID string, payload []byte, ticketera string) *http.Request {
 	t.Helper()
 	var body bytes.Buffer
 	w := multipart.NewWriter(&body)
+	if ticketera != "" {
+		_ = w.WriteField("ticketera", ticketera)
+	}
 	part, _ := w.CreateFormFile("file", "comprobante.pdf")
 	part.Write(payload)
 	w.Close()
@@ -71,11 +81,58 @@ type fakeProofChecker struct {
 	format, contentType string
 	err                 error
 	got                 []byte
+	ticketera           string
 }
 
-func (f *fakeProofChecker) Check(_ context.Context, data []byte) (string, string, error) {
-	f.got = data
+func (f *fakeProofChecker) Check(_ context.Context, data []byte, ticketera string) (string, string, error) {
+	f.got, f.ticketera = data, ticketera
 	return f.format, f.contentType, f.err
+}
+
+// entrasteChecker es el revisor de verdad con la lista de capturas por defecto, sin depender del entorno.
+func entrasteChecker() TransferProofChecker {
+	return transferproof.NewChecker(transferproof.Config{ScreenshotTicketeras: []string{"entraste"}})
+}
+
+func TestTransferHandlerUploadProofScreenshotOnlyForScreenshotTicketeras(t *testing.T) {
+	// Entraste no da comprobante: la captura se acepta y se guarda como imagen.
+	storage := &avatarStorage{}
+	rec := httptest.NewRecorder()
+	NewTransferHandler(&fakeTransferService{}).WithStorage(storage).WithProofChecker(entrasteChecker()).
+		UploadProof(rec, proofRequestFor(t, "seller-1", jpegBytes, " Entraste "))
+	var body map[string]string
+	_ = json.Unmarshal(rec.Body.Bytes(), &body)
+	key := body["proof_file_key"]
+	if rec.Code != http.StatusCreated || !strings.HasSuffix(key, ".jpg") || key != storage.uploaded {
+		t.Fatalf("entraste: status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	in := domain.PublishTransferInput{EventID: "aaaaaaaa-0000-0000-0000-000000000001", TicketTierName: "General", Price: 10,
+		Ticketera: "entraste", DeliveryMethod: "file", ProofFileKey: key}
+	if _, err := domain.NormalizePublishInput(in, "seller-1", domain.DefaultTransferPublishRules()); err != nil {
+		t.Fatalf("la captura de entraste no se acepta al publicar: %v", err)
+	}
+
+	// Con otra ticketera o sin decir cuál, la captura no sirve.
+	for name, ticketera := range map[string]string{"redtickets": "redtickets", "sin ticketera": ""} {
+		storage := &avatarStorage{}
+		rec := httptest.NewRecorder()
+		NewTransferHandler(&fakeTransferService{}).WithStorage(storage).WithProofChecker(entrasteChecker()).
+			UploadProof(rec, proofRequestFor(t, "seller-1", jpegBytes, ticketera))
+		var apiErr APIError
+		_ = json.Unmarshal(rec.Body.Bytes(), &apiErr)
+		if rec.Code != http.StatusUnprocessableEntity || apiErr.Code != domain.PublishErrProofNotOriginal || storage.uploaded != "" {
+			t.Fatalf("%s: status = %d, body = %s", name, rec.Code, rec.Body.String())
+		}
+	}
+
+	// El handler le pasa la ticketera al revisor.
+	fake := &fakeProofChecker{format: domain.TransferProofPDF, contentType: "application/pdf"}
+	rec = httptest.NewRecorder()
+	NewTransferHandler(&fakeTransferService{}).WithStorage(&avatarStorage{}).WithProofChecker(fake).
+		UploadProof(rec, proofRequestFor(t, "seller-1", []byte("%PDF-1.7"), "Tickantel"))
+	if rec.Code != http.StatusCreated || fake.ticketera != "tickantel" {
+		t.Fatalf("status = %d, ticketera = %q", rec.Code, fake.ticketera)
+	}
 }
 
 func TestTransferHandlerUploadProofSavesPrivateKeyOfSeller(t *testing.T) {
@@ -113,7 +170,7 @@ func TestTransferHandlerUploadProofSavesPrivateKeyOfSeller(t *testing.T) {
 
 func TestTransferHandlerUploadProofRejections(t *testing.T) {
 	storage := &avatarStorage{}
-	h := NewTransferHandler(&fakeTransferService{}).WithStorage(storage)
+	h := NewTransferHandler(&fakeTransferService{}).WithStorage(storage).WithProofChecker(entrasteChecker())
 
 	for name, payload := range map[string][]byte{
 		"foto":        jpegBytes,

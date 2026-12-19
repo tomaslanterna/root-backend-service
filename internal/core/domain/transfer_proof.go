@@ -13,11 +13,77 @@ import (
 // subirlo (y otra vez al publicar); al publicar además se lee la compra (evento, tanda, precio) y se compara con la
 // tanda elegida. Las reglas de la comparación viven acá, sin Gemini, para probarlas con tablas.
 
-// Formatos (extensión guardada en S3) del comprobante.
+// Formatos (extensión guardada en S3) del comprobante. Las imágenes solo valen para las ticketeras de
+// TransferScreenshotTicketeras y quedan "sin verificar".
 const (
-	TransferProofPDF = "pdf"
-	TransferProofEML = "eml"
+	TransferProofPDF  = "pdf"
+	TransferProofEML  = "eml"
+	TransferProofJPG  = "jpg"
+	TransferProofPNG  = "png"
+	TransferProofWEBP = "webp"
 )
+
+// IsTransferProofImage dice si el formato es una captura.
+func IsTransferProofImage(format string) bool {
+	return format == TransferProofJPG || format == TransferProofPNG || format == TransferProofWEBP
+}
+
+// DefaultTransferScreenshotTicketeras son las ticketeras que no dan comprobante, solo una captura de su app
+// (Entraste). Se cambian con TRANSFER_PROOF_SCREENSHOT_TICKETERAS.
+var DefaultTransferScreenshotTicketeras = []string{"entraste"}
+
+// TransferScreenshotTicketeras interpreta TRANSFER_PROOF_SCREENSHOT_TICKETERAS (slugs separados por coma). Vacío deja
+// la lista por defecto.
+func TransferScreenshotTicketeras(raw string) []string {
+	var list []string
+	for _, item := range strings.Split(raw, ",") {
+		if item = strings.ToLower(strings.TrimSpace(item)); item != "" {
+			list = append(list, item)
+		}
+	}
+	if len(list) == 0 {
+		return append([]string(nil), DefaultTransferScreenshotTicketeras...)
+	}
+	return list
+}
+
+// AcceptsScreenshotProof dice si la ticketera está en la lista de las que solo dan una captura.
+func AcceptsScreenshotProof(list []string, ticketera string) bool {
+	ticketera = strings.ToLower(strings.TrimSpace(ticketera))
+	return ticketera != "" && containsFold(list, ticketera)
+}
+
+// ticketeraNames son los nombres con los que aparecen las ticketeras conocidas en sus comprobantes.
+var ticketeraNames = map[string]string{
+	"tickantel": "Tickantel", "redtickets": "RedTickets", "passline": "Passline", "venti": "Venti", "entraste": "Entraste",
+}
+
+// TicketeraDisplayName da el nombre de la ticketera a partir de su slug ("redtickets" → "RedTickets").
+func TicketeraDisplayName(slug string) string {
+	slug = strings.ToLower(strings.TrimSpace(slug))
+	if name, ok := ticketeraNames[slug]; ok {
+		return name
+	}
+	return slug
+}
+
+// TransferProofVerified dice si el comprobante guardado es un original verificado (PDF o mail) o una captura sin
+// verificar. nil si no hay comprobante.
+func TransferProofVerified(key *string) *bool {
+	if key == nil || strings.TrimSpace(*key) == "" {
+		return nil
+	}
+	format := TransferProofFormatFromKey(*key)
+	verified := format == TransferProofPDF || format == TransferProofEML
+	return &verified
+}
+
+// FillProofVerified completa ProofVerified a partir de la clave del comprobante.
+func (t *Transfer) FillProofVerified() {
+	if t != nil {
+		t.ProofVerified = TransferProofVerified(t.ProofFileKey)
+	}
+}
 
 // MaxTransferProofBytes es lo máximo que pesa un comprobante.
 const MaxTransferProofBytes = 10 << 20
@@ -25,6 +91,7 @@ const MaxTransferProofBytes = 10 << 20
 // Códigos de los rechazos del comprobante (se suman a los de transfer_publish.go).
 const (
 	PublishErrProofNotOriginal       = "proof_not_original"
+	PublishErrProofTicketeraMismatch = "proof_ticketera_mismatch"
 	PublishErrProofUnreadable        = "proof_unreadable"
 	PublishErrProofEventMismatch     = "proof_event_mismatch"
 	PublishErrProofTierMismatch      = "proof_tier_mismatch"
@@ -69,20 +136,20 @@ func ProofCheckUnavailableError() error {
 	return publishError(PublishErrProofCheckUnavailable, proofCheckUnavailableMessage)
 }
 
-// TransferProofFormatFromKey devuelve "pdf" o "eml" según la clave guardada, o "" si no es ninguno.
+// TransferProofFormatFromKey devuelve el formato ("pdf", "eml", "jpg", "png" o "webp") según la clave guardada, o ""
+// si no es ninguno.
 func TransferProofFormatFromKey(key string) string {
-	switch {
-	case strings.HasSuffix(key, "."+TransferProofPDF):
-		return TransferProofPDF
-	case strings.HasSuffix(key, "."+TransferProofEML):
-		return TransferProofEML
+	for _, format := range []string{TransferProofPDF, TransferProofEML, TransferProofJPG, TransferProofPNG, TransferProofWEBP} {
+		if strings.HasSuffix(key, "."+format) {
+			return format
+		}
 	}
 	return ""
 }
 
 // TransferProofDocument es el comprobante bajado del almacenamiento.
 type TransferProofDocument struct {
-	Format string // TransferProofPDF o TransferProofEML
+	Format string // TransferProofPDF, TransferProofEML o una imagen (TransferProofJPG/PNG/WEBP)
 	Data   []byte
 }
 
@@ -93,18 +160,21 @@ type TransferProofExpectation struct {
 	TierName   string
 	FaceValue  float64
 	Currency   string // UYU o USD
+	Ticketera  string // slug de la ticketera elegida
 }
 
 // TransferProofReading es lo que se leyó del comprobante (salida estructurada de Gemini). No se guarda.
 type TransferProofReading struct {
-	IsPurchaseProof bool    `json:"is_purchase_proof"`
-	EventMatches    bool    `json:"event_matches"`
-	TierName        string  `json:"tier_name"`
-	TierMatches     bool    `json:"tier_matches"`
-	UnitPrice       float64 `json:"unit_price"`
-	Currency        string  `json:"currency"`
-	Quantity        int     `json:"quantity"`
-	OrderID         string  `json:"order_id"`
+	IsPurchaseProof bool `json:"is_purchase_proof"`
+	// TicketeraMatches es false solo si el comprobante es claramente de otra ticketera (si no lo dice, true).
+	TicketeraMatches bool    `json:"ticketera_matches"`
+	EventMatches     bool    `json:"event_matches"`
+	TierName         string  `json:"tier_name"`
+	TierMatches      bool    `json:"tier_matches"`
+	UnitPrice        float64 `json:"unit_price"`
+	Currency         string  `json:"currency"`
+	Quantity         int     `json:"quantity"`
+	OrderID          string  `json:"order_id"`
 }
 
 // ProofPriceTolerance es lo que puede diferir el precio leído del de la tanda: max(1 unidad, 1 %).
@@ -116,6 +186,9 @@ func ProofPriceTolerance(faceValue float64) float64 {
 func CheckProofReading(reading TransferProofReading, expected TransferProofExpectation) error {
 	if !reading.IsPurchaseProof {
 		return publishError(PublishErrProofUnreadable, "No pudimos leer la compra en ese archivo. Subí el comprobante de la ticketera donde se vea el evento, la tanda y el precio")
+	}
+	if !reading.TicketeraMatches {
+		return publishError(PublishErrProofTicketeraMismatch, "El comprobante es de otra ticketera: elegí la ticketera donde compraste")
 	}
 	if !reading.EventMatches {
 		return publishError(PublishErrProofEventMismatch, "El comprobante es de otro evento: subí el de "+strings.TrimSpace(expected.EventTitle))
