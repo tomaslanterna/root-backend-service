@@ -145,3 +145,12 @@ func (r *PaymentAccountRepository) SellerHasOpenTransfers(ctx context.Context, s
 		sellerID, pq.Array(statuses)).Scan(&open)
 	return open, err
 }
+
+func (r *PaymentAccountRepository) GetByProviderUserID(ctx context.Context, provider, providerUserID string) (*domain.PaymentAccount, error) {
+	account, err := scanPaymentAccount(r.db.QueryRowContext(ctx,
+		`SELECT `+paymentAccountColumns+` FROM payment_accounts WHERE provider = $1 AND provider_user_id = $2`, provider, providerUserID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, domain.ErrPaymentAccountNotFound
+	}
+	return account, err
+}

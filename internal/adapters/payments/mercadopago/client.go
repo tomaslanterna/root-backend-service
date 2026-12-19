@@ -249,6 +249,9 @@ func (c *Client) CreateCheckout(ctx context.Context, sellerToken string, in port
 		payload["expiration_date_from"] = formatTime(c.now())
 		payload["expiration_date_to"] = formatTime(in.ExpiresAt)
 	}
+	if len(in.Metadata) > 0 {
+		payload["metadata"] = in.Metadata
+	}
 	if in.ExcludeCash {
 		// Sin efectivo el pago se resuelve en el momento: aprobado o rechazado, nunca pendiente.
 		payload["payment_methods"] = map[string]interface{}{
@@ -319,6 +322,26 @@ type paymentResponse struct {
 		Type   string  `json:"type"`
 		Amount float64 `json:"amount"`
 	} `json:"fee_details"`
+	Metadata map[string]interface{} `json:"metadata"`
+}
+
+// paymentPersonalFields son los datos de quien pagó que no se guardan con el pago (email, documento, tarjeta, ítems).
+var paymentPersonalFields = []string{"payer", "card", "additional_info"}
+
+// redactPayment saca de la respuesta los datos de quien pagó; si no se entiende, no guarda nada.
+func redactPayment(raw json.RawMessage) json.RawMessage {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return nil
+	}
+	for _, key := range paymentPersonalFields {
+		delete(fields, key)
+	}
+	redacted, err := json.Marshal(fields)
+	if err != nil {
+		return nil
+	}
+	return redacted
 }
 
 func (c *Client) GetPayment(ctx context.Context, sellerToken, paymentID string) (*ports.ProviderPayment, error) {
@@ -347,7 +370,15 @@ func (c *Client) GetPayment(ctx context.Context, sellerToken, paymentID string) 
 		Currency:          resp.CurrencyID,
 		CollectorID:       string(resp.CollectorID),
 		LiveMode:          resp.LiveMode,
-		Raw:               raw,
+		Raw:               redactPayment(raw),
+	}
+	if len(resp.Metadata) > 0 {
+		payment.Metadata = make(map[string]string, len(resp.Metadata))
+		for key, value := range resp.Metadata {
+			if value != nil {
+				payment.Metadata[key] = fmt.Sprint(value)
+			}
+		}
 	}
 	if payment.CollectorID == "" && resp.Collector != nil {
 		payment.CollectorID = string(resp.Collector.ID)

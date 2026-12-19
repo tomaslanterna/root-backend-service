@@ -273,14 +273,34 @@ func (h *TransferHandler) PayTransfer(w http.ResponseWriter, r *http.Request) {
 // antes de armar la URL de consulta.
 var mercadoPagoPaymentID = regexp.MustCompile(`^[0-9]{1,30}$`)
 
-func (h *TransferHandler) MercadoPagoWebhook(w http.ResponseWriter, r *http.Request) {
-	topic := r.URL.Query().Get("topic")
-	id := r.URL.Query().Get("id")
+// maxWebhookBody: las notificaciones de Mercado Pago son un JSON chico.
+const maxWebhookBody = 64 << 10
 
-	// Mercado pago sometimes sends them in body for v1 webhooks if not in query
+// mercadoPagoNotificationBody es el cuerpo de una notificación (webhooks v2). user_id es la cuenta de Mercado Pago a
+// la que corresponde el pago: la del vendedor. Mercado Pago lo manda como número.
+type mercadoPagoNotificationBody struct {
+	Action string          `json:"action"`
+	Type   string          `json:"type"`
+	UserID json.RawMessage `json:"user_id"`
+}
+
+func (b mercadoPagoNotificationBody) userID() string {
+	raw := strings.Trim(strings.TrimSpace(string(b.UserID)), `"`)
+	if !mercadoPagoPaymentID.MatchString(raw) {
+		return ""
+	}
+	return raw
+}
+
+// MercadoPagoWebhook (POST /v1/webhooks/mercadopago): valida la firma, guarda la notificación y responde 200 enseguida.
+// El pago se consulta y se aplica aparte (ver services/transfer_webhook.go); el cuerpo del webhook nunca decide nada.
+func (h *TransferHandler) MercadoPagoWebhook(w http.ResponseWriter, r *http.Request) {
+	topic := r.URL.Query().Get("type")
+	id := r.URL.Query().Get("data.id")
 	if topic == "" || id == "" {
-		topic = r.URL.Query().Get("type")
-		id = r.URL.Query().Get("data.id")
+		// Formato viejo (IPN): ?topic=payment&id=123
+		topic = r.URL.Query().Get("topic")
+		id = r.URL.Query().Get("id")
 	}
 
 	if topic == "" || id == "" {
@@ -304,8 +324,20 @@ func (h *TransferHandler) MercadoPagoWebhook(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	if err := h.transferService.HandleMercadoPagoWebhook(r.Context(), topic, id); err != nil {
-		// El detalle queda en el log; al que llama no se le devuelven errores internos.
+	var body mercadoPagoNotificationBody
+	if raw, err := io.ReadAll(io.LimitReader(r.Body, maxWebhookBody)); err == nil && len(raw) > 0 {
+		_ = json.Unmarshal(raw, &body) // sin cuerpo (IPN) queda sin user_id y se anota como no procesable
+	}
+	notification := domain.PaymentNotification{
+		Provider:       domain.PaymentProviderMercadoPago,
+		Topic:          topic,
+		ResourceID:     id,
+		Action:         body.Action,
+		ProviderUserID: body.userID(),
+		RequestID:      r.Header.Get("x-request-id"),
+	}
+	if err := h.transferService.ReceivePaymentNotification(r.Context(), notification); err != nil {
+		// No se pudo guardar: 500 para que Mercado Pago la reintente. El detalle queda en el log.
 		log.Printf("MercadoPago webhook %s %s failed: %v", topic, id, err)
 		respondWithError(w, http.StatusInternalServerError, "No se pudo procesar la notificación")
 		return
@@ -314,8 +346,6 @@ func (h *TransferHandler) MercadoPagoWebhook(w http.ResponseWriter, r *http.Requ
 	w.WriteHeader(http.StatusOK)
 }
 
-// validMercadoPagoSignature valida el header x-signature ("ts=...,v1=...") según la documentación de
-// MercadoPago: HMAC-SHA256 en hex de "id:<data.id>;request-id:<x-request-id>;ts:<ts>;".
 func validMercadoPagoSignature(signature, requestID, dataID, secret string) bool {
 	var ts, v1 string
 	for _, part := range strings.Split(signature, ",") {

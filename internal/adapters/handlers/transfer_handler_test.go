@@ -31,6 +31,7 @@ type fakeTransferService struct {
 	payResult    *domain.TransferCheckoutResult
 	payErr       error
 	webhookCalls [][2]string
+	webhookLast  domain.PaymentNotification
 	webhookErr   error
 }
 
@@ -74,10 +75,15 @@ func (f *fakeTransferService) StartCheckout(_ context.Context, transferID, buyer
 	return f.payResult, f.payErr
 }
 
-func (f *fakeTransferService) HandleMercadoPagoWebhook(_ context.Context, topic, id string) error {
-	f.webhookCalls = append(f.webhookCalls, [2]string{topic, id})
+func (f *fakeTransferService) ReceivePaymentNotification(_ context.Context, n domain.PaymentNotification) error {
+	f.webhookCalls = append(f.webhookCalls, [2]string{n.Topic, n.ResourceID})
+	f.webhookLast = n
 	return f.webhookErr
 }
+
+func (f *fakeTransferService) ProcessPaymentEvent(context.Context, int64) error { return nil }
+
+func (f *fakeTransferService) RetryPaymentEvents(context.Context) (int, error) { return 0, nil }
 
 func transferRequest(method, target, body, userID, transferID string) *http.Request {
 	req := httptest.NewRequest(method, target, strings.NewReader(body))
@@ -226,9 +232,13 @@ func TestMercadoPagoWebhookWithoutTopicOrIDIsAcknowledged(t *testing.T) {
 
 // signedWebhookRequest arma una notificación firmada como lo hace MercadoPago, con el secreto "mp-secret".
 func signedWebhookRequest(t *testing.T, target, id string) *http.Request {
+	return signedWebhookRequestWithBody(t, target, id, "")
+}
+
+func signedWebhookRequestWithBody(t *testing.T, target, id, body string) *http.Request {
 	t.Helper()
 	t.Setenv("MERCADOPAGO_WEBHOOK_SECRET", "mp-secret")
-	req := httptest.NewRequest(http.MethodPost, target, nil)
+	req := httptest.NewRequest(http.MethodPost, target, strings.NewReader(body))
 	req.Header.Set("x-request-id", "req-1")
 	req.Header.Set("x-signature", signMercadoPago("mp-secret", id, "req-1", "1700000000"))
 	return req
@@ -270,5 +280,31 @@ func TestMercadoPagoWebhookReturns500WhenProcessingFails(t *testing.T) {
 	NewTransferHandler(svc).MercadoPagoWebhook(rec, signedWebhookRequest(t, "/v1/webhooks/mercadopago?topic=payment&id=123", "123"))
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("status = %d", rec.Code)
+	}
+}
+
+func TestMercadoPagoWebhookPassesSellerAccountAndAction(t *testing.T) {
+	for _, body := range []string{
+		`{"action":"payment.updated","type":"payment","data":{"id":"123"},"user_id":555123,"live_mode":true}`,
+		`{"action":"payment.updated","type":"payment","data":{"id":"123"},"user_id":"555123"}`,
+	} {
+		svc := &fakeTransferService{}
+		rec := httptest.NewRecorder()
+		req := signedWebhookRequestWithBody(t, "/v1/webhooks/mercadopago?type=payment&data.id=123", "123", body)
+		NewTransferHandler(svc).MercadoPagoWebhook(rec, req)
+		want := domain.PaymentNotification{Provider: domain.PaymentProviderMercadoPago, Topic: "payment", ResourceID: "123",
+			Action: "payment.updated", ProviderUserID: "555123", RequestID: "req-1"}
+		if rec.Code != http.StatusOK || svc.webhookLast != want {
+			t.Fatalf("status = %d, notificación = %+v", rec.Code, svc.webhookLast)
+		}
+	}
+
+	// Un user_id raro no se usa: la notificación se guarda sin cuenta y no se procesa.
+	svc := &fakeTransferService{}
+	rec := httptest.NewRecorder()
+	NewTransferHandler(svc).MercadoPagoWebhook(rec, signedWebhookRequestWithBody(t, "/v1/webhooks/mercadopago?type=payment&data.id=123", "123",
+		`{"action":"payment.created","user_id":"../../etc"}`))
+	if rec.Code != http.StatusOK || svc.webhookLast.ProviderUserID != "" || svc.webhookLast.Action != "payment.created" {
+		t.Fatalf("status = %d, notificación = %+v", rec.Code, svc.webhookLast)
 	}
 }

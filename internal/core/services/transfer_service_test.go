@@ -151,6 +151,39 @@ func (f *fakeTransferRepo) ReleaseReservation(_ context.Context, id, buyerID str
 	return true, nil
 }
 
+// paymentMove imita los UPDATE condicionales de pago: solo si está en `from` y es de ese comprador.
+func (f *fakeTransferRepo) paymentMove(id, buyerID string, from []domain.TransferStatus, apply func(*domain.Transfer)) bool {
+	t, ok := f.transfers[id]
+	if !ok || t.BuyerID == nil || *t.BuyerID != buyerID {
+		return false
+	}
+	for _, status := range from {
+		if t.Status == status {
+			apply(t)
+			return true
+		}
+	}
+	return false
+}
+
+func (f *fakeTransferRepo) MarkPaid(_ context.Context, id, buyerID string, due time.Time) (bool, error) {
+	return f.paymentMove(id, buyerID, []domain.TransferStatus{domain.TransferStatusReserved, domain.TransferStatusPaymentPending}, func(t *domain.Transfer) {
+		t.Status, t.ReservedUntil, t.DeliveryDueAt = domain.TransferStatusPaid, nil, &due
+	}), nil
+}
+
+func (f *fakeTransferRepo) MarkPaymentPending(_ context.Context, id, buyerID string) (bool, error) {
+	return f.paymentMove(id, buyerID, []domain.TransferStatus{domain.TransferStatusReserved}, func(t *domain.Transfer) {
+		t.Status, t.ReservedUntil = domain.TransferStatusPaymentPending, nil
+	}), nil
+}
+
+func (f *fakeTransferRepo) ReleasePendingPayment(_ context.Context, id, buyerID string) (bool, error) {
+	return f.paymentMove(id, buyerID, []domain.TransferStatus{domain.TransferStatusPaymentPending}, func(t *domain.Transfer) {
+		t.Status, t.BuyerID, t.ChatID, t.ReservedUntil = domain.TransferStatusAvailable, nil, nil, nil
+	}), nil
+}
+
 func (f *fakeTransferRepo) SetMarketplaceFee(_ context.Context, id string, fee float64) error {
 	if f.fees == nil {
 		f.fees = map[string]float64{}
@@ -447,102 +480,3 @@ func TestUpdateTransferStatusDoesNotPostMessageOnRepositoryError(t *testing.T) {
 	}
 }
 
-func paymentResponder(t *testing.T, wantID, body string, status int) roundTripFunc {
-	return func(r *http.Request) (*http.Response, error) {
-		if r.Method != http.MethodGet || r.URL.String() != "https://api.mercadopago.com/v1/payments/"+wantID {
-			t.Fatalf("request inesperado: %s %s", r.Method, r.URL)
-		}
-		if got := r.Header.Get("Authorization"); got != "Bearer test-token" {
-			t.Fatalf("Authorization = %q", got)
-		}
-		return jsonResponse(status, body), nil
-	}
-}
-
-func TestHandleMercadoPagoWebhookIgnoresOtherTopics(t *testing.T) {
-	t.Setenv("MERCADOPAGO_ACCESS_TOKEN", "test-token")
-	stubMercadoPago(t, failOnHTTP(t))
-	f := newTransferFixture()
-	if err := f.service().HandleMercadoPagoWebhook(context.Background(), "merchant_order", "123"); err != nil {
-		t.Fatalf("se esperaba nil, vino %v", err)
-	}
-}
-
-func TestHandleMercadoPagoWebhookMarksApprovedPaymentAsPaid(t *testing.T) {
-	t.Setenv("MERCADOPAGO_ACCESS_TOKEN", "test-token")
-	stubMercadoPago(t, paymentResponder(t, "987", `{"status":"approved","external_reference":"t1"}`, http.StatusOK))
-	f := newTransferFixture(&domain.Transfer{ID: "t1", EventID: "e1", SellerID: "seller", BuyerID: strPtr("buyer"),
-		ChatID: strPtr("chat-1"), Status: domain.TransferStatusNegotiating})
-	if err := f.service().HandleMercadoPagoWebhook(context.Background(), "payment", "987"); err != nil {
-		t.Fatalf("HandleMercadoPagoWebhook: %v", err)
-	}
-	if calls := f.repo.changedCalls(); len(calls) != 1 || calls[0].status != domain.TransferStatusPaid || calls[0].id != "t1" {
-		t.Fatalf("UpdateStatus inesperado: %+v", f.repo.statusCalls)
-	}
-	if len(f.messages.messages) != 1 || f.messages.messages[0].Content != "PAID" || f.messages.messages[0].ChatID != "chat-1" {
-		t.Fatalf("mensaje PAID inesperado: %+v", f.messages.messages)
-	}
-}
-
-func TestHandleMercadoPagoWebhookDoesNotMoveClosedOrPaidTransfers(t *testing.T) {
-	for _, status := range []domain.TransferStatus{domain.TransferStatusPaid, domain.TransferStatusCompleted, domain.TransferStatusCancelled} {
-		t.Run(string(status), func(t *testing.T) {
-			t.Setenv("MERCADOPAGO_ACCESS_TOKEN", "test-token")
-			stubMercadoPago(t, paymentResponder(t, "987", `{"status":"approved","external_reference":"t1"}`, http.StatusOK))
-			f := newTransferFixture(&domain.Transfer{ID: "t1", SellerID: "seller", ChatID: strPtr("chat-1"), Status: status})
-			if err := f.service().HandleMercadoPagoWebhook(context.Background(), "payment", "987"); err != nil {
-				t.Fatalf("HandleMercadoPagoWebhook: %v", err)
-			}
-			if len(f.repo.changedCalls()) != 0 || len(f.messages.messages) != 0 || f.repo.transfers["t1"].Status != status {
-				t.Fatalf("una notificación repetida o tardía no debería mover %s ni avisar", status)
-			}
-		})
-	}
-}
-
-func TestHandleMercadoPagoWebhookIgnoresPaymentsNotApproved(t *testing.T) {
-	t.Setenv("MERCADOPAGO_ACCESS_TOKEN", "test-token")
-	stubMercadoPago(t, paymentResponder(t, "987", `{"status":"pending","external_reference":"t1"}`, http.StatusOK))
-	f := newTransferFixture(&domain.Transfer{ID: "t1", SellerID: "seller", Status: domain.TransferStatusNegotiating})
-	if err := f.service().HandleMercadoPagoWebhook(context.Background(), "payment", "987"); err != nil {
-		t.Fatalf("HandleMercadoPagoWebhook: %v", err)
-	}
-	if len(f.repo.changedCalls()) != 0 {
-		t.Fatal("un pago pendiente no debería marcar la transferencia")
-	}
-}
-
-func TestHandleMercadoPagoWebhookErrors(t *testing.T) {
-	cases := []struct {
-		name   string
-		body   string
-		status int
-	}{
-		{"sin external_reference", `{"status":"approved"}`, http.StatusOK},
-		{"transferencia inexistente", `{"status":"approved","external_reference":"missing"}`, http.StatusOK},
-		{"MercadoPago responde error", `{}`, http.StatusNotFound},
-		{"respuesta ilegible", `no-json`, http.StatusOK},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("MERCADOPAGO_ACCESS_TOKEN", "test-token")
-			stubMercadoPago(t, paymentResponder(t, "987", tc.body, tc.status))
-			f := newTransferFixture()
-			if err := f.service().HandleMercadoPagoWebhook(context.Background(), "payment", "987"); err == nil {
-				t.Fatal("se esperaba error")
-			}
-			if len(f.repo.changedCalls()) != 0 {
-				t.Fatal("no debería marcar nada")
-			}
-		})
-	}
-}
-
-func TestHandleMercadoPagoWebhookRequiresAccessToken(t *testing.T) {
-	t.Setenv("MERCADOPAGO_ACCESS_TOKEN", "")
-	stubMercadoPago(t, failOnHTTP(t))
-	f := newTransferFixture()
-	if err := f.service().HandleMercadoPagoWebhook(context.Background(), "payment", "987"); err == nil {
-		t.Fatal("se esperaba error sin token")
-	}
-}

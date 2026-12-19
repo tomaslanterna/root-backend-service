@@ -114,6 +114,15 @@ func (f *fakePaymentAccountRepo) Revoke(_ context.Context, id string) error {
 	}
 	return nil
 }
+func (f *fakePaymentAccountRepo) GetByProviderUserID(_ context.Context, _, providerUserID string) (*domain.PaymentAccount, error) {
+	for _, a := range f.byUser {
+		if a.ProviderUserID == providerUserID {
+			copy := *a
+			return &copy, nil
+		}
+	}
+	return nil, domain.ErrPaymentAccountNotFound
+}
 func (f *fakePaymentAccountRepo) SellerHasOpenTransfers(context.Context, string) (bool, error) {
 	return f.open, nil
 }

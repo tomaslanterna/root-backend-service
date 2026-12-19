@@ -162,6 +162,45 @@ func (r *transferRepository) SetMarketplaceFee(ctx context.Context, transferID s
 	return err
 }
 
+// MarkPaid: el pago se aprobó para la reserva de buyerID. Desde PAYMENT_PENDING también (efectivo aprobado después).
+func (r *transferRepository) MarkPaid(ctx context.Context, transferID, buyerID string, deliveryDueAt time.Time) (bool, error) {
+	return r.execChanged(ctx, `
+		UPDATE transfers
+		SET status = $1, reserved_until = NULL, delivery_due_at = $2, updated_at = NOW()
+		WHERE id = $3 AND buyer_id::text = $4 AND status = ANY($5::text[])`,
+		domain.TransferStatusPaid, deliveryDueAt, transferID, buyerID,
+		pq.Array([]string{string(domain.TransferStatusReserved), string(domain.TransferStatusPaymentPending)}))
+}
+
+// MarkPaymentPending: pago en efectivo iniciado. Ya no vence con la reserva: espera a que Mercado Pago lo apruebe o
+// lo rechace.
+func (r *transferRepository) MarkPaymentPending(ctx context.Context, transferID, buyerID string) (bool, error) {
+	return r.execChanged(ctx, `
+		UPDATE transfers SET status = $1, reserved_until = NULL, updated_at = NOW()
+		WHERE id = $2 AND buyer_id::text = $3 AND status = $4`,
+		domain.TransferStatusPaymentPending, transferID, buyerID, domain.TransferStatusReserved)
+}
+
+func (r *transferRepository) ReleasePendingPayment(ctx context.Context, transferID, buyerID string) (bool, error) {
+	return r.execChanged(ctx, `
+		UPDATE transfers
+		SET status = $1, buyer_id = NULL, chat_id = NULL, reserved_until = NULL, updated_at = NOW()
+		WHERE id = $2 AND buyer_id::text = $3 AND status = $4`,
+		domain.TransferStatusAvailable, transferID, buyerID, domain.TransferStatusPaymentPending)
+}
+
+func (r *transferRepository) execChanged(ctx context.Context, query string, args ...interface{}) (bool, error) {
+	res, err := r.db.ExecContext(ctx, query, args...)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
 // GetTransfers lista las transferencias disponibles más las de quien consulta (como vendedor o comprador).
 // Las de otras personas que ya están en trato no se muestran: tienen el chat, el comprador y el link a la entrada.
 func (r *transferRepository) GetTransfers(ctx context.Context, status *string, viewerID string) ([]domain.Transfer, error) {

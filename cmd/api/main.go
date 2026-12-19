@@ -394,11 +394,22 @@ func main() {
 		transferService = coreServices.WithCheckout(transferService, coreServices.TransferCheckout{
 			Provider:          paymentProvider,
 			Sellers:           paymentAccountService,
+			Payments:          postgres.NewPaymentRepository(db),
+			Accounts:          postgres.NewPaymentAccountRepository(db),
 			Rules:             coreServices.TransferCheckoutRulesFromEnv(),
 			PublicAPIURL:      os.Getenv("PUBLIC_API_URL"),
 			FrontendURL:       os.Getenv("FRONTEND_URL"),
 			WebhookConfigured: strings.TrimSpace(os.Getenv("MERCADOPAGO_WEBHOOK_SECRET")) != "",
 		})
+		// Notificaciones de pago que quedaron sin procesar (el servidor se reinició a la mitad, Mercado Pago caído).
+		go func(service ports.TransferService) {
+			time.Sleep(30 * time.Second)
+			if n, err := service.RetryPaymentEvents(context.Background()); err != nil {
+				log.Printf("payments: retrying pending webhook events: %v", err)
+			} else if n > 0 {
+				log.Printf("payments: retrying %d pending webhook events", n)
+			}
+		}(transferService)
 	}
 	surveyService := survey.NewSurveyService(surveyRepo)
 	communityService := community.NewCommunityService(communityRepo)

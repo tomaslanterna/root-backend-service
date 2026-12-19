@@ -14,6 +14,7 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 
+	"root-backend-service/internal/core/domain"
 	"root-backend-service/internal/core/ports"
 )
 
@@ -23,7 +24,7 @@ type webhookTransferStub struct {
 	err   error
 }
 
-func (s *webhookTransferStub) HandleMercadoPagoWebhook(context.Context, string, string) error {
+func (s *webhookTransferStub) ReceivePaymentNotification(context.Context, domain.PaymentNotification) error {
 	s.calls++
 	return s.err
 }

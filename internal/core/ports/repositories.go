@@ -72,6 +72,13 @@ type TransferRepository interface {
 	ReleaseReservation(ctx context.Context, transferID, buyerID string) (bool, error)
 	// SetMarketplaceFee guarda la comisión de root del último checkout creado.
 	SetMarketplaceFee(ctx context.Context, transferID string, fee float64) error
+	// MarkPaid pasa a PAID una transferencia reservada (o con pago pendiente) para buyerID y fija el plazo de entrega.
+	// false si ya no estaba así.
+	MarkPaid(ctx context.Context, transferID, buyerID string, deliveryDueAt time.Time) (bool, error)
+	// MarkPaymentPending pasa a PAYMENT_PENDING una transferencia reservada para buyerID (pago en efectivo iniciado).
+	MarkPaymentPending(ctx context.Context, transferID, buyerID string) (bool, error)
+	// ReleasePendingPayment vuelve a AVAILABLE una transferencia con el pago en efectivo de buyerID rechazado o vencido.
+	ReleasePendingPayment(ctx context.Context, transferID, buyerID string) (bool, error)
 	// GetTransfers lista las disponibles y las de viewerID (vendedor o comprador).
 	GetTransfers(ctx context.Context, status *string, viewerID string) ([]domain.Transfer, error)
 }

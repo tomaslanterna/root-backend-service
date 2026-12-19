@@ -3,12 +3,9 @@ package services
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
-	"net/http"
-	"net/url"
 	"os"
 	"root-backend-service/internal/core/domain"
 	"root-backend-service/internal/core/ports"
@@ -26,6 +23,7 @@ type transferService struct {
 	notifications ports.NotificationPublisher
 	publishing    *TransferPublishing
 	checkout      *TransferCheckout
+	payments      paymentWorker
 }
 
 // TransferEventReader lee el evento de una publicación (ports.EventRepository lo cumple).
@@ -292,83 +290,6 @@ func (s *transferService) UpdateTransferStatus(ctx context.Context, transferID, 
 			_ = s.notifications.Publish(ctx, domain.NotificationInput{UserID: recipient, Type: "transfer.status", Category: domain.NotificationAccount,
 				Title: "Transferencia actualizada", Body: body, Data: map[string]string{"transfer_id": transferID}, DedupeKey: "transfer.status:" + transferID + ":" + string(status) + ":" + recipient})
 		}
-	}
-
-	return nil
-}
-
-func (s *transferService) HandleMercadoPagoWebhook(ctx context.Context, topic, id string) error {
-	if topic != "payment" {
-		return nil // Ignore other topics for now
-	}
-
-	accessToken := strings.TrimSpace(os.Getenv("MERCADOPAGO_ACCESS_TOKEN"))
-	if accessToken == "" {
-		return errors.New("mercadopago integration is not configured")
-	}
-
-	req, err := http.NewRequestWithContext(ctx, "GET", "https://api.mercadopago.com/v1/payments/"+url.PathEscape(id), nil)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Authorization", "Bearer "+accessToken)
-
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("mercadopago error: status %d", resp.StatusCode)
-	}
-
-	var paymentResp struct {
-		Status            string `json:"status"`
-		ExternalReference string `json:"external_reference"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&paymentResp); err != nil {
-		return err
-	}
-
-	if paymentResp.Status != "approved" {
-		return nil // Payment not approved yet
-	}
-
-	transferID := paymentResp.ExternalReference
-	if transferID == "" {
-		return errors.New("no external_reference in payment")
-	}
-
-	transfer, err := s.transferRepo.GetTransferByID(ctx, transferID)
-	if err != nil {
-		return err
-	}
-
-	// Update status to PAID, solo desde un estado pagable. Si ya estaba PAID o el trato avanzó (COMPLETED,
-	// DISPUTED, CANCELLED), un reintento de MercadoPago no lo hace retroceder ni repite el mensaje.
-	changed, err := s.transferRepo.UpdateStatus(ctx, transferID, domain.PayableTransferStatuses, domain.TransferStatusPaid, nil)
-	if err != nil {
-		return err
-	}
-	if !changed {
-		logUnappliedPayment(id, transfer)
-		return nil
-	}
-
-	// Emit system message for PAID
-	if transfer.ChatID != nil {
-		msg := &domain.Message{
-			ID:        uuid.New().String(),
-			ChatID:    *transfer.ChatID,
-			SenderID:  "00000000-0000-0000-0000-000000000000",
-			Content:   "PAID",
-			Type:      domain.MessageTypeSystem,
-			Metadata:  []byte(`{"event_id":"` + transfer.EventID + `","status":"PAID"}`),
-			Timestamp: time.Now(),
-		}
-		_ = s.messageRepo.CreateMessage(ctx, msg)
-		_ = s.chatRepo.UpdateLastMessage(ctx, *transfer.ChatID, "[Pago Confirmado]")
 	}
 
 	return nil

@@ -51,6 +51,12 @@ func (f *statusTransferRepo) ReleaseReservation(context.Context, string, string)
 
 func (f *statusTransferRepo) SetMarketplaceFee(context.Context, string, float64) error { return nil }
 
+func (f *statusTransferRepo) MarkPaid(context.Context, string, string, time.Time) (bool, error) { return false, nil }
+
+func (f *statusTransferRepo) MarkPaymentPending(context.Context, string, string) (bool, error) { return false, nil }
+
+func (f *statusTransferRepo) ReleasePendingPayment(context.Context, string, string) (bool, error) { return false, nil }
+
 func (f *statusTransferRepo) GetTransfers(context.Context, *string, string) ([]domain.Transfer, error) {
 	out := make([]domain.Transfer, 0, len(f.transfers))
 	for _, t := range f.transfers {

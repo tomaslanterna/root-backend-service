@@ -64,6 +64,8 @@ type CheckoutInput struct {
 	// ExcludeCash saca los medios en efectivo (Abitab, RedPagos), que se aprueban horas después.
 	ExcludeCash    bool
 	IdempotencyKey string
+	// Metadata vuelve en el pago (ProviderPayment.Metadata): sirve para saber de qué reserva es. Sin datos personales.
+	Metadata map[string]string
 }
 
 // Checkout es el cobro creado: InitPoint es la página de pago (fuera de la WebView).
@@ -100,7 +102,10 @@ type ProviderPayment struct {
 	CollectorID string
 	LiveMode    bool
 	ApprovedAt  *time.Time
-	Raw         json.RawMessage
+	// Metadata es la que se mandó en CheckoutInput.Metadata (Mercado Pago la devuelve con las claves en snake_case).
+	Metadata map[string]string
+	// Raw es la respuesta de la pasarela sin los datos de quien pagó (payer, card, additional_info).
+	Raw json.RawMessage
 }
 
 type ProviderRefund struct {
@@ -162,6 +167,31 @@ type PaymentAccountRepository interface {
 	Revoke(ctx context.Context, accountID string) error
 	// SellerHasOpenTransfers: el usuario tiene ventas en alguno de domain.OpenTransferStatuses.
 	SellerHasOpenTransfers(ctx context.Context, sellerID string) (bool, error)
+	// GetByProviderUserID busca la cuenta por el id de la pasarela (el user_id de las notificaciones del webhook).
+	// domain.ErrPaymentAccountNotFound si no hay una.
+	GetByProviderUserID(ctx context.Context, provider, providerUserID string) (*domain.PaymentAccount, error)
+}
+
+// PaymentRepository guarda las notificaciones del webhook, los pagos confirmados y los reembolsos.
+type PaymentRepository interface {
+	// SaveWebhookEvent guarda la notificación. Si ya había una igual (pago y acción) la deja pendiente de nuevo con la
+	// hora de ahora: el procesamiento consulta el estado actual, así que repetirlo no hace daño. Devuelve la fila.
+	SaveWebhookEvent(ctx context.Context, n domain.PaymentNotification) (*domain.PaymentWebhookEvent, error)
+	GetWebhookEvent(ctx context.Context, id int64) (*domain.PaymentWebhookEvent, error)
+	// FinishWebhookEvent anota el resultado de procesar la notificación que se recibió en receivedAt (si llegó otra
+	// mientras tanto no la toca). processErr "" es éxito; con retry la deja pendiente para reintentar.
+	FinishWebhookEvent(ctx context.Context, id int64, receivedAt time.Time, processErr string, retry bool) error
+	// PendingWebhookEvents lista las pendientes recibidas antes de `before` con menos de maxAttempts intentos.
+	PendingWebhookEvents(ctx context.Context, before time.Time, maxAttempts, limit int) ([]domain.PaymentWebhookEvent, error)
+	// UpsertPayment guarda o actualiza el pago (único por proveedor e id del pago) y devuelve su fila.
+	UpsertPayment(ctx context.Context, p domain.Payment) (*domain.Payment, error)
+	// HasEarlierApprovedPayment: la transferencia tiene otro pago aprobado antes que providerPaymentID (aprobado en
+	// approvedAt; empate por id). Con approvedAt nil, cualquier otro aprobado.
+	HasEarlierApprovedPayment(ctx context.Context, transferID, providerPaymentID string, approvedAt *time.Time) (bool, error)
+	// CreateRefund guarda el reembolso si no existe uno con la misma IdempotencyKey; devuelve el que quedó.
+	CreateRefund(ctx context.Context, r domain.Refund) (*domain.Refund, error)
+	// FinishRefund anota la respuesta de la pasarela.
+	FinishRefund(ctx context.Context, id string, providerRefundID *string, status string, errText *string) error
 }
 
 // SecretSealer cifra los tokens antes de guardarlos (internal/services/secretbox). aad ata cada valor a su lugar.

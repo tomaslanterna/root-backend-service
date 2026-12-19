@@ -79,6 +79,7 @@ func validCheckout() ports.CheckoutInput {
 		SuccessURL: "https://www.example.com/transfers/transfer-1?status=success",
 		FailureURL: "https://www.example.com/transfers/transfer-1?status=failure",
 		ExpiresAt:  fixedNow.Add(15 * time.Minute), ExcludeCash: true, IdempotencyKey: "checkout-transfer-1-1",
+		Metadata: map[string]string{"buyer_id": "buyer-1"},
 	}
 }
 
@@ -251,6 +252,9 @@ func TestCreateCheckout(t *testing.T) {
 	if _, ok := backURLs["pending"]; ok || backURLs["success"] == nil {
 		t.Fatalf("back_urls: %v", backURLs)
 	}
+	if metadata, _ := body["metadata"].(map[string]interface{}); metadata["buyer_id"] != "buyer-1" {
+		t.Fatalf("metadata: %v", body["metadata"])
+	}
 }
 
 func TestCreateCheckoutSandboxUsesSandboxPage(t *testing.T) {
@@ -351,7 +355,8 @@ func TestGetPayment(t *testing.T) {
 	client, rec := fakeMP(t, http.StatusOK, `{"id":123,"status":"approved","status_detail":"accredited","external_reference":"transfer-1",
 		"transaction_amount":1200,"transaction_amount_refunded":0,"currency_id":"UYU","collector_id":555,"live_mode":true,
 		"date_approved":"2026-12-18T17:01:02.000-03:00",
-		"fee_details":[{"type":"mercadopago_fee","amount":72.5,"fee_payer":"collector"},{"type":"application_fee","amount":96,"fee_payer":"collector"}]}`)
+		"fee_details":[{"type":"mercadopago_fee","amount":72.5,"fee_payer":"collector"},{"type":"application_fee","amount":96,"fee_payer":"collector"}],
+		"metadata":{"buyer_id":"buyer-1","attempt":2},"payer":{"email":"someone@example.com"},"card":{"last_four_digits":"1234"}}`)
 	payment, err := client.GetPayment(context.Background(), "APP_USR-seller", "123")
 	if err != nil {
 		t.Fatal(err)
@@ -369,6 +374,13 @@ func TestGetPayment(t *testing.T) {
 	}
 	if !json.Valid(payment.Raw) {
 		t.Fatal("raw tiene que ser el JSON de la respuesta")
+	}
+	if strings.Contains(string(payment.Raw), "someone@example.com") || strings.Contains(string(payment.Raw), "1234") ||
+		!strings.Contains(string(payment.Raw), `"status":"approved"`) {
+		t.Fatalf("raw sin los datos de quien pagó: %s", payment.Raw)
+	}
+	if payment.Metadata["buyer_id"] != "buyer-1" || payment.Metadata["attempt"] != "2" {
+		t.Fatalf("metadata = %v", payment.Metadata)
 	}
 }
 

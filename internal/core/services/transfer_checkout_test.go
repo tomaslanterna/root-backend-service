@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -85,6 +86,12 @@ func (f *checkoutFixture) service() *transferService {
 	}, f.repo, f.chats, f.messages, f.pub)
 	config := f.config
 	config.Provider, config.Sellers = f.provider, f.sellers
+	if config.Payments == nil {
+		config.Payments = newFakePaymentRepo()
+	}
+	if config.Accounts == nil {
+		config.Accounts = &fakeSellerAccounts{}
+	}
 	return WithCheckout(base, config).(*transferService)
 }
 
@@ -224,6 +231,10 @@ func TestStartCheckoutChargesWithTheSellerToken(t *testing.T) {
 		t.Fatalf("el cobro va con el token del vendedor: token=%q pedido para %v", f.provider.token, f.sellers.asked)
 	}
 	in := f.provider.input
+	if len(in.Metadata) != 1 || in.Metadata[domain.PaymentMetadataBuyerID] != "buyer" {
+		t.Fatalf("metadata = %v", in.Metadata)
+	}
+	in.Metadata = nil
 	want := ports.CheckoutInput{
 		ExternalReference: "t1",
 		Title:             "Entrada General · Fiesta de fin de año",
@@ -239,7 +250,7 @@ func TestStartCheckoutChargesWithTheSellerToken(t *testing.T) {
 		ExcludeCash:       true,
 		IdempotencyKey:    domain.TransferCheckoutIdempotencyKey(reservedFor("buyer", until)),
 	}
-	if in != want {
+	if !reflect.DeepEqual(in, want) {
 		t.Fatalf("checkout inesperado:\n got %+v\nwant %+v", in, want)
 	}
 	if strings.Contains(in.Title+in.Description, "seller") {

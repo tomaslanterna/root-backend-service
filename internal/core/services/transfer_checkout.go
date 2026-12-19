@@ -23,12 +23,21 @@ type TransferSellerTokens interface {
 	ReportRejectedToken(ctx context.Context, userID string) error
 }
 
-// TransferCheckout es lo que hace falta para reservar y cobrar con Mercado Pago Split. Sin esto (o sin PublicAPIURL o
-// sin el secreto del webhook), reservar y pagar responden "pagos no disponibles": no se reserva lo que no se puede
-// cobrar ni se cobra lo que después no se puede confirmar.
+// TransferPaymentAccounts busca la cuenta del vendedor por el user_id de una notificación
+// (ports.PaymentAccountRepository lo cumple).
+type TransferPaymentAccounts interface {
+	GetByProviderUserID(ctx context.Context, provider, providerUserID string) (*domain.PaymentAccount, error)
+}
+
+// TransferCheckout es lo que hace falta para reservar, cobrar y confirmar pagos con Mercado Pago Split. Sin esto (o sin
+// PublicAPIURL o sin el secreto del webhook), reservar y pagar responden "pagos no disponibles": no se reserva lo que
+// no se puede cobrar ni se cobra lo que después no se puede confirmar.
 type TransferCheckout struct {
 	Provider ports.PaymentProvider
 	Sellers  TransferSellerTokens
+	// Payments y Accounts confirman los pagos que avisa el webhook (B7).
+	Payments ports.PaymentRepository
+	Accounts TransferPaymentAccounts
 	Rules    domain.TransferCheckoutRules
 	// PublicAPIURL arma notification_url (https). FrontendURL arma las URLs de vuelta a /transfers/{id}.
 	PublicAPIURL      string
@@ -38,7 +47,8 @@ type TransferCheckout struct {
 }
 
 func (c *TransferCheckout) ready() bool {
-	return c != nil && c.Provider != nil && c.Sellers != nil && c.PublicAPIURL != "" && c.WebhookConfigured
+	return c != nil && c.Provider != nil && c.Sellers != nil && c.Payments != nil && c.Accounts != nil &&
+		c.PublicAPIURL != "" && c.WebhookConfigured
 }
 
 // WithCheckout prende reservar y pagar con el token del vendedor.
@@ -229,6 +239,8 @@ func (s *transferService) StartCheckout(ctx context.Context, transferID, buyerID
 		ExpiresAt:         *transfer.ReservedUntil,
 		ExcludeCash:       !s.checkout.Rules.AllowCash,
 		IdempotencyKey:    domain.TransferCheckoutIdempotencyKey(transfer),
+		// Con esto el webhook sabe de qué reserva es el pago (si llega tarde, se devuelve).
+		Metadata: map[string]string{domain.PaymentMetadataBuyerID: buyerID},
 	}
 	if base := s.checkout.FrontendURL; base != "" {
 		back := base + "/transfers/" + transfer.ID + "?status="

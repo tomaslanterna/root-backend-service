@@ -1,0 +1,193 @@
+package postgres
+
+import (
+	"context"
+	"encoding/json"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"root-backend-service/internal/core/domain"
+)
+
+// Notificaciones del webhook, pagos, reembolsos y los cambios de estado por pago (B7). Opt-in, en un esquema aleatorio
+// (ver openPaymentsTestSchema):
+//
+//	PAYMENTS_TEST_DATABASE_URL=postgres://... go test ./internal/adapters/repository/postgres -run TestPaymentRepositoryPostgres -v
+func TestPaymentRepositoryPostgresIntegration(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	db := openPaymentsTestSchema(t, ctx)
+	repo := NewPaymentRepository(db)
+	transfers := NewTransferRepository(db)
+	accounts := NewPaymentAccountRepository(db)
+
+	// Notificaciones: una fila por pago y acción; repetirla la vuelve a dejar pendiente.
+	n := domain.PaymentNotification{Provider: "mercadopago", Topic: "payment", ResourceID: "987", Action: "payment.updated",
+		ProviderUserID: "555", RequestID: "req-1"}
+	first, err := repo.SaveWebhookEvent(ctx, n)
+	if err != nil || first.ID == 0 || first.ProviderUserID != "555" || first.ProcessedAt != nil {
+		t.Fatalf("guardar: %+v %v", first, err)
+	}
+	if err := repo.FinishWebhookEvent(ctx, first.ID, first.ReceivedAt, "", false); err != nil {
+		t.Fatal(err)
+	}
+	done, err := repo.GetWebhookEvent(ctx, first.ID)
+	if err != nil || done.ProcessedAt == nil || done.Attempts != 1 || done.LastError != nil {
+		t.Fatalf("procesada: %+v %v", done, err)
+	}
+	n.RequestID = ""
+	again, err := repo.SaveWebhookEvent(ctx, n)
+	if err != nil || again.ID != first.ID || again.ProcessedAt != nil || again.Attempts != 0 || !again.ReceivedAt.After(first.ReceivedAt) ||
+		again.RequestID != "req-1" {
+		t.Fatalf("repetida: %+v %v", again, err)
+	}
+	// Si llegó otra mientras se procesaba (received_at cambió), terminar la vieja no la cierra.
+	if err := repo.FinishWebhookEvent(ctx, again.ID, first.ReceivedAt, "", false); err != nil {
+		t.Fatal(err)
+	}
+	if still, _ := repo.GetWebhookEvent(ctx, again.ID); still.ProcessedAt != nil {
+		t.Fatal("una notificación más nueva sigue pendiente")
+	}
+	if err := repo.FinishWebhookEvent(ctx, again.ID, again.ReceivedAt, "mercado pago caído", true); err != nil {
+		t.Fatal(err)
+	}
+	retry, _ := repo.GetWebhookEvent(ctx, again.ID)
+	if retry.ProcessedAt != nil || retry.Attempts != 1 || retry.LastError == nil || *retry.LastError != "mercado pago caído" {
+		t.Fatalf("para reintentar: %+v", retry)
+	}
+	other, err := repo.SaveWebhookEvent(ctx, domain.PaymentNotification{Provider: "mercadopago", Topic: "payment", ResourceID: "988", Action: "payment.created"})
+	if err != nil || other.ProviderUserID != "" {
+		t.Fatalf("sin user_id: %+v %v", other, err)
+	}
+	pending, err := repo.PendingWebhookEvents(ctx, time.Now().Add(time.Minute), 10, 10)
+	if err != nil || len(pending) != 2 {
+		t.Fatalf("pendientes: %+v %v", pending, err)
+	}
+	if pending, _ := repo.PendingWebhookEvents(ctx, time.Now().Add(time.Minute), 1, 10); len(pending) != 1 || pending[0].ID != other.ID {
+		t.Fatalf("con el tope de intentos: %+v", pending)
+	}
+
+	// Una transferencia reservada y la cuenta del vendedor.
+	seller := uuid.NewString()
+	if _, err := db.ExecContext(ctx, `INSERT INTO users (id) VALUES ($1)`, seller); err != nil {
+		t.Fatal(err)
+	}
+	account, err := accounts.SaveConnected(ctx, domain.PaymentAccount{UserID: seller, Provider: domain.PaymentProviderMercadoPago,
+		ProviderUserID: "555", Country: "UY", AccessTokenEnc: "sb1.1.access", LiveMode: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	found, err := accounts.GetByProviderUserID(ctx, domain.PaymentProviderMercadoPago, "555")
+	if err != nil || found.ID != account.ID || found.UserID != seller {
+		t.Fatalf("cuenta por user_id: %+v %v", found, err)
+	}
+	if _, err := accounts.GetByProviderUserID(ctx, domain.PaymentProviderMercadoPago, "999"); err != domain.ErrPaymentAccountNotFound {
+		t.Fatalf("cuenta desconocida: %v", err)
+	}
+
+	now := time.Now().UTC().Truncate(time.Second)
+	currency, face, tier, fee := "UYU", 1500.0, "General", 180.0
+	transfer := &domain.Transfer{ID: uuid.NewString(), EventID: uuid.NewString(), SellerID: seller, Status: domain.TransferStatusAvailable,
+		PriceAgreed: 1200, CreatedAt: now, UpdatedAt: now, Currency: &currency, FaceValue: &face, TicketTierName: &tier, ServiceFee: &fee}
+	if ok, err := transfers.CreatePublished(ctx, transfer, 0); err != nil || !ok {
+		t.Fatalf("publicar: %v %v", ok, err)
+	}
+	if got, err := transfers.Reserve(ctx, transfer.ID, "buyer-1", "chat-1", now.Add(15*time.Minute), now); err != nil || got == nil {
+		t.Fatalf("reservar: %v", err)
+	}
+
+	// Efectivo: pendiente, después rechazado → vuelve a la venta.
+	if ok, err := transfers.MarkPaymentPending(ctx, transfer.ID, "buyer-2"); err != nil || ok {
+		t.Fatalf("otro comprador no la pasa a pendiente: %v %v", ok, err)
+	}
+	if ok, err := transfers.MarkPaymentPending(ctx, transfer.ID, "buyer-1"); err != nil || !ok {
+		t.Fatalf("pendiente: %v %v", ok, err)
+	}
+	if got, _ := transfers.GetTransferByID(ctx, transfer.ID); got.Status != domain.TransferStatusPaymentPending || got.ReservedUntil != nil {
+		t.Fatalf("pendiente distinta: %+v", got)
+	}
+	if ok, err := transfers.ReleasePendingPayment(ctx, transfer.ID, "buyer-1"); err != nil || !ok {
+		t.Fatalf("liberar pendiente: %v %v", ok, err)
+	}
+	if got, _ := transfers.GetTransferByID(ctx, transfer.ID); got.Status != domain.TransferStatusAvailable || got.BuyerID != nil || got.ChatID != nil {
+		t.Fatalf("liberada distinta: %+v", got)
+	}
+
+	// Aprobado: PAID con el plazo de entrega; una sola vez.
+	if _, err := transfers.Reserve(ctx, transfer.ID, "buyer-1", "chat-1", now.Add(15*time.Minute), now); err != nil {
+		t.Fatal(err)
+	}
+	due := now.Add(24 * time.Hour)
+	if ok, err := transfers.MarkPaid(ctx, transfer.ID, "buyer-2", due); err != nil || ok {
+		t.Fatalf("otro comprador no la paga: %v %v", ok, err)
+	}
+	if ok, err := transfers.MarkPaid(ctx, transfer.ID, "buyer-1", due); err != nil || !ok {
+		t.Fatalf("pagar: %v %v", ok, err)
+	}
+	if ok, _ := transfers.MarkPaid(ctx, transfer.ID, "buyer-1", due); ok {
+		t.Fatal("ya paga: el segundo UPDATE no cambia nada")
+	}
+	paid, err := transfers.GetTransferByID(ctx, transfer.ID)
+	if err != nil || paid.Status != domain.TransferStatusPaid || paid.DeliveryDueAt == nil || !paid.DeliveryDueAt.Equal(due) || paid.ReservedUntil != nil {
+		t.Fatalf("paga distinta: %+v %v", paid, err)
+	}
+
+	// Pagos: el mismo pago se actualiza; la cuenta no se pisa con NULL.
+	approvedAt := now.Add(time.Minute)
+	providerFee, marketplaceFee := 100.88, 79.12
+	payment := domain.Payment{TransferID: transfer.ID, Provider: domain.PaymentProviderMercadoPago, ProviderPaymentID: "987",
+		SellerAccountID: &account.ID, ProviderUserID: "555", Status: "pending", Amount: 1380, Currency: "UYU",
+		Raw: json.RawMessage(`{"id":987,"status":"pending"}`)}
+	saved, err := repo.UpsertPayment(ctx, payment)
+	if err != nil || saved.ID == "" || saved.Status != "pending" || saved.ProviderFee != nil || saved.ApprovedAt != nil {
+		t.Fatalf("pago pendiente: %+v %v", saved, err)
+	}
+	payment.Status, payment.StatusDetail, payment.ApprovedAt = "approved", "accredited", &approvedAt
+	payment.ProviderFee, payment.MarketplaceFee, payment.Raw = &providerFee, &marketplaceFee, nil
+	updated, err := repo.UpsertPayment(ctx, payment)
+	if err != nil || updated.ID != saved.ID || updated.Status != "approved" || updated.StatusDetail != "accredited" ||
+		*updated.ProviderFee != 100.88 || *updated.MarketplaceFee != 79.12 || !updated.ApprovedAt.Equal(approvedAt) ||
+		string(updated.Raw) != `{"id": 987, "status": "pending"}` || *updated.SellerAccountID != account.ID {
+		t.Fatalf("pago aprobado: %+v %v (raw %s)", updated, err, updated.Raw)
+	}
+	if dup, err := repo.HasEarlierApprovedPayment(ctx, transfer.ID, "987", &approvedAt); err != nil || dup {
+		t.Fatalf("un solo pago aprobado: %v %v", dup, err)
+	}
+	// Un segundo pago aprobado después: el repetido es ese, no el primero.
+	second := payment
+	secondAt := approvedAt.Add(time.Minute)
+	second.ProviderPaymentID, second.ApprovedAt = "988", &secondAt
+	if _, err := repo.UpsertPayment(ctx, second); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		id   string
+		at   *time.Time
+		want bool
+	}{{"987", &approvedAt, false}, {"988", &secondAt, true}, {"987", nil, true}} {
+		if dup, err := repo.HasEarlierApprovedPayment(ctx, transfer.ID, tc.id, tc.at); err != nil || dup != tc.want {
+			t.Fatalf("pago doble %s: %v %v", tc.id, dup, err)
+		}
+	}
+
+	// Reembolsos: uno por clave.
+	key := domain.RefundIdempotencyKey(domain.RefundReasonDuplicatePayment, "988")
+	refund, err := repo.CreateRefund(ctx, domain.Refund{PaymentID: saved.ID, Amount: 1380, Reason: domain.RefundReasonDuplicatePayment, IdempotencyKey: key})
+	if err != nil || refund.ID == "" || refund.Status != domain.RefundStatusPending {
+		t.Fatalf("reembolso: %+v %v", refund, err)
+	}
+	sameRefund, err := repo.CreateRefund(ctx, domain.Refund{PaymentID: saved.ID, Amount: 1380, Reason: domain.RefundReasonDuplicatePayment, IdempotencyKey: key})
+	if err != nil || sameRefund.ID != refund.ID {
+		t.Fatalf("el mismo reembolso: %+v %v", sameRefund, err)
+	}
+	providerRefund := "mp-ref-1"
+	if err := repo.FinishRefund(ctx, refund.ID, &providerRefund, domain.RefundStatusApproved, nil); err != nil {
+		t.Fatal(err)
+	}
+	finished, err := repo.CreateRefund(ctx, domain.Refund{PaymentID: saved.ID, Amount: 1380, Reason: domain.RefundReasonDuplicatePayment, IdempotencyKey: key})
+	if err != nil || finished.Status != domain.RefundStatusApproved || finished.ProviderRefundID == nil || *finished.ProviderRefundID != "mp-ref-1" {
+		t.Fatalf("reembolso aprobado: %+v %v", finished, err)
+	}
+}
