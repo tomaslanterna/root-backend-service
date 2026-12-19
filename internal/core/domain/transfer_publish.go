@@ -88,7 +88,7 @@ func PublishErrorCode(err error) string {
 var (
 	ticketeraSlug  = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,39}$`)
 	uuidLike       = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
-	proofExtension = regexp.MustCompile(`^[0-9a-f-]{36}\.(jpg|png|webp|pdf)$`)
+	proofExtension = regexp.MustCompile(`^[0-9a-f-]{36}\.(pdf|eml)$`)
 )
 
 // TransferProofPrefix es la carpeta privada (S3) de los comprobantes de un vendedor. Un comprobante de otra

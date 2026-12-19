@@ -38,12 +38,30 @@ type TransferAccountReader interface {
 	GetByUser(ctx context.Context, userID, provider string) (*domain.PaymentAccount, error)
 }
 
+// TransferProofFiles baja el comprobante subido (s3.S3Service lo cumple).
+type TransferProofFiles interface {
+	GetObjectLimited(ctx context.Context, key string, maxBytes int64) ([]byte, error)
+}
+
+// TransferProofReader revisa que el comprobante sea el original y lee la compra (transferproof.Verifier lo cumple).
+// Los rechazos del archivo vienen como *domain.TransferPublishError; cualquier otro error es que no se pudo leer.
+type TransferProofReader interface {
+	ReadProof(ctx context.Context, proof domain.TransferProofDocument, expected domain.TransferProofExpectation) (*domain.TransferProofReading, error)
+}
+
+// proofCheckTimeout: lo máximo que se espera para bajar y leer el comprobante al publicar.
+const proofCheckTimeout = 20 * time.Second
+
 // TransferPublishing es lo que hace falta para publicar. Sin esto, publicar responde "pagos no configurados".
 type TransferPublishing struct {
 	Events   TransferEventReader
 	Accounts TransferAccountReader
 	Rules    domain.TransferPublishRules
 	Now      func() time.Time
+	// ProofFiles y Proofs revisan el comprobante contra la tanda elegida. Sin alguno de los dos no se puede
+	// publicar (proof_check_unavailable): falla cerrado.
+	ProofFiles TransferProofFiles
+	Proofs     TransferProofReader
 }
 
 // NewTransferServiceWithPublishing es NewTransferService con la publicación de B5 prendida.
@@ -113,7 +131,8 @@ func NewTransferService(
 
 // PublishTransfer publica una entrada para transferir: valida el pedido, la cuenta de Mercado Pago del vendedor y el
 // evento (tanda, precio tope, moneda, país, fecha), calcula el cargo de servicio y la guarda respetando el tope por
-// evento. El KYC lo exige el router (RequireKyc).
+// evento. Antes de guardar, el comprobante tiene que ser el original de la ticketera y coincidir con el evento, la
+// tanda y su precio (checkPublishProof). El KYC lo exige el router (RequireKyc).
 func (s *transferService) PublishTransfer(ctx context.Context, sellerID string, input domain.PublishTransferInput) (*domain.Transfer, error) {
 	if s.publishing == nil {
 		return nil, domain.ErrPaymentsNotConfigured
@@ -147,6 +166,9 @@ func (s *transferService) PublishTransfer(ctx context.Context, sellerID string, 
 	if err != nil {
 		return nil, err
 	}
+	if err := checkPublishProof(ctx, p, event, in, ticket); err != nil {
+		return nil, err
+	}
 
 	fee := domain.TransferServiceFee(in.Price, p.Rules.ServiceFeePercent)
 	transfer := &domain.Transfer{
@@ -174,6 +196,57 @@ func (s *transferService) PublishTransfer(ctx context.Context, sellerID string, 
 		return nil, domain.PublishLimitError()
 	}
 	return transfer, nil
+}
+
+// checkPublishProof baja el comprobante, lo hace leer y lo compara con la tanda elegida. No guarda lo leído; en el log
+// queda solo el veredicto (sin datos del comprobante).
+func checkPublishProof(ctx context.Context, p *TransferPublishing, event *domain.Event, in domain.PublishTransferInput, ticket domain.PublishedTicket) error {
+	verdict := func(code string) {
+		if code == "" {
+			code = "ok"
+		}
+		log.Printf("transfers proof check: event=%s verdict=%s", event.ID, code)
+	}
+	if p.ProofFiles == nil || p.Proofs == nil {
+		log.Printf("transfers proof check: lector de comprobantes sin configurar")
+		verdict(domain.PublishErrProofCheckUnavailable)
+		return domain.ProofCheckUnavailableError()
+	}
+	format := domain.TransferProofFormatFromKey(in.ProofFileKey)
+	if format == "" {
+		return domain.ProofScreenshotError()
+	}
+	ctx, cancel := context.WithTimeout(ctx, proofCheckTimeout)
+	defer cancel()
+
+	data, err := p.ProofFiles.GetObjectLimited(ctx, in.ProofFileKey, domain.MaxTransferProofBytes)
+	if err != nil || len(data) == 0 || len(data) > domain.MaxTransferProofBytes {
+		log.Printf("transfers proof check: no se pudo bajar el comprobante (%d bytes): %v", len(data), err)
+		verdict(domain.PublishErrProofCheckUnavailable)
+		return domain.ProofCheckUnavailableError()
+	}
+	expected := domain.TransferProofExpectation{
+		EventTitle: event.Title, EventDate: event.Date, TierName: ticket.TierName,
+		FaceValue: ticket.FaceValue, Currency: ticket.Currency,
+	}
+	reading, err := p.Proofs.ReadProof(ctx, domain.TransferProofDocument{Format: format, Data: data}, expected)
+	if err != nil {
+		var rejected *domain.TransferPublishError
+		if errors.As(err, &rejected) {
+			verdict(rejected.Code)
+			return rejected
+		}
+		log.Printf("transfers proof check: no se pudo leer: %v", err)
+		verdict(domain.PublishErrProofCheckUnavailable)
+		return domain.ProofCheckUnavailableError()
+	}
+	if reading == nil {
+		verdict(domain.PublishErrProofCheckUnavailable)
+		return domain.ProofCheckUnavailableError()
+	}
+	err = domain.CheckProofReading(*reading, expected)
+	verdict(domain.PublishErrorCode(err))
+	return err
 }
 
 func (s *transferService) GetTransfers(ctx context.Context, status *string, viewerID string) ([]domain.Transfer, error) {

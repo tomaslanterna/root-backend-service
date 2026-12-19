@@ -31,6 +31,7 @@ import (
 	"root-backend-service/internal/services/search"
 	"root-backend-service/internal/services/secretbox"
 	survey "root-backend-service/internal/services/survey"
+	"root-backend-service/internal/services/transferproof"
 
 	coreServices "root-backend-service/internal/core/services"
 	"root-backend-service/internal/services/user"
@@ -386,11 +387,19 @@ func main() {
 	postService := coreServices.NewPostService(postRepo, communityRepo, notificationService)
 
 	chatService := coreServices.NewChatService(chatRepo, messageRepo)
-	transferService := coreServices.NewTransferServiceWithPublishing(coreServices.TransferPublishing{
+	// Comprobantes de las transferencias: solo el original de la ticketera (PDF sin editar o mail con DKIM), y al
+	// publicar se lee con Gemini y se compara con la tanda. Sin S3 o sin Gemini no se puede publicar (falla cerrado).
+	transferProofChecker := transferproof.NewChecker(transferproof.ConfigFromEnv())
+	transferPublishing := coreServices.TransferPublishing{
 		Events:   eventRepo,
 		Accounts: postgres.NewPaymentAccountRepository(db),
 		Rules:    coreServices.TransferPublishRulesFromEnv(),
-	}, transferRepo, chatRepo, messageRepo, notificationService)
+		Proofs:   transferproof.NewVerifier(transferProofChecker, geminiClient),
+	}
+	if accountFiles != nil { // el mismo cliente S3 de la purga de cuentas
+		transferPublishing.ProofFiles = accountFiles
+	}
+	transferService := coreServices.NewTransferServiceWithPublishing(transferPublishing, transferRepo, chatRepo, messageRepo, notificationService)
 	paymentAccountService, paymentProvider := newPaymentAccountService(db)
 	if paymentAccountService != nil {
 		// Reservar y cobrar con el token del vendedor (Split). Sin cuenta de Mercado Pago configurada responden 503.
@@ -462,7 +471,7 @@ func main() {
 	}
 	transferService = coreServices.WithDisputes(transferService, coreServices.TransferDisputes{
 		Repo: postgres.NewTransferDisputeRepository(db), Notifier: disputeNotifier})
-	transferHandler := handlers.NewTransferHandler(transferService).WithStorage(s3Service)
+	transferHandler := handlers.NewTransferHandler(transferService).WithStorage(s3Service).WithProofChecker(transferProofChecker)
 	paymentAccountHandler := handlers.NewPaymentAccountHandler(paymentAccountService, os.Getenv("FRONTEND_URL"))
 	surveyHandler := handlers.NewSurveyHandler(surveyService, eventService)
 	badgeHandler := handlers.NewBadgeHandler(coreServices.NewBadgeService(badgeRepo))

@@ -51,11 +51,52 @@ func (f *fakePublishAccounts) GetByUser(_ context.Context, userID, provider stri
 	return &copied, nil
 }
 
+type fakeProofFiles struct {
+	data map[string][]byte
+	err  error
+	max  int64
+}
+
+func (f *fakeProofFiles) GetObjectLimited(_ context.Context, key string, maxBytes int64) ([]byte, error) {
+	f.max = maxBytes
+	if f.err != nil {
+		return nil, f.err
+	}
+	data, ok := f.data[key]
+	if !ok {
+		return nil, errors.New("NoSuchKey")
+	}
+	return data, nil
+}
+
+// fakeProofReader devuelve una lectura fija y anota lo que le pidieron.
+type fakeProofReader struct {
+	reading  *domain.TransferProofReading
+	err      error
+	calls    int
+	got      domain.TransferProofDocument
+	expected domain.TransferProofExpectation
+	deadline bool
+}
+
+func (f *fakeProofReader) ReadProof(ctx context.Context, proof domain.TransferProofDocument, expected domain.TransferProofExpectation) (*domain.TransferProofReading, error) {
+	f.calls++
+	f.got, f.expected = proof, expected
+	_, f.deadline = ctx.Deadline()
+	if f.err != nil {
+		return nil, f.err
+	}
+	return f.reading, nil
+}
+
 type publishFixture struct {
 	repo     *fakeTransferRepo
 	events   *fakePublishEvents
 	accounts *fakePublishAccounts
 	rules    domain.TransferPublishRules
+	files    *fakeProofFiles
+	proofs   *fakeProofReader
+	noProofs bool
 }
 
 func newPublishFixture() *publishFixture {
@@ -71,13 +112,21 @@ func newPublishFixture() *publishFixture {
 			ID: "acct-1", UserID: "seller-1", Provider: domain.PaymentProviderMercadoPago, Country: "UY", Status: domain.PaymentAccountActive,
 		}},
 		rules: domain.TransferPublishRules{ServiceFeePercent: 15, MaxOpenPerEvent: 3},
+		files: &fakeProofFiles{data: map[string][]byte{publishProofKey: []byte("%PDF-1.7 comprobante")}},
+		proofs: &fakeProofReader{reading: &domain.TransferProofReading{
+			IsPurchaseProof: true, EventMatches: true, TierName: "General", TierMatches: true, UnitPrice: 1500, Currency: "UYU", Quantity: 1,
+		}},
 	}
 }
 
 func (f *publishFixture) service() *transferService {
-	return NewTransferServiceWithPublishing(TransferPublishing{
+	publishing := TransferPublishing{
 		Events: f.events, Accounts: f.accounts, Rules: f.rules, Now: func() time.Time { return publishNow },
-	}, f.repo, &fakeTransferChatRepo{}, &fakeTransferMessageRepo{}).(*transferService)
+	}
+	if !f.noProofs {
+		publishing.ProofFiles, publishing.Proofs = f.files, f.proofs
+	}
+	return NewTransferServiceWithPublishing(publishing, f.repo, &fakeTransferChatRepo{}, &fakeTransferMessageRepo{}).(*transferService)
 }
 
 func publishInput() domain.PublishTransferInput {
@@ -107,6 +156,69 @@ func TestPublishTransferSavesEverything(t *testing.T) {
 	}
 	if f.events.viewer != "seller-1" {
 		t.Fatalf("el evento se leyó como %q", f.events.viewer)
+	}
+}
+
+func TestPublishTransferReadsProofAgainstChosenTier(t *testing.T) {
+	f := newPublishFixture()
+	f.events.event.Title = "Fiesta de fin de año"
+	if _, err := f.service().PublishTransfer(context.Background(), "seller-1", publishInput()); err != nil {
+		t.Fatalf("PublishTransfer: %v", err)
+	}
+	if f.proofs.calls != 1 || f.proofs.got.Format != domain.TransferProofPDF || string(f.proofs.got.Data) != "%PDF-1.7 comprobante" {
+		t.Fatalf("lectura = %d, documento = %+v", f.proofs.calls, f.proofs.got)
+	}
+	want := domain.TransferProofExpectation{EventTitle: "Fiesta de fin de año", EventDate: f.events.event.Date, TierName: "General", FaceValue: 1500, Currency: "UYU"}
+	if f.proofs.expected != want {
+		t.Fatalf("esperado = %+v", f.proofs.expected)
+	}
+	if !f.proofs.deadline || f.files.max != domain.MaxTransferProofBytes {
+		t.Fatalf("la lectura tiene que tener timeout (%v) y la descarga tope (%d)", f.proofs.deadline, f.files.max)
+	}
+}
+
+func TestPublishTransferProofRejections(t *testing.T) {
+	cases := []struct {
+		name   string
+		mutate func(*publishFixture)
+		code   string
+	}{
+		{name: "no es un comprobante", mutate: func(f *publishFixture) { f.proofs.reading.IsPurchaseProof = false }, code: domain.PublishErrProofUnreadable},
+		{name: "otro evento", mutate: func(f *publishFixture) { f.proofs.reading.EventMatches = false }, code: domain.PublishErrProofEventMismatch},
+		{name: "otra tanda", mutate: func(f *publishFixture) { f.proofs.reading.TierMatches = false }, code: domain.PublishErrProofTierMismatch},
+		{name: "otro precio", mutate: func(f *publishFixture) { f.proofs.reading.UnitPrice = 1800 }, code: domain.PublishErrProofPriceMismatch},
+		{name: "otra moneda", mutate: func(f *publishFixture) { f.proofs.reading.Currency = "USD" }, code: domain.PublishErrProofPriceMismatch},
+		{name: "archivo editado", mutate: func(f *publishFixture) { f.proofs.err = domain.ProofEditedPDFError() }, code: domain.PublishErrProofNotOriginal},
+		{name: "Gemini caído", mutate: func(f *publishFixture) { f.proofs.err = errors.New("googleapi: 503") }, code: domain.PublishErrProofCheckUnavailable},
+		{name: "timeout", mutate: func(f *publishFixture) { f.proofs.err = context.DeadlineExceeded }, code: domain.PublishErrProofCheckUnavailable},
+		{name: "lectura vacía", mutate: func(f *publishFixture) { f.proofs.reading = nil }, code: domain.PublishErrProofCheckUnavailable},
+		{name: "no se puede bajar", mutate: func(f *publishFixture) { f.files.err = errors.New("s3 down") }, code: domain.PublishErrProofCheckUnavailable},
+		{name: "sin lector configurado", mutate: func(f *publishFixture) { f.noProofs = true }, code: domain.PublishErrProofCheckUnavailable},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newPublishFixture()
+			tc.mutate(f)
+			_, err := f.service().PublishTransfer(context.Background(), "seller-1", publishInput())
+			if got := domain.PublishErrorCode(err); got != tc.code {
+				t.Fatalf("código = %q, se esperaba %q (err %v)", got, tc.code, err)
+			}
+			if len(f.repo.created) != 0 {
+				t.Fatal("no tenía que guardar nada")
+			}
+		})
+	}
+}
+
+func TestPublishTransferChecksProofAfterEventRules(t *testing.T) {
+	f := newPublishFixture()
+	in := publishInput()
+	in.Price = 2000 // más caro que la tanda: se rechaza antes de gastar una lectura
+	if _, err := f.service().PublishTransfer(context.Background(), "seller-1", in); domain.PublishErrorCode(err) != domain.PublishErrPriceAboveFaceValue {
+		t.Fatalf("err = %v", err)
+	}
+	if f.proofs.calls != 0 {
+		t.Fatalf("no tenía que leer el comprobante: %d lecturas", f.proofs.calls)
 	}
 }
 

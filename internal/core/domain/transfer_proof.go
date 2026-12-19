@@ -1,0 +1,176 @@
+package domain
+
+import (
+	"fmt"
+	"math"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Comprobante de compra de una entrada que se publica para transferir. Solo se acepta el original de la ticketera:
+// el PDF tal cual lo mandó o el mail de la compra (.eml, con su firma DKIM). La autenticidad del archivo se revisa al
+// subirlo (y otra vez al publicar); al publicar además se lee la compra (evento, tanda, precio) y se compara con la
+// tanda elegida. Las reglas de la comparación viven acá, sin Gemini, para probarlas con tablas.
+
+// Formatos (extensión guardada en S3) del comprobante.
+const (
+	TransferProofPDF = "pdf"
+	TransferProofEML = "eml"
+)
+
+// MaxTransferProofBytes es lo máximo que pesa un comprobante.
+const MaxTransferProofBytes = 10 << 20
+
+// Códigos de los rechazos del comprobante (se suman a los de transfer_publish.go).
+const (
+	PublishErrProofNotOriginal       = "proof_not_original"
+	PublishErrProofUnreadable        = "proof_unreadable"
+	PublishErrProofEventMismatch     = "proof_event_mismatch"
+	PublishErrProofTierMismatch      = "proof_tier_mismatch"
+	PublishErrProofPriceMismatch     = "proof_price_mismatch"
+	PublishErrProofCheckUnavailable  = "proof_check_unavailable"
+	proofScreenshotMessage           = "Subí el PDF o el mail original de la ticketera: capturas y fotos no sirven"
+	proofEditedPDFMessage            = "Ese PDF fue editado o no es el original de la ticketera. Subí el PDF tal cual te llegó, sin abrirlo en otro programa"
+	proofUnverifiedMailMessage       = "No pudimos comprobar que ese mail sea el original de la ticketera. Descargalo como .eml desde tu correo, sin reenviarlo, y subilo"
+	proofPersonalMailMessage         = "Ese mail no lo mandó la ticketera: subí el mail original de la compra, no uno reenviado"
+	proofSenderNotAllowedMailMessage = "Ese mail no viene de una ticketera que aceptemos por ahora"
+	proofCheckUnavailableMessage     = "No pudimos revisar el comprobante ahora. Probá de nuevo en un rato."
+)
+
+// ProofScreenshotError: llegó una foto, una captura o un archivo que no es PDF ni mail.
+func ProofScreenshotError() error {
+	return publishError(PublishErrProofNotOriginal, proofScreenshotMessage)
+}
+
+// ProofEditedPDFError: el PDF pasó por un editor, se imprimió de nuevo o tiene cambios agregados.
+func ProofEditedPDFError() error {
+	return publishError(PublishErrProofNotOriginal, proofEditedPDFMessage)
+}
+
+// ProofUnverifiedMailError: el mail no tiene una firma DKIM válida del dominio que lo manda.
+func ProofUnverifiedMailError() error {
+	return publishError(PublishErrProofNotOriginal, proofUnverifiedMailMessage)
+}
+
+// ProofPersonalMailError: el mail viene de un correo personal (un reenvío o un mail armado a mano).
+func ProofPersonalMailError() error {
+	return publishError(PublishErrProofNotOriginal, proofPersonalMailMessage)
+}
+
+// ProofSenderNotAllowedError: el mail está firmado pero no es de una ticketera de TRANSFER_PROOF_SENDER_DOMAINS.
+func ProofSenderNotAllowedError() error {
+	return publishError(PublishErrProofNotOriginal, proofSenderNotAllowedMailMessage)
+}
+
+// ProofCheckUnavailableError: no se pudo revisar (Gemini o DNS caídos, sin configurar, timeout). Falla cerrado: no
+// se publica, y el handler responde 503.
+func ProofCheckUnavailableError() error {
+	return publishError(PublishErrProofCheckUnavailable, proofCheckUnavailableMessage)
+}
+
+// TransferProofFormatFromKey devuelve "pdf" o "eml" según la clave guardada, o "" si no es ninguno.
+func TransferProofFormatFromKey(key string) string {
+	switch {
+	case strings.HasSuffix(key, "."+TransferProofPDF):
+		return TransferProofPDF
+	case strings.HasSuffix(key, "."+TransferProofEML):
+		return TransferProofEML
+	}
+	return ""
+}
+
+// TransferProofDocument es el comprobante bajado del almacenamiento.
+type TransferProofDocument struct {
+	Format string // TransferProofPDF o TransferProofEML
+	Data   []byte
+}
+
+// TransferProofExpectation es lo que tiene que decir el comprobante: el evento y la tanda que eligió el vendedor.
+type TransferProofExpectation struct {
+	EventTitle string
+	EventDate  time.Time
+	TierName   string
+	FaceValue  float64
+	Currency   string // UYU o USD
+}
+
+// TransferProofReading es lo que se leyó del comprobante (salida estructurada de Gemini). No se guarda.
+type TransferProofReading struct {
+	IsPurchaseProof bool    `json:"is_purchase_proof"`
+	EventMatches    bool    `json:"event_matches"`
+	TierName        string  `json:"tier_name"`
+	TierMatches     bool    `json:"tier_matches"`
+	UnitPrice       float64 `json:"unit_price"`
+	Currency        string  `json:"currency"`
+	Quantity        int     `json:"quantity"`
+	OrderID         string  `json:"order_id"`
+}
+
+// ProofPriceTolerance es lo que puede diferir el precio leído del de la tanda: max(1 unidad, 1 %).
+func ProofPriceTolerance(faceValue float64) float64 {
+	return math.Max(1, math.Abs(faceValue)*0.01)
+}
+
+// CheckProofReading compara lo leído con la tanda elegida. nil si coincide.
+func CheckProofReading(reading TransferProofReading, expected TransferProofExpectation) error {
+	if !reading.IsPurchaseProof {
+		return publishError(PublishErrProofUnreadable, "No pudimos leer la compra en ese archivo. Subí el comprobante de la ticketera donde se vea el evento, la tanda y el precio")
+	}
+	if !reading.EventMatches {
+		return publishError(PublishErrProofEventMismatch, "El comprobante es de otro evento: subí el de "+strings.TrimSpace(expected.EventTitle))
+	}
+	if !reading.TierMatches {
+		return publishError(PublishErrProofTierMismatch, "El comprobante es de otra tanda: elegí la tanda que dice tu entrada")
+	}
+	readCurrency := TicketCurrencyCode(reading.Currency)
+	price := RoundMoney(reading.UnitPrice)
+	if readCurrency != expected.Currency || math.IsNaN(price) || price <= 0 ||
+		math.Abs(price-expected.FaceValue) > ProofPriceTolerance(expected.FaceValue) {
+		readText := "un precio que no pudimos leer"
+		if price > 0 && !math.IsNaN(price) && !math.IsInf(price, 0) {
+			currency := readCurrency
+			if currency == "" {
+				currency = strings.ToUpper(strings.TrimSpace(reading.Currency))
+			}
+			readText = FormatMoney(price, currency)
+		}
+		return publishError(PublishErrProofPriceMismatch, fmt.Sprintf(
+			"El comprobante dice %s por entrada y la tanda sale %s: tienen que coincidir",
+			readText, FormatMoney(expected.FaceValue, expected.Currency)))
+	}
+	return nil
+}
+
+// FormatMoney escribe un monto como se lee en Uruguay: "$U 1.500", "US$ 45,50".
+func FormatMoney(amount float64, currency string) string {
+	symbol := currency
+	switch currency {
+	case TransferCurrencyUYU:
+		symbol = "$U"
+	case TransferCurrencyUSD:
+		symbol = "US$"
+	case "":
+		symbol = "$"
+	}
+	amount = RoundMoney(amount)
+	sign := ""
+	if amount < 0 {
+		sign, amount = "-", -amount
+	}
+	whole := int64(amount)
+	cents := int64(math.Round((amount - float64(whole)) * 100))
+	digits := strconv.FormatInt(whole, 10)
+	var grouped strings.Builder
+	for i, d := range digits {
+		if i > 0 && (len(digits)-i)%3 == 0 {
+			grouped.WriteByte('.')
+		}
+		grouped.WriteRune(d)
+	}
+	text := sign + grouped.String()
+	if cents != 0 {
+		text += fmt.Sprintf(",%02d", cents)
+	}
+	return strings.TrimSpace(symbol + " " + text)
+}
