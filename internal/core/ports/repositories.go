@@ -64,7 +64,14 @@ type TransferRepository interface {
 	GetTransferByID(ctx context.Context, id string) (*domain.Transfer, error)
 	// UpdateStatus cambia el estado solo si la transferencia está en alguno de `from`; false si no cambió nada.
 	UpdateStatus(ctx context.Context, transferID string, from []domain.TransferStatus, status domain.TransferStatus, ticketURL *string) (bool, error)
-	UpdateStartDeal(ctx context.Context, transferID, buyerID, chatID string) error
+	// Reserve reserva la transferencia para buyerID hasta `until`, si está disponible o su reserva venció (antes de
+	// `now`) y no es del mismo vendedor. Si buyerID ya tenía el chat con el vendedor lo mantiene; si no, pone chatID.
+	// Devuelve la transferencia como quedó, o nil si otro la reservó antes.
+	Reserve(ctx context.Context, transferID, buyerID, chatID string, until, now time.Time) (*domain.Transfer, error)
+	// ReleaseReservation vuelve la transferencia a AVAILABLE si sigue reservada para buyerID; false si no cambió nada.
+	ReleaseReservation(ctx context.Context, transferID, buyerID string) (bool, error)
+	// SetMarketplaceFee guarda la comisión de root del último checkout creado.
+	SetMarketplaceFee(ctx context.Context, transferID string, fee float64) error
 	// GetTransfers lista las disponibles y las de viewerID (vendedor o comprador).
 	GetTransfers(ctx context.Context, status *string, viewerID string) ([]domain.Transfer, error)
 }

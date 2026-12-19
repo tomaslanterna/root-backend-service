@@ -2,7 +2,6 @@ package handlers
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -21,18 +20,18 @@ type fakeTransferService struct {
 		sellerID string
 		input    domain.PublishTransferInput
 	}
-	createErr     error
-	listStatus    *string
-	listViewer    string
-	startDealErr  error
-	startDealArgs []string
-	getErr        error
-	updateErr     error
-	updateArgs    []interface{}
-	payInitPoint  string
-	payErr        error
-	webhookCalls  [][2]string
-	webhookErr    error
+	createErr    error
+	listStatus   *string
+	listViewer   string
+	reserveErr   error
+	reserveArgs  []string
+	getErr       error
+	updateErr    error
+	updateArgs   []interface{}
+	payResult    *domain.TransferCheckoutResult
+	payErr       error
+	webhookCalls [][2]string
+	webhookErr   error
 }
 
 func (f *fakeTransferService) PublishTransfer(_ context.Context, sellerID string, in domain.PublishTransferInput) (*domain.Transfer, error) {
@@ -58,9 +57,12 @@ func (f *fakeTransferService) UpdateTransferStatus(_ context.Context, transferID
 	return f.updateErr
 }
 
-func (f *fakeTransferService) StartDeal(_ context.Context, transferID, buyerID string) error {
-	f.startDealArgs = []string{transferID, buyerID}
-	return f.startDealErr
+func (f *fakeTransferService) ReserveTransfer(_ context.Context, transferID, buyerID string) (*domain.Transfer, error) {
+	f.reserveArgs = []string{transferID, buyerID}
+	if f.reserveErr != nil {
+		return nil, f.reserveErr
+	}
+	return &domain.Transfer{ID: transferID, BuyerID: &buyerID, Status: domain.TransferStatusReserved}, nil
 }
 
 func (f *fakeTransferService) GetTransfers(_ context.Context, status *string, viewerID string) ([]domain.Transfer, error) {
@@ -68,8 +70,8 @@ func (f *fakeTransferService) GetTransfers(_ context.Context, status *string, vi
 	return []domain.Transfer{}, nil
 }
 
-func (f *fakeTransferService) CreatePaymentPreference(_ context.Context, transferID, buyerID string) (string, error) {
-	return f.payInitPoint, f.payErr
+func (f *fakeTransferService) StartCheckout(_ context.Context, transferID, buyerID string) (*domain.TransferCheckoutResult, error) {
+	return f.payResult, f.payErr
 }
 
 func (f *fakeTransferService) HandleMercadoPagoWebhook(_ context.Context, topic, id string) error {
@@ -140,32 +142,6 @@ func TestTransferHandlerListPassesStatusFilter(t *testing.T) {
 
 func strPtrHandler(s string) *string { return &s }
 
-func TestTransferHandlerStartDealStatusCodes(t *testing.T) {
-	cases := []struct {
-		name string
-		err  error
-		want int
-	}{
-		{"ok", nil, http.StatusOK},
-		{"no disponible", errors.New("transfer is not available"), http.StatusConflict},
-		{"comprarse a sí mismo", fmt.Errorf("%w: cannot buy your own transfer", domain.ErrTransferInvalidInput), http.StatusBadRequest},
-		{"falla interna", errors.New("db down"), http.StatusInternalServerError},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			svc := &fakeTransferService{startDealErr: tc.err}
-			rec := httptest.NewRecorder()
-			NewTransferHandler(svc).StartDeal(rec, transferRequest(http.MethodPost, "/v1/transfers/t1/start-deal", "", "buyer-1", "t1"))
-			if rec.Code != tc.want {
-				t.Fatalf("status = %d, se esperaba %d", rec.Code, tc.want)
-			}
-			if len(svc.startDealArgs) != 2 || svc.startDealArgs[0] != "t1" || svc.startDealArgs[1] != "buyer-1" {
-				t.Fatalf("StartDeal recibió %v", svc.startDealArgs)
-			}
-		})
-	}
-}
-
 func TestTransferHandlerGetHidesUnauthorizedAsNotFound(t *testing.T) {
 	svc := &fakeTransferService{getErr: domain.ErrTransferForbidden}
 	rec := httptest.NewRecorder()
@@ -219,48 +195,16 @@ func TestTransferHandlerUpdateStatusErrors(t *testing.T) {
 	}
 }
 
-func TestTransferHandlerPayReturnsInitPoint(t *testing.T) {
-	svc := &fakeTransferService{payInitPoint: "https://mp.example/checkout/1"}
-	rec := httptest.NewRecorder()
-	NewTransferHandler(svc).PayTransfer(rec, transferRequest(http.MethodPost, "/v1/transfers/t1/pay", "", "buyer-1", "t1"))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d", rec.Code)
-	}
-	var body map[string]string
-	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || body["init_point"] != "https://mp.example/checkout/1" {
-		t.Fatalf("respuesta inesperada %s: %v", rec.Body.String(), err)
-	}
-
-	for _, tc := range []struct {
-		err  error
-		want int
-	}{
-		{fmt.Errorf("%w: user is not the buyer", domain.ErrTransferForbidden), http.StatusForbidden},
-		{fmt.Errorf("%w: transfer is not in a valid status to pay", domain.ErrTransferInvalidTransition), http.StatusConflict},
-		{errors.New(`mercadopago error: status 400 - body: {"secret":"x"}`), http.StatusInternalServerError},
-	} {
-		svc = &fakeTransferService{payErr: tc.err}
-		rec = httptest.NewRecorder()
-		NewTransferHandler(svc).PayTransfer(rec, transferRequest(http.MethodPost, "/v1/transfers/t1/pay", "", "buyer-1", "t1"))
-		if rec.Code != tc.want {
-			t.Fatalf("%v: status = %d, se esperaba %d", tc.err, rec.Code, tc.want)
-		}
-		if strings.Contains(rec.Body.String(), "secret") {
-			t.Fatalf("no debería devolver la respuesta de MercadoPago: %s", rec.Body.String())
-		}
-	}
-}
-
 // Sin sesión en el contexto los handlers responden 401 en vez de entrar en pánico por la aserción de tipo.
 func TestTransferHandlersWithoutSessionReturn401(t *testing.T) {
 	svc := &fakeTransferService{}
 	h := NewTransferHandler(svc)
 	for name, handler := range map[string]http.HandlerFunc{
-		"CreateTransfer": h.CreateTransfer,
-		"StartDeal":      h.StartDeal,
-		"GetTransfer":    h.GetTransfer,
-		"UpdateStatus":   h.UpdateStatus,
-		"PayTransfer":    h.PayTransfer,
+		"CreateTransfer":  h.CreateTransfer,
+		"ReserveTransfer": h.ReserveTransfer,
+		"GetTransfer":     h.GetTransfer,
+		"UpdateStatus":    h.UpdateStatus,
+		"PayTransfer":     h.PayTransfer,
 	} {
 		rec := httptest.NewRecorder()
 		handler(rec, transferRequest(http.MethodPost, "/v1/transfers/t1", `{}`, "", "t1"))

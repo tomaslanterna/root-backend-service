@@ -1,13 +1,11 @@
 package services
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/ioutil"
 	"log"
 	"net/http"
 	"net/url"
@@ -27,6 +25,7 @@ type transferService struct {
 	messageRepo   ports.MessageRepository
 	notifications ports.NotificationPublisher
 	publishing    *TransferPublishing
+	checkout      *TransferCheckout
 }
 
 // TransferEventReader lee el evento de una publicación (ports.EventRepository lo cumple).
@@ -192,47 +191,6 @@ func (s *transferService) GetTransfers(ctx context.Context, status *string, view
 	return transfers, nil
 }
 
-func (s *transferService) StartDeal(ctx context.Context, transferID, buyerID string) error {
-	transfer, err := s.transferRepo.GetTransferByID(ctx, transferID)
-	if err != nil {
-		return err
-	}
-
-	if transfer.Status != domain.TransferStatusAvailable || transfer.BuyerID != nil {
-		return errors.New("transfer is not available")
-	}
-	if transfer.SellerID == buyerID {
-		return fmt.Errorf("%w: cannot buy your own transfer", domain.ErrTransferInvalidInput)
-	}
-
-	chatID := uuid.New().String()
-	chat := &domain.Chat{
-		ID:        chatID,
-		Type:      domain.ChatTypeTransfer,
-		CreatedAt: time.Now(),
-		UpdatedAt: time.Now(),
-	}
-
-	if err := s.chatRepo.CreateChat(ctx, chat); err != nil {
-		return fmt.Errorf("creating transfer chat: %w", err)
-	}
-	if err := s.chatRepo.AddParticipant(ctx, &domain.ChatParticipant{ChatID: chatID, UserID: transfer.SellerID, JoinedAt: time.Now()}); err != nil {
-		return fmt.Errorf("adding seller to transfer chat: %w", err)
-	}
-	if err := s.chatRepo.AddParticipant(ctx, &domain.ChatParticipant{ChatID: chatID, UserID: buyerID, JoinedAt: time.Now()}); err != nil {
-		return fmt.Errorf("adding buyer to transfer chat: %w", err)
-	}
-
-	if err := s.transferRepo.UpdateStartDeal(ctx, transferID, buyerID, chatID); err != nil {
-		return err
-	}
-	if s.notifications != nil {
-		_ = s.notifications.Publish(ctx, domain.NotificationInput{UserID: transfer.SellerID, Type: "transfer.started", Category: domain.NotificationAccount,
-			Title: "Interés en tu entrada", Body: "Alguien quiere iniciar la transferencia de tu entrada.", Data: map[string]string{"transfer_id": transferID}, DedupeKey: "transfer.started:" + transferID})
-	}
-	return nil
-}
-
 func (s *transferService) GetTransfer(ctx context.Context, transferID, currentUserID string) (*domain.Transfer, error) {
 	transfer, err := s.transferRepo.GetTransferByID(ctx, transferID)
 	if err != nil {
@@ -261,6 +219,22 @@ func (s *transferService) UpdateTransferStatus(ctx context.Context, transferID, 
 	// Antes se aceptaba cualquier estado de cualquiera de las partes: el comprador podía marcar PAID sin pagar.
 	if !domain.TransferStatusChangeAllowed(transfer.Status, isSeller, status) {
 		return fmt.Errorf("%w: %s -> %s", domain.ErrTransferInvalidTransition, transfer.Status, status)
+	}
+	// El comprador que se arrepiente de una reserva la libera: la entrada vuelve a estar a la venta, no se cancela.
+	if !isSeller && status == domain.TransferStatusCancelled && transfer.Status == domain.TransferStatusReserved {
+		released, err := s.transferRepo.ReleaseReservation(ctx, transferID, currentUserID)
+		if err != nil {
+			return err
+		}
+		if !released {
+			return fmt.Errorf("%w: status changed concurrently", domain.ErrTransferInvalidTransition)
+		}
+		if s.notifications != nil {
+			_ = s.notifications.Publish(ctx, domain.NotificationInput{UserID: transfer.SellerID, Type: "transfer.released", Category: domain.NotificationAccount,
+				Title: "Tu entrada sigue a la venta", Body: "Quien la había reservado no la compró. Ya la puede comprar otra persona.",
+				Data: map[string]string{"transfer_id": transferID}, DedupeKey: "transfer.released:" + transferID + ":" + currentUserID + ":" + time.Now().UTC().Format(time.RFC3339)})
+		}
+		return nil
 	}
 	// El link a la entrada solo lo carga el vendedor al marcarla como enviada.
 	if !isSeller || status != domain.TransferStatusTicketSent {
@@ -321,90 +295,6 @@ func (s *transferService) UpdateTransferStatus(ctx context.Context, transferID, 
 	}
 
 	return nil
-}
-
-func (s *transferService) CreatePaymentPreference(ctx context.Context, transferID, buyerID string) (string, error) {
-	transfer, err := s.transferRepo.GetTransferByID(ctx, transferID)
-	if err != nil {
-		return "", err
-	}
-	if transfer.BuyerID == nil || *transfer.BuyerID != buyerID {
-		return "", fmt.Errorf("%w: user is not the buyer of this transfer", domain.ErrTransferForbidden)
-	}
-	// Se paga con la transferencia reservada para quien compra; la entrada se entrega después del pago.
-	if transfer.Status != domain.TransferStatusNegotiating && transfer.Status != domain.TransferStatusReserved {
-		return "", fmt.Errorf("%w: transfer is not in a valid status to pay", domain.ErrTransferInvalidTransition)
-	}
-
-	accessToken := strings.TrimSpace(os.Getenv("MERCADOPAGO_ACCESS_TOKEN"))
-	publicAPIURL := os.Getenv("PUBLIC_API_URL")
-
-	// Sin el secreto del webhook la confirmación del pago se rechaza (ver MercadoPagoWebhook): no se cobra algo que
-	// después no se puede confirmar.
-	webhookSecret := strings.TrimSpace(os.Getenv("MERCADOPAGO_WEBHOOK_SECRET"))
-	if accessToken == "" || publicAPIURL == "" || webhookSecret == "" {
-		return "", domain.ErrPaymentsNotConfigured
-	}
-
-	frontendURL := os.Getenv("FRONTEND_URL")
-	if frontendURL == "" {
-		frontendURL = "http://localhost:3000" // Default for local dev
-	}
-
-	payload := map[string]interface{}{
-		"items": []map[string]interface{}{
-			{
-				"title":       fmt.Sprintf("Transferencia - Evento %s", transfer.EventID),
-				"quantity":    1,
-				"unit_price":  transfer.PriceAgreed,
-				"currency_id": "ARS",
-			},
-		},
-		"back_urls": map[string]string{
-			"success": fmt.Sprintf("%s/transfers/%s?status=success", frontendURL, transferID),
-			"failure": fmt.Sprintf("%s/transfers/%s?status=failure", frontendURL, transferID),
-			"pending": fmt.Sprintf("%s/transfers/%s?status=pending", frontendURL, transferID),
-		},
-		"external_reference": transferID,
-		"notification_url":   fmt.Sprintf("%s/v1/webhooks/mercadopago", publicAPIURL),
-	}
-
-	// Mercado Pago requires back_urls to be HTTPS if auto_return is enabled
-	if len(frontendURL) >= 5 && frontendURL[:5] == "https" {
-		payload["auto_return"] = "approved"
-	}
-
-	bodyBytes, err := json.Marshal(payload)
-	if err != nil {
-		return "", fmt.Errorf("encoding mercadopago preference: %w", err)
-	}
-
-	req, err := http.NewRequestWithContext(ctx, "POST", "https://api.mercadopago.com/checkout/preferences", bytes.NewReader(bodyBytes))
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Authorization", "Bearer "+accessToken)
-	req.Header.Set("Content-Type", "application/json")
-
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("creating mercadopago preference: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode >= 400 {
-		b, _ := ioutil.ReadAll(resp.Body)
-		return "", fmt.Errorf("mercadopago error: status %d - body: %s", resp.StatusCode, string(b))
-	}
-
-	var mpResp struct {
-		InitPoint string `json:"init_point"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&mpResp); err != nil {
-		return "", fmt.Errorf("decoding mercadopago preference: %w", err)
-	}
-
-	return mpResp.InitPoint, nil
 }
 
 func (s *transferService) HandleMercadoPagoWebhook(ctx context.Context, topic, id string) error {

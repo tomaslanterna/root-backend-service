@@ -40,6 +40,7 @@ func (f *fakePaymentAccountService) Disconnect(_ context.Context, userID string)
 func (f *fakePaymentAccountService) SellerAccessToken(context.Context, string) (string, string, error) {
 	return "", "", errors.New("not used")
 }
+func (f *fakePaymentAccountService) ReportRejectedToken(context.Context, string) error { return nil }
 
 func callbackRedirect(t *testing.T, h *PaymentAccountHandler, query string) string {
 	t.Helper()

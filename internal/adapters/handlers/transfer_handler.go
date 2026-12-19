@@ -172,24 +172,43 @@ func (h *TransferHandler) GetTransfers(w http.ResponseWriter, r *http.Request) {
 	respondWithJSON(w, http.StatusOK, transfers)
 }
 
-func (h *TransferHandler) StartDeal(w http.ResponseWriter, r *http.Request) {
-	transferID := chi.URLParam(r, "id")
-	currentUserID, ok := authenticatedUser(w, r)
+// ReserveTransfer reserva la entrada para quien compra (POST /v1/transfers/{id}/reserve; start-deal queda como alias
+// hasta que la web use reserve). Devuelve la transferencia con reserved_until y chat_id.
+func (h *TransferHandler) ReserveTransfer(w http.ResponseWriter, r *http.Request) {
+	buyerID, ok := apiUser(w, r)
 	if !ok {
 		return
 	}
-
-	err := h.transferService.StartDeal(r.Context(), transferID, currentUserID)
+	transfer, err := h.transferService.ReserveTransfer(r.Context(), chi.URLParam(r, "id"), buyerID)
 	if err != nil {
-		if err.Error() == "transfer is not available" || err.Error() == "conflict: transfer not available" {
-			respondWithError(w, http.StatusConflict, err.Error())
-			return
-		}
-		respondTransferError(w, err)
+		writeCheckoutTransferError(w, err, "No se pudo reservar la entrada")
 		return
 	}
+	respondWithJSON(w, http.StatusOK, transfer)
+}
 
-	respondWithJSON(w, http.StatusOK, map[string]string{"status": "success", "message": "Deal started"})
+// writeCheckoutTransferError: los rechazos de reservar y pagar van con su código (domain/transfer_checkout.go).
+func writeCheckoutTransferError(w http.ResponseWriter, err error, fallback string) {
+	var checkoutErr *domain.TransferCheckoutError
+	if !errors.As(err, &checkoutErr) {
+		log.Printf("transfers checkout: %v", err)
+		respondWithAPIError(w, http.StatusInternalServerError, "internal_error", fallback)
+		return
+	}
+	status := http.StatusConflict
+	switch checkoutErr.Code {
+	case domain.CheckoutErrNotFound:
+		status = http.StatusNotFound
+	case domain.CheckoutErrOwnTransfer:
+		status = http.StatusBadRequest
+	case domain.CheckoutErrNotBuyer:
+		status = http.StatusForbidden
+	case domain.CheckoutErrEventStarted:
+		status = http.StatusUnprocessableEntity
+	case domain.CheckoutErrPaymentsUnavailable:
+		status = http.StatusServiceUnavailable
+	}
+	respondWithAPIError(w, status, checkoutErr.Code, checkoutErr.Message)
 }
 
 func (h *TransferHandler) GetTransfer(w http.ResponseWriter, r *http.Request) {
@@ -235,22 +254,19 @@ func (h *TransferHandler) UpdateStatus(w http.ResponseWriter, r *http.Request) {
 	respondWithJSON(w, http.StatusOK, map[string]string{"status": "success"})
 }
 
+// PayTransfer crea el cobro de la reserva con el token del vendedor (POST /v1/transfers/{id}/pay). Devuelve
+// {init_point, expires_at, total, currency}; init_point se abre fuera de la WebView.
 func (h *TransferHandler) PayTransfer(w http.ResponseWriter, r *http.Request) {
-	transferID := chi.URLParam(r, "id")
-	currentUserID, ok := authenticatedUser(w, r)
+	buyerID, ok := apiUser(w, r)
 	if !ok {
 		return
 	}
-
-	initPoint, err := h.transferService.CreatePaymentPreference(r.Context(), transferID, currentUserID)
+	checkout, err := h.transferService.StartCheckout(r.Context(), chi.URLParam(r, "id"), buyerID)
 	if err != nil {
-		// 403 si no es quien compra, 409 si el trato no está para pagar; una falla de MercadoPago es 500 sin
-		// detalle (antes devolvía 400 con el cuerpo de la respuesta de MercadoPago).
-		respondTransferError(w, err)
+		writeCheckoutTransferError(w, err, "No se pudo iniciar el pago")
 		return
 	}
-
-	respondWithJSON(w, http.StatusOK, map[string]string{"init_point": initPoint})
+	respondWithJSON(w, http.StatusOK, checkout)
 }
 
 // mercadoPagoPaymentID: los ids de pago de MercadoPago son numéricos. Cualquier otra cosa se rechaza

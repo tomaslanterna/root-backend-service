@@ -344,8 +344,10 @@ func NewRouter(cfg RouterConfig) http.Handler {
 				r.With(RequireKyc(cfg.ViewerAccess)).Post("/transfers", cfg.TransferHandler.CreateTransfer)
 				r.With(RequireKyc(cfg.ViewerAccess)).Post("/transfers/proofs", cfg.TransferHandler.UploadProof)
 				r.Get("/transfers/{id}", cfg.TransferHandler.GetTransfer)
-				r.Post("/transfers/{id}/start-deal", cfg.TransferHandler.StartDeal)
-				r.Post("/transfers/{id}/pay", cfg.TransferHandler.PayTransfer)
+				// Reservar pide KYC (la reserva abre el chat con el vendedor); start-deal es el nombre viejo.
+				r.With(RequireKyc(cfg.ViewerAccess)).Post("/transfers/{id}/reserve", cfg.TransferHandler.ReserveTransfer)
+				r.With(RequireKyc(cfg.ViewerAccess)).Post("/transfers/{id}/start-deal", cfg.TransferHandler.ReserveTransfer)
+				r.With(RequireKyc(cfg.ViewerAccess)).Post("/transfers/{id}/pay", cfg.TransferHandler.PayTransfer)
 				r.Patch("/transfers/{id}/status", cfg.TransferHandler.UpdateStatus)
 				// Conectar la cuenta de Mercado Pago para vender (el callback va afuera, sin sesión).
 				r.With(RequireKyc(cfg.ViewerAccess)).Get("/payments/mercadopago/connect", cfg.PaymentAccountHandler.Connect)

@@ -61,9 +61,12 @@ type TransferService interface {
 	PublishTransfer(ctx context.Context, sellerID string, input domain.PublishTransferInput) (*domain.Transfer, error)
 	GetTransfer(ctx context.Context, transferID, currentUserID string) (*domain.Transfer, error)
 	UpdateTransferStatus(ctx context.Context, transferID, currentUserID string, status domain.TransferStatus, ticketURL *string) error
-	StartDeal(ctx context.Context, transferID, buyerID string) error
+	// ReserveTransfer reserva la entrada para el comprador (DefaultTransferReservationTTL) y abre el chat con el
+	// vendedor. Reservar de nuevo la propia reserva vigente no cambia nada.
+	ReserveTransfer(ctx context.Context, transferID, buyerID string) (*domain.Transfer, error)
 	GetTransfers(ctx context.Context, status *string, viewerID string) ([]domain.Transfer, error)
-	CreatePaymentPreference(ctx context.Context, transferID, buyerID string) (string, error)
+	// StartCheckout crea el cobro de una reserva vigente con el token del vendedor (Mercado Pago Split).
+	StartCheckout(ctx context.Context, transferID, buyerID string) (*domain.TransferCheckoutResult, error)
 	HandleMercadoPagoWebhook(ctx context.Context, topic, id string) error
 }
 
@@ -77,6 +80,8 @@ type PaymentAccountService interface {
 	Disconnect(ctx context.Context, userID string) error
 	// SellerAccessToken devuelve el token vigente del vendedor (lo renueva si está por vencer) y el id de la cuenta.
 	SellerAccessToken(ctx context.Context, userID string) (token, accountID string, err error)
+	// ReportRejectedToken marca la cuenta para volver a conectar cuando la pasarela rechazó su token vigente.
+	ReportRejectedToken(ctx context.Context, userID string) error
 }
 
 type EventService interface {

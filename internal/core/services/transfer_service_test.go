@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"root-backend-service/internal/core/domain"
 	"root-backend-service/internal/core/ports"
@@ -26,7 +27,11 @@ type fakeTransferRepo struct {
 	transfers   map[string]*domain.Transfer
 	created     []*domain.Transfer
 	statusCalls []transferStatusCall
-	startDeals  []startDealCall
+	reserves    []reserveCall
+	releases    []string
+	fees        map[string]float64
+	// reserveLost: Reserve responde que otro comprador la reservó antes.
+	reserveLost bool
 	listFilter  *string
 	createErr   error
 	getErr      error
@@ -45,7 +50,10 @@ type transferStatusCall struct {
 	changed   bool
 }
 
-type startDealCall struct{ id, buyerID, chatID string }
+type reserveCall struct {
+	id, buyerID, chatID string
+	until               time.Time
+}
 
 func newFakeTransferRepo(transfers ...*domain.Transfer) *fakeTransferRepo {
 	repo := &fakeTransferRepo{transfers: map[string]*domain.Transfer{}}
@@ -74,7 +82,7 @@ func (f *fakeTransferRepo) GetTransferByID(_ context.Context, id string) (*domai
 	}
 	t, ok := f.transfers[id]
 	if !ok {
-		return nil, errors.New("transfer not found")
+		return nil, domain.ErrTransferNotFound
 	}
 	copied := *t
 	return &copied, nil
@@ -113,8 +121,41 @@ func (f *fakeTransferRepo) changedCalls() []transferStatusCall {
 	return out
 }
 
-func (f *fakeTransferRepo) UpdateStartDeal(_ context.Context, id, buyerID, chatID string) error {
-	f.startDeals = append(f.startDeals, startDealCall{id: id, buyerID: buyerID, chatID: chatID})
+// Reserve imita el UPDATE condicional del repositorio de Postgres.
+func (f *fakeTransferRepo) Reserve(_ context.Context, id, buyerID, chatID string, until, now time.Time) (*domain.Transfer, error) {
+	f.reserves = append(f.reserves, reserveCall{id: id, buyerID: buyerID, chatID: chatID, until: until})
+	t, ok := f.transfers[id]
+	if !ok || f.reserveLost || t.SellerID == buyerID {
+		return nil, nil
+	}
+	expired := t.Status == domain.TransferStatusReserved && (t.ReservedUntil == nil || !t.ReservedUntil.After(now))
+	if t.Status != domain.TransferStatusAvailable && !expired {
+		return nil, nil
+	}
+	if !(t.BuyerID != nil && *t.BuyerID == buyerID && t.ChatID != nil) {
+		t.ChatID = &chatID
+	}
+	buyer := buyerID
+	t.BuyerID, t.Status, t.ReservedUntil = &buyer, domain.TransferStatusReserved, &until
+	copied := *t
+	return &copied, nil
+}
+
+func (f *fakeTransferRepo) ReleaseReservation(_ context.Context, id, buyerID string) (bool, error) {
+	f.releases = append(f.releases, id)
+	t, ok := f.transfers[id]
+	if !ok || t.Status != domain.TransferStatusReserved || t.BuyerID == nil || *t.BuyerID != buyerID {
+		return false, nil
+	}
+	t.Status, t.BuyerID, t.ChatID, t.ReservedUntil = domain.TransferStatusAvailable, nil, nil, nil
+	return true, nil
+}
+
+func (f *fakeTransferRepo) SetMarketplaceFee(_ context.Context, id string, fee float64) error {
+	if f.fees == nil {
+		f.fees = map[string]float64{}
+	}
+	f.fees[id] = fee
 	return nil
 }
 
@@ -267,65 +308,6 @@ func TestGetTransfersPassesStatusFilter(t *testing.T) {
 	}
 }
 
-func TestStartDealCreatesTransferChatAndNotifiesSeller(t *testing.T) {
-	f := newTransferFixture(&domain.Transfer{ID: "t1", EventID: "e1", SellerID: "seller", Status: domain.TransferStatusAvailable})
-	if err := f.service().StartDeal(context.Background(), "t1", "buyer"); err != nil {
-		t.Fatalf("StartDeal: %v", err)
-	}
-	if len(f.chats.chats) != 1 || f.chats.chats[0].Type != domain.ChatTypeTransfer {
-		t.Fatalf("se esperaba un chat TRANSFER: %+v", f.chats.chats)
-	}
-	chatID := f.chats.chats[0].ID
-	users := map[string]bool{}
-	for _, p := range f.chats.participants {
-		if p.ChatID != chatID {
-			t.Fatalf("participante en otro chat: %+v", p)
-		}
-		users[p.UserID] = true
-	}
-	if len(users) != 2 || !users["seller"] || !users["buyer"] {
-		t.Fatalf("participantes inesperados: %+v", users)
-	}
-	if len(f.repo.startDeals) != 1 || f.repo.startDeals[0] != (startDealCall{id: "t1", buyerID: "buyer", chatID: chatID}) {
-		t.Fatalf("UpdateStartDeal inesperado: %+v", f.repo.startDeals)
-	}
-	if len(f.pub.published) != 1 || f.pub.published[0].UserID != "seller" || f.pub.published[0].Type != "transfer.started" ||
-		f.pub.published[0].DedupeKey != "transfer.started:t1" {
-		t.Fatalf("notificación inesperada: %+v", f.pub.published)
-	}
-}
-
-func TestStartDealRejectsTransfersThatAreNotAvailable(t *testing.T) {
-	cases := map[string]*domain.Transfer{
-		"en negociación":     {ID: "t1", SellerID: "seller", Status: domain.TransferStatusNegotiating},
-		"ya tiene comprador": {ID: "t1", SellerID: "seller", Status: domain.TransferStatusAvailable, BuyerID: strPtr("other")},
-		"pagada":             {ID: "t1", SellerID: "seller", Status: domain.TransferStatusPaid},
-	}
-	for name, transfer := range cases {
-		t.Run(name, func(t *testing.T) {
-			f := newTransferFixture(transfer)
-			err := f.service().StartDeal(context.Background(), "t1", "buyer")
-			if err == nil || err.Error() != "transfer is not available" {
-				t.Fatalf("se esperaba 'transfer is not available', vino %v", err)
-			}
-			if len(f.chats.chats) != 0 || len(f.repo.startDeals) != 0 || len(f.pub.published) != 0 {
-				t.Fatal("no debería tocar chats, la transferencia ni notificar")
-			}
-		})
-	}
-}
-
-func TestStartDealStopsWhenChatCannotBeCreated(t *testing.T) {
-	f := newTransferFixture(&domain.Transfer{ID: "t1", SellerID: "seller", Status: domain.TransferStatusAvailable})
-	f.chats.createErr = errors.New("db down")
-	if err := f.service().StartDeal(context.Background(), "t1", "buyer"); err == nil {
-		t.Fatal("se esperaba error")
-	}
-	if len(f.repo.startDeals) != 0 {
-		t.Fatal("no debería marcar la transferencia si no hay chat")
-	}
-}
-
 func TestGetTransferOnlyForSellerOrBuyer(t *testing.T) {
 	f := newTransferFixture(&domain.Transfer{ID: "t1", SellerID: "seller", BuyerID: strPtr("buyer")})
 	svc := f.service()
@@ -462,123 +444,6 @@ func TestUpdateTransferStatusDoesNotPostMessageOnRepositoryError(t *testing.T) {
 	}
 	if len(f.messages.messages) != 0 || len(f.pub.published) != 0 {
 		t.Fatal("no debería avisar un cambio que no se guardó")
-	}
-}
-
-func setMercadoPagoEnv(t *testing.T, frontendURL string) {
-	t.Helper()
-	t.Setenv("MERCADOPAGO_ACCESS_TOKEN", "test-token")
-	t.Setenv("PUBLIC_API_URL", "https://api.example.com")
-	t.Setenv("FRONTEND_URL", frontendURL)
-	t.Setenv("MERCADOPAGO_WEBHOOK_SECRET", "mp-secret")
-}
-
-func TestCreatePaymentPreferenceOnlyForBuyerInPayableStatus(t *testing.T) {
-	setMercadoPagoEnv(t, "https://app.example.com")
-	stubMercadoPago(t, failOnHTTP(t))
-	cases := []struct {
-		name     string
-		transfer *domain.Transfer
-		buyer    string
-	}{
-		{"sin comprador", &domain.Transfer{ID: "t1", SellerID: "seller", Status: domain.TransferStatusNegotiating}, "buyer"},
-		{"otro usuario", &domain.Transfer{ID: "t1", SellerID: "seller", BuyerID: strPtr("buyer"), Status: domain.TransferStatusNegotiating}, "seller"},
-		{"ya pagada", &domain.Transfer{ID: "t1", SellerID: "seller", BuyerID: strPtr("buyer"), Status: domain.TransferStatusPaid}, "buyer"},
-		{"cancelada", &domain.Transfer{ID: "t1", SellerID: "seller", BuyerID: strPtr("buyer"), Status: domain.TransferStatusCancelled}, "buyer"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			f := newTransferFixture(tc.transfer)
-			if _, err := f.service().CreatePaymentPreference(context.Background(), "t1", tc.buyer); err == nil {
-				t.Fatal("se esperaba error")
-			}
-		})
-	}
-}
-
-func TestCreatePaymentPreferenceErrorsAreTyped(t *testing.T) {
-	setMercadoPagoEnv(t, "https://app.example.com")
-	stubMercadoPago(t, failOnHTTP(t))
-	f := newTransferFixture(&domain.Transfer{ID: "t1", SellerID: "seller", BuyerID: strPtr("buyer"), Status: domain.TransferStatusNegotiating})
-	if _, err := f.service().CreatePaymentPreference(context.Background(), "t1", "seller"); !errors.Is(err, domain.ErrTransferForbidden) {
-		t.Fatalf("quien no compra: se esperaba ErrTransferForbidden, vino %v", err)
-	}
-	f = newTransferFixture(&domain.Transfer{ID: "t1", SellerID: "seller", BuyerID: strPtr("buyer"), Status: domain.TransferStatusCompleted})
-	if _, err := f.service().CreatePaymentPreference(context.Background(), "t1", "buyer"); !errors.Is(err, domain.ErrTransferInvalidTransition) {
-		t.Fatalf("trato cerrado: se esperaba ErrTransferInvalidTransition, vino %v", err)
-	}
-}
-
-func TestCreatePaymentPreferenceRequiresConfiguration(t *testing.T) {
-	stubMercadoPago(t, failOnHTTP(t))
-	for _, missing := range []string{"MERCADOPAGO_ACCESS_TOKEN", "PUBLIC_API_URL", "MERCADOPAGO_WEBHOOK_SECRET"} {
-		t.Run(missing, func(t *testing.T) {
-			setMercadoPagoEnv(t, "https://app.example.com")
-			t.Setenv(missing, "")
-			f := newTransferFixture(&domain.Transfer{ID: "t1", SellerID: "seller", BuyerID: strPtr("buyer"), Status: domain.TransferStatusNegotiating})
-			_, err := f.service().CreatePaymentPreference(context.Background(), "t1", "buyer")
-			if !errors.Is(err, domain.ErrPaymentsNotConfigured) {
-				t.Fatalf("sin %s: se esperaba ErrPaymentsNotConfigured, vino %v", missing, err)
-			}
-		})
-	}
-}
-
-func TestCreatePaymentPreferenceSendsPreferenceAndReturnsInitPoint(t *testing.T) {
-	for _, tc := range []struct {
-		frontend   string
-		autoReturn bool
-	}{{"https://app.example.com", true}, {"http://localhost:3000", false}} {
-		t.Run(tc.frontend, func(t *testing.T) {
-			setMercadoPagoEnv(t, tc.frontend)
-			var payload map[string]interface{}
-			stubMercadoPago(t, func(r *http.Request) (*http.Response, error) {
-				if r.Method != http.MethodPost || r.URL.String() != "https://api.mercadopago.com/checkout/preferences" {
-					t.Fatalf("request inesperado: %s %s", r.Method, r.URL)
-				}
-				if got := r.Header.Get("Authorization"); got != "Bearer test-token" {
-					t.Fatalf("Authorization = %q", got)
-				}
-				if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
-					t.Fatalf("payload inválido: %v", err)
-				}
-				return jsonResponse(http.StatusCreated, `{"init_point":"https://mp.example/checkout/123"}`), nil
-			})
-			f := newTransferFixture(&domain.Transfer{ID: "t1", EventID: "e1", SellerID: "seller", BuyerID: strPtr("buyer"),
-				Status: domain.TransferStatusNegotiating, PriceAgreed: 2500})
-			initPoint, err := f.service().CreatePaymentPreference(context.Background(), "t1", "buyer")
-			if err != nil {
-				t.Fatalf("CreatePaymentPreference: %v", err)
-			}
-			if initPoint != "https://mp.example/checkout/123" {
-				t.Fatalf("init_point = %q", initPoint)
-			}
-			if payload["external_reference"] != "t1" || payload["notification_url"] != "https://api.example.com/v1/webhooks/mercadopago" {
-				t.Fatalf("payload inesperado: %+v", payload)
-			}
-			items, _ := payload["items"].([]interface{})
-			if len(items) != 1 || items[0].(map[string]interface{})["unit_price"] != 2500.0 {
-				t.Fatalf("items inesperados: %+v", payload["items"])
-			}
-			backURLs, _ := payload["back_urls"].(map[string]interface{})
-			if backURLs["success"] != tc.frontend+"/transfers/t1?status=success" {
-				t.Fatalf("back_urls inesperadas: %+v", backURLs)
-			}
-			if _, has := payload["auto_return"]; has != tc.autoReturn {
-				t.Fatalf("auto_return presente=%v, se esperaba %v", has, tc.autoReturn)
-			}
-		})
-	}
-}
-
-func TestCreatePaymentPreferenceReturnsErrorWhenMercadoPagoFails(t *testing.T) {
-	setMercadoPagoEnv(t, "https://app.example.com")
-	stubMercadoPago(t, func(*http.Request) (*http.Response, error) {
-		return jsonResponse(http.StatusBadRequest, `{"message":"invalid"}`), nil
-	})
-	f := newTransferFixture(&domain.Transfer{ID: "t1", SellerID: "seller", BuyerID: strPtr("buyer"), Status: domain.TransferStatusNegotiating})
-	if _, err := f.service().CreatePaymentPreference(context.Background(), "t1", "buyer"); err == nil {
-		t.Fatal("se esperaba error")
 	}
 }
 

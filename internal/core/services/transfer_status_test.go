@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"root-backend-service/internal/core/domain"
 )
@@ -42,7 +43,13 @@ func (f *statusTransferRepo) UpdateStatus(_ context.Context, id string, from []d
 	return false, nil
 }
 
-func (f *statusTransferRepo) UpdateStartDeal(context.Context, string, string, string) error { return nil }
+func (f *statusTransferRepo) Reserve(context.Context, string, string, string, time.Time, time.Time) (*domain.Transfer, error) {
+	return nil, nil
+}
+
+func (f *statusTransferRepo) ReleaseReservation(context.Context, string, string) (bool, error) { return false, nil }
+
+func (f *statusTransferRepo) SetMarketplaceFee(context.Context, string, float64) error { return nil }
 
 func (f *statusTransferRepo) GetTransfers(context.Context, *string, string) ([]domain.Transfer, error) {
 	out := make([]domain.Transfer, 0, len(f.transfers))
@@ -116,13 +123,5 @@ func TestGetTransfersHidesTicketFromOthers(t *testing.T) {
 	list, _ = svc.GetTransfers(context.Background(), nil, "seller")
 	if list[0].TicketFileURL == nil {
 		t.Fatalf("seller should see own ticket url")
-	}
-}
-
-func TestStartDealRejectsSeller(t *testing.T) {
-	repo, svc := newStatusTransferFixture(domain.TransferStatusAvailable)
-	repo.transfers["t1"].BuyerID = nil
-	if err := svc.StartDeal(context.Background(), "t1", "seller"); !errors.Is(err, domain.ErrTransferInvalidInput) {
-		t.Fatalf("seller could buy own transfer: %v", err)
 	}
 }

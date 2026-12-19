@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"time"
+
 	"root-backend-service/internal/core/domain"
 	"root-backend-service/internal/core/ports"
 
@@ -116,24 +118,48 @@ func (r *transferRepository) UpdateStatus(ctx context.Context, transferID string
 	return n > 0, nil
 }
 
-func (r *transferRepository) UpdateStartDeal(ctx context.Context, transferID, buyerID, chatID string) error {
+// Reserve es un UPDATE condicional: entre dos compradores a la vez solo uno cambia la fila. En el SET, buyer_id y
+// chat_id son los valores de antes: el mismo comprador que vuelve a reservar conserva su chat.
+func (r *transferRepository) Reserve(ctx context.Context, transferID, buyerID, chatID string, until, now time.Time) (*domain.Transfer, error) {
 	query := `
 		UPDATE transfers
-		SET status = $1, buyer_id = $2, chat_id = $3, updated_at = NOW()
-		WHERE id = $4 AND status = $5 AND buyer_id IS NULL
-	`
-	res, err := r.db.ExecContext(ctx, query, domain.TransferStatusNegotiating, buyerID, chatID, transferID, domain.TransferStatusAvailable)
+		SET status = $1,
+			chat_id = CASE WHEN buyer_id::text = $2 AND chat_id IS NOT NULL THEN chat_id ELSE $3 END,
+			buyer_id = $2, reserved_until = $4, updated_at = NOW()
+		WHERE id = $5 AND seller_id::text <> $2
+			AND (status = $6 OR (status = $1 AND (reserved_until IS NULL OR reserved_until <= $7)))
+		RETURNING ` + transferColumns
+	t, err := scanTransfer(r.db.QueryRowContext(ctx, query, domain.TransferStatusReserved, buyerID, chatID, until, transferID,
+		domain.TransferStatusAvailable, now))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
 	if err != nil {
-		return err
+		return nil, err
 	}
-	rowsAffected, err := res.RowsAffected()
+	return &t, nil
+}
+
+// ReleaseReservation saca al comprador y su chat: la transferencia vuelve a estar a la venta para cualquiera.
+func (r *transferRepository) ReleaseReservation(ctx context.Context, transferID, buyerID string) (bool, error) {
+	res, err := r.db.ExecContext(ctx, `
+		UPDATE transfers
+		SET status = $1, buyer_id = NULL, chat_id = NULL, reserved_until = NULL, updated_at = NOW()
+		WHERE id = $2 AND status = $3 AND buyer_id::text = $4`,
+		domain.TransferStatusAvailable, transferID, domain.TransferStatusReserved, buyerID)
 	if err != nil {
-		return err
+		return false, err
 	}
-	if rowsAffected == 0 {
-		return errors.New("conflict: transfer not available")
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
 	}
-	return nil
+	return n > 0, nil
+}
+
+func (r *transferRepository) SetMarketplaceFee(ctx context.Context, transferID string, fee float64) error {
+	_, err := r.db.ExecContext(ctx, `UPDATE transfers SET marketplace_fee = $1, updated_at = NOW() WHERE id = $2`, fee, transferID)
+	return err
 }
 
 // GetTransfers lista las transferencias disponibles más las de quien consulta (como vendedor o comprador).

@@ -392,3 +392,33 @@ func TestSellerAccessTokenProviderDown(t *testing.T) {
 		t.Fatal("una caída de Mercado Pago no desconecta la cuenta")
 	}
 }
+
+func TestReportRejectedTokenAsksToReconnect(t *testing.T) {
+	f := newPaymentFixture(t)
+	if err := f.svc.ReportRejectedToken(context.Background(), "user-1"); err != nil {
+		t.Fatalf("sin cuenta no es error: %v", err)
+	}
+	f.connect(t)
+	if err := f.svc.ReportRejectedToken(context.Background(), "user-1"); err != nil {
+		t.Fatalf("ReportRejectedToken: %v", err)
+	}
+	if got := f.repo.byUser["user-1"].Status; got != domain.PaymentAccountExpired {
+		t.Fatalf("estado = %q", got)
+	}
+	if _, _, err := f.svc.SellerAccessToken(context.Background(), "user-1"); !errors.Is(err, domain.ErrPaymentAccountReconnect) {
+		t.Fatalf("después de un rechazo hay que volver a conectar: %v", err)
+	}
+}
+
+func TestReportRejectedTokenSkipsAnAccountReconnectedMeanwhile(t *testing.T) {
+	f := newPaymentFixture(t)
+	f.connect(t)
+	// Mientras esperaba el bloqueo, el vendedor volvió a conectar la cuenta (otro token).
+	f.repo.onLocked = func(a *domain.PaymentAccount) { a.AccessTokenEnc = "otro" }
+	if err := f.svc.ReportRejectedToken(context.Background(), "user-1"); err != nil {
+		t.Fatalf("ReportRejectedToken: %v", err)
+	}
+	if got := f.repo.byUser["user-1"].Status; got != domain.PaymentAccountActive {
+		t.Fatalf("la cuenta reconectada no se toca, estado = %q", got)
+	}
+}

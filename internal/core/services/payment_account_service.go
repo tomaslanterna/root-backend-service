@@ -256,6 +256,28 @@ func (s *paymentAccountService) SellerAccessToken(ctx context.Context, userID st
 	return s.accessToken(*refreshed)
 }
 
+// ReportRejectedToken: Mercado Pago rechazó un token que para nosotros servía (el vendedor quitó el permiso desde su
+// cuenta). Queda "expired" y el vendedor ve que tiene que volver a conectarla; no se insiste con ese token.
+func (s *paymentAccountService) ReportRejectedToken(ctx context.Context, userID string) error {
+	account, err := s.repo.GetByUser(ctx, userID, domain.PaymentProviderMercadoPago)
+	if errors.Is(err, domain.ErrPaymentAccountNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	_, err = s.repo.UpdateLocked(ctx, account.ID, func(current domain.PaymentAccount) (*domain.PaymentAccount, error) {
+		// Si mientras tanto la volvieron a conectar (otro token), no se toca.
+		if current.Status != domain.PaymentAccountActive || current.AccessTokenEnc != account.AccessTokenEnc {
+			return nil, nil
+		}
+		next := current
+		next.Status = domain.PaymentAccountExpired
+		return &next, nil
+	})
+	return err
+}
+
 func (s *paymentAccountService) needsRefresh(account domain.PaymentAccount) bool {
 	return account.ExpiresAt != nil && !s.now().Add(paymentTokenRefreshMargin).Before(*account.ExpiresAt)
 }

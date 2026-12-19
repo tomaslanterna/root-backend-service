@@ -388,6 +388,18 @@ func main() {
 		Accounts: postgres.NewPaymentAccountRepository(db),
 		Rules:    coreServices.TransferPublishRulesFromEnv(),
 	}, transferRepo, chatRepo, messageRepo, notificationService)
+	paymentAccountService, paymentProvider := newPaymentAccountService(db)
+	if paymentAccountService != nil {
+		// Reservar y cobrar con el token del vendedor (Split). Sin cuenta de Mercado Pago configurada responden 503.
+		transferService = coreServices.WithCheckout(transferService, coreServices.TransferCheckout{
+			Provider:          paymentProvider,
+			Sellers:           paymentAccountService,
+			Rules:             coreServices.TransferCheckoutRulesFromEnv(),
+			PublicAPIURL:      os.Getenv("PUBLIC_API_URL"),
+			FrontendURL:       os.Getenv("FRONTEND_URL"),
+			WebhookConfigured: strings.TrimSpace(os.Getenv("MERCADOPAGO_WEBHOOK_SECRET")) != "",
+		})
+	}
 	surveyService := survey.NewSurveyService(surveyRepo)
 	communityService := community.NewCommunityService(communityRepo)
 	community.UseModerator(communityService, contentModerator)
@@ -440,7 +452,7 @@ func main() {
 	chatRealtime.SetCommunityRepository(communityRepo)
 	defer chatRealtime.Close()
 	transferHandler := handlers.NewTransferHandler(transferService).WithStorage(s3Service)
-	paymentAccountHandler := handlers.NewPaymentAccountHandler(newPaymentAccountService(db), os.Getenv("FRONTEND_URL"))
+	paymentAccountHandler := handlers.NewPaymentAccountHandler(paymentAccountService, os.Getenv("FRONTEND_URL"))
 	surveyHandler := handlers.NewSurveyHandler(surveyService, eventService)
 	badgeHandler := handlers.NewBadgeHandler(coreServices.NewBadgeService(badgeRepo))
 	aiHandler := handlers.NewAIHandler()
@@ -605,20 +617,21 @@ func envInt(name string, fallback int) int {
 	return n
 }
 
-// newPaymentAccountService arma la conexión de cuentas de Mercado Pago (Split). Sin credenciales de la app de Mercado
-// Pago o sin PAYMENT_TOKENS_KEYS devuelve nil y esos endpoints responden 503.
-func newPaymentAccountService(db *sql.DB) ports.PaymentAccountService {
+// newPaymentAccountService arma la conexión de cuentas de Mercado Pago (Split) y devuelve también la pasarela, que usa
+// el cobro de transferencias. Sin credenciales de la app de Mercado Pago o sin PAYMENT_TOKENS_KEYS devuelve nil y esos
+// endpoints responden 503.
+func newPaymentAccountService(db *sql.DB) (ports.PaymentAccountService, ports.PaymentProvider) {
 	provider, err := mercadopago.FromEnv()
 	if err != nil {
 		if handlers.TransfersAccessMode() != handlers.TransfersOff {
 			log.Printf("⚠️ Mercado Pago Split desactivado: %v", err)
 		}
-		return nil
+		return nil, nil
 	}
 	sealer, err := secretbox.FromEnv()
 	if err != nil {
 		log.Printf("⚠️ Mercado Pago Split desactivado: %v (PAYMENT_TOKENS_KEYS)", err)
-		return nil
+		return nil, nil
 	}
-	return coreServices.NewPaymentAccountService(postgres.NewPaymentAccountRepository(db), provider, sealer)
+	return coreServices.NewPaymentAccountService(postgres.NewPaymentAccountRepository(db), provider, sealer), provider
 }
