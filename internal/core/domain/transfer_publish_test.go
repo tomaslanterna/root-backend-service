@@ -10,7 +10,7 @@ import (
 const (
 	publishSeller = "seller-1"
 	publishEvent  = "aaaaaaaa-0000-0000-0000-000000000001"
-	publishProof  = "transfers/proofs/seller-1/0b5c1a3e-7f0e-4a51-9d0c-3f5b2a1c9e77.jpg"
+	publishProof  = "transfers/proofs/seller-1/0b5c1a3e-7f0e-4a51-9d0c-3f5b2a1c9e77.pdf"
 )
 
 func validPublishInput() PublishTransferInput {
@@ -48,12 +48,27 @@ func TestNormalizePublishInput(t *testing.T) {
 			rules: &TransferPublishRules{Ticketeras: []string{"redtickets", "tickantel"}}},
 		{name: "sin comprobante", mutate: func(in *PublishTransferInput) { in.ProofFileKey = "" }, code: PublishErrProofRequired},
 		{name: "comprobante de otra persona", mutate: func(in *PublishTransferInput) {
-			in.ProofFileKey = "transfers/proofs/otro/0b5c1a3e-7f0e-4a51-9d0c-3f5b2a1c9e77.jpg"
+			in.ProofFileKey = "transfers/proofs/otro/0b5c1a3e-7f0e-4a51-9d0c-3f5b2a1c9e77.pdf"
 		}, code: PublishErrProofRequired},
 		{name: "comprobante con ruta rara", mutate: func(in *PublishTransferInput) {
 			in.ProofFileKey = "transfers/proofs/seller-1/../kyc/x/face.jpg"
 		}, code: PublishErrProofRequired},
 		{name: "comprobante fuera de la carpeta", mutate: func(in *PublishTransferInput) { in.ProofFileKey = "kyc/abc/face.jpg" }, code: PublishErrProofRequired},
+		{name: "comprobante en mail", mutate: func(in *PublishTransferInput) {
+			in.ProofFileKey = "transfers/proofs/seller-1/0b5c1a3e-7f0e-4a51-9d0c-3f5b2a1c9e77.eml"
+		}},
+		{name: "captura de una ticketera que da comprobante", mutate: func(in *PublishTransferInput) {
+			in.ProofFileKey = "transfers/proofs/seller-1/0b5c1a3e-7f0e-4a51-9d0c-3f5b2a1c9e77.jpg"
+		}, code: PublishErrProofNotOriginal},
+		{name: "captura de Entraste", mutate: func(in *PublishTransferInput) {
+			in.Ticketera, in.ProofFileKey = "Entraste", "transfers/proofs/seller-1/0b5c1a3e-7f0e-4a51-9d0c-3f5b2a1c9e77.jpg"
+		}},
+		{name: "captura de Entraste sin lista de capturas", mutate: func(in *PublishTransferInput) {
+			in.Ticketera, in.ProofFileKey = "entraste", "transfers/proofs/seller-1/0b5c1a3e-7f0e-4a51-9d0c-3f5b2a1c9e77.png"
+		}, rules: &TransferPublishRules{}, code: PublishErrProofNotOriginal},
+		{name: "gif", mutate: func(in *PublishTransferInput) {
+			in.Ticketera, in.ProofFileKey = "entraste", "transfers/proofs/seller-1/0b5c1a3e-7f0e-4a51-9d0c-3f5b2a1c9e77.gif"
+		}, code: PublishErrProofRequired},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

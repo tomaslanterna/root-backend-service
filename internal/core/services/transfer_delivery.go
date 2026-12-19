@@ -36,10 +36,15 @@ func WithTicketStorage(service ports.TransferService, storage TransferTicketStor
 	return service
 }
 
-// presentTransfer reemplaza la clave de la entrada por un link firmado, solo para las partes del trato. Los links de
-// las transferencias viejas (cargados a mano) quedan como estaban.
+// presentTransfer completa proof_verified y reemplaza la clave de la entrada por un link firmado, solo para las partes
+// del trato. Los links de las transferencias viejas (cargados a mano) quedan como estaban.
 func (s *transferService) presentTransfer(ctx context.Context, t *domain.Transfer, viewerID string) {
-	if t == nil || t.TicketFileURL == nil {
+	if t == nil {
+		return
+	}
+	// Quien compra ve si el comprobante es el original de la ticketera o una captura sin verificar.
+	t.FillProofVerified()
+	if t.TicketFileURL == nil {
 		return
 	}
 	if t.SellerID != viewerID && (t.BuyerID == nil || *t.BuyerID != viewerID) {

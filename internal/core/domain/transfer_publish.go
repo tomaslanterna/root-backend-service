@@ -26,11 +26,18 @@ type TransferPublishRules struct {
 	MaxOpenPerEvent int
 	// Ticketeras: si no está vacía, solo se aceptan estas (slugs). Vacía acepta cualquier slug válido.
 	Ticketeras []string
+	// ScreenshotTicketeras: ticketeras que no dan comprobante, solo una captura de su app. Para estas se acepta una
+	// imagen como comprobante (sin verificar). Ver TransferScreenshotTicketeras.
+	ScreenshotTicketeras []string
 }
 
 // DefaultTransferPublishRules son las reglas sin configurar.
 func DefaultTransferPublishRules() TransferPublishRules {
-	return TransferPublishRules{ServiceFeePercent: DefaultTransferServiceFeePercent, MaxOpenPerEvent: DefaultTransferMaxOpenPerEvent}
+	return TransferPublishRules{
+		ServiceFeePercent:    DefaultTransferServiceFeePercent,
+		MaxOpenPerEvent:      DefaultTransferMaxOpenPerEvent,
+		ScreenshotTicketeras: TransferScreenshotTicketeras(""),
+	}
 }
 
 // PublishTransferInput es lo que manda el vendedor. La identidad sale de la sesión.
@@ -88,7 +95,7 @@ func PublishErrorCode(err error) string {
 var (
 	ticketeraSlug  = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,39}$`)
 	uuidLike       = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
-	proofExtension = regexp.MustCompile(`^[0-9a-f-]{36}\.(jpg|png|webp|pdf)$`)
+	proofExtension = regexp.MustCompile(`^[0-9a-f-]{36}\.(pdf|eml|jpg|png|webp)$`)
 )
 
 // TransferProofPrefix es la carpeta privada (S3) de los comprobantes de un vendedor. Un comprobante de otra
@@ -124,6 +131,10 @@ func NormalizePublishInput(in PublishTransferInput, sellerID string, rules Trans
 	if in.ProofFileKey == "" || !strings.HasPrefix(in.ProofFileKey, prefix) ||
 		!proofExtension.MatchString(strings.TrimPrefix(in.ProofFileKey, prefix)) {
 		return in, publishError(PublishErrProofRequired, "Subí el comprobante de compra de la entrada")
+	}
+	// Una captura solo vale para las ticketeras que no dan otro comprobante.
+	if IsTransferProofImage(TransferProofFormatFromKey(in.ProofFileKey)) && !containsFold(rules.ScreenshotTicketeras, in.Ticketera) {
+		return in, ProofScreenshotError()
 	}
 	in.Price = RoundMoney(in.Price)
 	return in, nil

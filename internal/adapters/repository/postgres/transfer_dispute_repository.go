@@ -155,6 +155,7 @@ func (r *TransferDisputeRepository) ListDisputeCases(ctx context.Context, open b
 		if err != nil {
 			return nil, err
 		}
+		t.FillProofVerified()
 		cases = append(cases, domain.TransferDisputeCase{Dispute: *d, Transfer: t})
 	}
 	return cases, rows.Err()

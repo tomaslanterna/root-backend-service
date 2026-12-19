@@ -20,9 +20,11 @@ func NewTransferRepository(db *sql.DB) ports.TransferRepository {
 	return &transferRepository{db: db}
 }
 
-// CreatePublished guarda la transferencia si el vendedor no llegó al tope de transferencias sin cerrar en el evento.
-// El lock de la transacción (por vendedor y evento) hace que dos publicaciones a la vez se cuenten una después de la
-// otra.
+// CreatePublished guarda la transferencia si el vendedor no llegó al tope de transferencias sin cerrar en el evento y,
+// si trae proof_order_key, si quedan entradas de esa compra en esa tanda (sumando todas las cuentas). Los locks de la
+// transacción (por vendedor y evento, y después por compra) hacen que dos publicaciones a la vez se cuenten una
+// después de la otra. Siempre se toman en ese orden, así no hay deadlock. El tope por comprobante vuelve como
+// *domain.TransferPublishError (proof_quantity_used); el tope por evento, como false.
 func (r *transferRepository) CreatePublished(ctx context.Context, t *domain.Transfer, maxOpen int) (bool, error) {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -50,16 +52,55 @@ func (r *transferRepository) CreatePublished(ctx context.Context, t *domain.Tran
 			return false, nil
 		}
 	}
+	if t.ProofOrderKey != nil && *t.ProofOrderKey != "" && t.TicketTierName != nil {
+		if err := checkProofQuantityTx(ctx, tx, t); err != nil {
+			return false, err
+		}
+	}
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO transfers (id, event_id, seller_id, status, price_agreed, created_at, updated_at,
-			currency, face_value, ticket_tier_name, service_fee, delivery_method, ticketera, proof_file_key, seller_account_id)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
+			currency, face_value, ticket_tier_name, service_fee, delivery_method, ticketera, proof_file_key, seller_account_id,
+			proof_order_key, proof_quantity)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)`,
 		t.ID, t.EventID, t.SellerID, t.Status, t.PriceAgreed, t.CreatedAt, t.UpdatedAt,
 		t.Currency, t.FaceValue, t.TicketTierName, t.ServiceFee, t.DeliveryMethod, t.Ticketera, t.ProofFileKey, t.SellerAccountID,
+		t.ProofOrderKey, t.ProofQuantity,
 	); err != nil {
 		return false, err
 	}
 	return true, tx.Commit()
+}
+
+// checkProofQuantityTx toma el lock de la compra y cuenta las transferencias de esa compra y tanda (sin mayúsculas,
+// como CheckPublishEvent). Qué estados liberan el lugar y el mensaje los decide domain.CheckProofQuantity.
+func checkProofQuantityTx(ctx context.Context, tx *sql.Tx, t *domain.Transfer) error {
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('transfer_proof:' || $1, 0))`, *t.ProofOrderKey); err != nil {
+		return err
+	}
+	rows, err := tx.QueryContext(ctx, `
+		SELECT seller_id::text, status FROM transfers
+		WHERE proof_order_key = $1 AND lower(ticket_tier_name) = lower($2)`,
+		*t.ProofOrderKey, *t.TicketTierName)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var uses []domain.ProofOrderUse
+	for rows.Next() {
+		var use domain.ProofOrderUse
+		if err := rows.Scan(&use.SellerID, &use.Status); err != nil {
+			return err
+		}
+		uses = append(uses, use)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	quantity := 1
+	if t.ProofQuantity != nil {
+		quantity = *t.ProofQuantity
+	}
+	return domain.CheckProofQuantity(uses, t.SellerID, quantity)
 }
 
 func (r *transferRepository) GetTransferByID(ctx context.Context, id string) (*domain.Transfer, error) {
@@ -87,6 +128,7 @@ type rowScanner interface {
 func scanTransfer(row rowScanner) (domain.Transfer, error) {
 	var t domain.Transfer
 	err := row.Scan(transferScanDest(&t)...)
+	t.FillProofVerified()
 	return t, err
 }
 

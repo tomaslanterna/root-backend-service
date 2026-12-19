@@ -76,6 +76,8 @@ type TransferDisputeRepository interface {
 type TransferRepository interface {
 	// CreatePublished guarda una transferencia nueva si el vendedor tiene menos de maxOpen sin cerrar en ese evento
 	// (con un lock por vendedor y evento, así dos publicaciones a la vez no pasan el tope). false: llegó al tope.
+	// Si la transferencia trae ProofOrderKey, en la misma transacción (con lock por compra) respeta también el tope
+	// por comprobante (domain.CheckProofQuantity): si no quedan entradas devuelve ese *domain.TransferPublishError.
 	CreatePublished(ctx context.Context, transfer *domain.Transfer, maxOpen int) (bool, error)
 	GetTransferByID(ctx context.Context, id string) (*domain.Transfer, error)
 	// UpdateStatus cambia el estado solo si la transferencia está en alguno de `from`; false si no cambió nada.

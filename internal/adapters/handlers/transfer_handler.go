@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"bytes"
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -15,6 +16,7 @@ import (
 	"root-backend-service/internal/core/domain"
 	"root-backend-service/internal/core/ports"
 	"root-backend-service/internal/services/s3"
+	"root-backend-service/internal/services/transferproof"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
@@ -24,12 +26,31 @@ import (
 type TransferHandler struct {
 	transferService ports.TransferService
 	storage         s3.S3Service
+	proofs          TransferProofChecker
 }
 
+// TransferProofChecker decide si el comprobante subido es el original de la ticketera (transferproof.Checker lo
+// cumple). Devuelve el formato ("pdf", "eml" o, para una ticketera que solo da captura, "jpg"/"png"/"webp") y el
+// Content-Type, o un *domain.TransferPublishError. ticketera es el slug que manda el vendedor (puede venir vacío).
+type TransferProofChecker interface {
+	Check(ctx context.Context, data []byte, ticketera string) (format, contentType string, err error)
+}
+
+// NewTransferHandler arma el handler. El comprobante se revisa con transferproof y la configuración del entorno hasta
+// que WithProofChecker diga otra cosa: nunca se guarda un comprobante sin revisar.
 func NewTransferHandler(transferService ports.TransferService) *TransferHandler {
 	return &TransferHandler{
 		transferService: transferService,
+		proofs:          transferproof.NewChecker(transferproof.ConfigFromEnv()),
 	}
+}
+
+// WithProofChecker define cómo se revisa el comprobante al subirlo (nil deja el de por defecto).
+func (h *TransferHandler) WithProofChecker(checker TransferProofChecker) *TransferHandler {
+	if checker != nil {
+		h.proofs = checker
+	}
+	return h
 }
 
 // WithStorage habilita la subida de comprobantes (POST /v1/transfers/proofs).
@@ -80,15 +101,21 @@ func writePublishTransferError(w http.ResponseWriter, err error) {
 		status = http.StatusNotFound
 	case domain.PublishErrLimitReached:
 		status = http.StatusTooManyRequests
+	case domain.PublishErrProofCheckUnavailable:
+		status = http.StatusServiceUnavailable
 	}
 	respondWithAPIError(w, status, publishErr.Code, publishErr.Message)
 }
 
-// maxTransferProofBytes: el comprobante es una foto (la web la pasa a JPEG) o un PDF de la ticketera.
-const maxTransferProofBytes = 10 << 20
+// maxTransferProofBytes: tope de los archivos de una transferencia (comprobante, entrada, pruebas de disputa).
+const maxTransferProofBytes = domain.MaxTransferProofBytes
 
 // UploadProof guarda el comprobante de compra en la carpeta privada del vendedor y devuelve su clave
-// (POST /v1/transfers/proofs, multipart con "file"). La clave se manda después en proof_file_key al publicar.
+// (POST /v1/transfers/proofs, multipart con "file" y "ticketera" opcional, el slug). Solo el original de la
+// ticketera: el PDF tal cual llegó o el mail de la compra (.eml, con firma DKIM). Fotos, capturas y PDF editados se
+// rechazan con proof_not_original (422), salvo una captura (JPG/PNG/WebP) de una ticketera que no da comprobante
+// (Entraste, domain.DefaultTransferScreenshotTicketeras), que se acepta sin verificar. La clave se manda después en
+// proof_file_key al publicar.
 func (h *TransferHandler) UploadProof(w http.ResponseWriter, r *http.Request) {
 	sellerID, ok := apiUser(w, r)
 	if !ok {
@@ -114,13 +141,23 @@ func (h *TransferHandler) UploadProof(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer file.Close()
-	data, contentType, ext, err := readProofUpload(file)
+	data, err := io.ReadAll(io.LimitReader(file, maxTransferProofBytes+1))
 	if err != nil {
-		status, msg := imageUploadErrorStatus(err)
-		if errors.Is(err, errImageUnsupported) {
-			msg = "Formato no soportado: usá una foto (JPG, PNG o WebP) o un PDF"
-		}
-		respondWithAPIError(w, status, "invalid_file", msg)
+		respondWithAPIError(w, http.StatusBadRequest, "invalid_request", "Adjuntá el comprobante")
+		return
+	}
+	if len(data) == 0 {
+		respondWithAPIError(w, http.StatusBadRequest, "invalid_request", "Adjuntá el comprobante")
+		return
+	}
+	if len(data) > maxTransferProofBytes {
+		respondWithAPIError(w, http.StatusRequestEntityTooLarge, "file_too_large", "El archivo pesa más de 10 MB")
+		return
+	}
+	ticketera := strings.ToLower(strings.TrimSpace(r.FormValue("ticketera")))
+	ext, contentType, err := h.proofs.Check(r.Context(), data, ticketera)
+	if err != nil {
+		writePublishTransferError(w, err)
 		return
 	}
 	key := domain.TransferProofPrefix(sellerID) + uuid.New().String() + "." + ext
@@ -133,7 +170,8 @@ func (h *TransferHandler) UploadProof(w http.ResponseWriter, r *http.Request) {
 }
 
 // readProofUpload acepta las mismas imágenes que el resto de las subidas o un PDF (el tipo se decide por el
-// contenido, no por lo que dice el cliente).
+// contenido, no por lo que dice el cliente). Lo usan la entrega de la entrada y las pruebas de una disputa; el
+// comprobante de compra va por TransferProofChecker.
 func readProofUpload(file io.Reader) ([]byte, string, string, error) {
 	data, err := io.ReadAll(io.LimitReader(file, maxTransferProofBytes+1))
 	if err != nil {
