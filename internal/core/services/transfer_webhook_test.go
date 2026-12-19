@@ -95,6 +95,15 @@ func (f *fakePaymentRepo) UpsertPayment(_ context.Context, p domain.Payment) (*d
 }
 
 // refunded imita paymentNotRefunded: un reembolso que no falló.
+func (f *fakePaymentRepo) refundedExcept(paymentID, key string) bool {
+	for _, r := range f.refunds {
+		if r.PaymentID == paymentID && r.Status != domain.RefundStatusFailed && r.IdempotencyKey != key {
+			return true
+		}
+	}
+	return false
+}
+
 func (f *fakePaymentRepo) refunded(paymentID string) bool {
 	for _, r := range f.refunds {
 		if r.PaymentID == paymentID && r.Status != domain.RefundStatusFailed {
@@ -117,7 +126,7 @@ func (f *fakePaymentRepo) ListPayments(_ context.Context, transferID string) ([]
 func (f *fakePaymentRepo) GetKeptPayment(_ context.Context, transferID string) (*domain.Payment, error) {
 	var kept *domain.Payment
 	for _, p := range f.payments {
-		if p.TransferID != transferID || p.Status != "approved" || f.refunded(p.ID) {
+		if p.TransferID != transferID || p.Status != "approved" || f.refundedExcept(p.ID, domain.TransferRefundIdempotencyKey(p.ProviderPaymentID)) {
 			continue
 		}
 		if kept == nil || (p.ApprovedAt != nil && (kept.ApprovedAt == nil || p.ApprovedAt.Before(*kept.ApprovedAt))) {

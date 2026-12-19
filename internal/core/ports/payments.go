@@ -203,7 +203,9 @@ type PaymentRepository interface {
 	HasEarlierApprovedPayment(ctx context.Context, transferID, providerPaymentID, buyerID string, approvedAt *time.Time) (bool, error)
 	// ListPayments: los pagos guardados de la transferencia.
 	ListPayments(ctx context.Context, transferID string) ([]domain.Payment, error)
-	// GetKeptPayment es el pago con el que se pagó la entrada: el primero aprobado que no se devolvió.
+	// GetKeptPayment es el pago con el que se pagó la entrada: el primero aprobado que no se devolvió por otro motivo
+	// (pago tarde o repetido). Su propio reembolso de transferencia (domain.TransferRefundIdempotencyKey) no lo saca:
+	// así un reembolso que quedó pendiente (Mercado Pago no respondió) se reintenta con la misma clave.
 	// domain.ErrPaymentNotFound si no hay.
 	GetKeptPayment(ctx context.Context, transferID string) (*domain.Payment, error)
 	// CreateRefund guarda el reembolso si no existe uno con la misma IdempotencyKey; devuelve el que quedó.

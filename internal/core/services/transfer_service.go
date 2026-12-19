@@ -25,6 +25,7 @@ type transferService struct {
 	checkout      *TransferCheckout
 	payments      paymentWorker
 	tickets       TransferTicketStorage
+	disputes      *TransferDisputes
 }
 
 // TransferEventReader lee el evento de una publicación (ports.EventRepository lo cumple).
@@ -240,6 +241,10 @@ func (s *transferService) UpdateTransferStatus(ctx context.Context, transferID, 
 		return err
 	case !isSeller && status == domain.TransferStatusCompleted:
 		_, err := s.ConfirmReceived(ctx, transferID, currentUserID)
+		return err
+	case !isSeller && status == domain.TransferStatusDisputed && s.disputes != nil:
+		// La web vieja reclama sin motivo; el vendedor y el ADMIN lo completan por el chat.
+		_, err := s.OpenDispute(ctx, transferID, currentUserID, "Reclamo abierto desde la app, sin detalle.", nil)
 		return err
 	}
 	ticketURL = nil

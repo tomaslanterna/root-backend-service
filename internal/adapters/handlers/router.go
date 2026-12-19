@@ -351,6 +351,12 @@ func NewRouter(cfg RouterConfig) http.Handler {
 				r.Patch("/transfers/{id}/status", cfg.TransferHandler.UpdateStatus)
 				r.Post("/transfers/{id}/deliver", cfg.TransferHandler.DeliverTicket)
 				r.Post("/transfers/{id}/confirm", cfg.TransferHandler.ConfirmReceived)
+				// Disputas (B10): el comprador reclama, el vendedor responde y un ADMIN decide.
+				r.Post("/transfers/{id}/dispute", cfg.TransferHandler.OpenDispute)
+				r.Get("/transfers/{id}/dispute", cfg.TransferHandler.GetDispute)
+				r.Post("/transfers/{id}/dispute/reply", cfg.TransferHandler.ReplyDispute)
+				r.With(RequireAdmin(cfg.ViewerAccess)).Get("/admin/transfers/disputes", cfg.TransferHandler.AdminListDisputes)
+				r.With(RequireAdmin(cfg.ViewerAccess)).Post("/admin/transfers/{id}/resolve", cfg.TransferHandler.AdminResolveDispute)
 				// Conectar la cuenta de Mercado Pago para vender (el callback va afuera, sin sesión).
 				r.With(RequireKyc(cfg.ViewerAccess)).Get("/payments/mercadopago/connect", cfg.PaymentAccountHandler.Connect)
 				r.Get("/payments/mercadopago/account", cfg.PaymentAccountHandler.Account)

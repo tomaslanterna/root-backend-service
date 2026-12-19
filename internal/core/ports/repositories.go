@@ -57,6 +57,22 @@ type MessageRepository interface {
 	AcknowledgeMessages(ctx context.Context, chatID, userID string, messageIDs []string, read bool) error
 }
 
+// TransferDisputeRepository guarda las disputas (B10). Hay una sola abierta por transferencia.
+type TransferDisputeRepository interface {
+	// OpenDispute pasa la transferencia de TICKET_SENT a DISPUTED (si es de ese comprador y no venció auto_complete_at)
+	// y guarda la disputa, todo junto. Si la transferencia ya no está así devuelve domain.ErrTransferInvalidTransition.
+	OpenDispute(ctx context.Context, d domain.TransferDispute, now time.Time) (*domain.TransferDispute, error)
+	// GetLatestDispute: la última disputa de la transferencia. domain.ErrDisputeNotFound si no tiene.
+	GetLatestDispute(ctx context.Context, transferID string) (*domain.TransferDispute, error)
+	// ReplyDispute guarda la respuesta del vendedor si la disputa sigue abierta, sin respuesta y en plazo.
+	ReplyDispute(ctx context.Context, disputeID, reply string, evidence []string, now time.Time) (bool, error)
+	// ResolveDispute anota la decisión si la disputa sigue abierta.
+	ResolveDispute(ctx context.Context, disputeID, resolution, note, resolvedBy string, now time.Time) (bool, error)
+	// ListDisputeCases: las disputas abiertas (open) o resueltas, con su transferencia, las más viejas primero si están
+	// abiertas y las más nuevas primero si no.
+	ListDisputeCases(ctx context.Context, open bool, limit int) ([]domain.TransferDisputeCase, error)
+}
+
 type TransferRepository interface {
 	// CreatePublished guarda una transferencia nueva si el vendedor tiene menos de maxOpen sin cerrar en ese evento
 	// (con un lock por vendedor y evento, así dos publicaciones a la vez no pasan el tope). false: llegó al tope.

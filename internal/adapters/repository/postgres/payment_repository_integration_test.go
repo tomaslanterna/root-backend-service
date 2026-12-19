@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
@@ -197,8 +198,17 @@ func TestPaymentRepositoryPostgresIntegration(t *testing.T) {
 	if err != nil || kept.ProviderPaymentID != "987" {
 		t.Fatalf("pago de la entrada: %+v %v", kept, err)
 	}
+	// Su propio reembolso de transferencia, aunque quede pendiente, no lo saca: así se reintenta con la misma clave.
 	if _, err := repo.CreateRefund(ctx, domain.Refund{PaymentID: kept.ID, Amount: 1380, Reason: domain.RefundReasonNotDelivered,
 		IdempotencyKey: domain.TransferRefundIdempotencyKey("987")}); err != nil {
+		t.Fatal(err)
+	}
+	if again, err := repo.GetKeptPayment(ctx, transfer.ID); err != nil || again.ProviderPaymentID != "987" {
+		t.Fatalf("con el reembolso de la transferencia pendiente: %+v %v", again, err)
+	}
+	// Uno por otro motivo (pago tarde) sí.
+	if _, err := repo.CreateRefund(ctx, domain.Refund{PaymentID: kept.ID, Amount: 1380, Reason: domain.RefundReasonLatePayment,
+		IdempotencyKey: domain.RefundIdempotencyKey(domain.RefundReasonLatePayment, "987")}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := repo.GetKeptPayment(ctx, transfer.ID); err != domain.ErrPaymentNotFound {
@@ -358,5 +368,105 @@ func TestTransferJobQueriesPostgresIntegration(t *testing.T) {
 	}
 	if list, _ := accounts.ListExpiring(ctx, domain.PaymentProviderMercadoPago, now.Add(5*24*time.Hour), 10); len(list) != 0 {
 		t.Fatalf("todavía no: %+v", list)
+	}
+}
+
+// Disputas (B10).
+func TestTransferDisputePostgresIntegration(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	db := openPaymentsTestSchema(t, ctx)
+	transfers := NewTransferRepository(db)
+	disputes := NewTransferDisputeRepository(db)
+
+	seller, buyer, admin := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	for _, id := range []string{seller, buyer, admin} {
+		if _, err := db.ExecContext(ctx, `INSERT INTO users (id) VALUES ($1)`, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	currency, face, tier, fee := "UYU", 1500.0, "General", 180.0
+	tr := &domain.Transfer{ID: uuid.NewString(), EventID: uuid.NewString(), SellerID: seller, Status: domain.TransferStatusAvailable,
+		PriceAgreed: 1200, CreatedAt: now, UpdatedAt: now, Currency: &currency, FaceValue: &face, TicketTierName: &tier, ServiceFee: &fee}
+	if ok, err := transfers.CreatePublished(ctx, tr, 0); err != nil || !ok {
+		t.Fatalf("publicar: %v %v", ok, err)
+	}
+	if _, err := transfers.Reserve(ctx, tr.ID, buyer, "chat-1", now.Add(15*time.Minute), now); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := transfers.MarkPaid(ctx, tr.ID, buyer, now.Add(24*time.Hour)); err != nil || !ok {
+		t.Fatalf("pagar: %v %v", ok, err)
+	}
+	due := now.Add(48 * time.Hour)
+	evidence := domain.TransferDisputeEvidencePrefix(tr.ID) + uuid.NewString() + ".pdf"
+	open := domain.TransferDispute{TransferID: tr.ID, OpenedBy: buyer, Reason: "La entrada no pasó", BuyerEvidence: []string{evidence}, SellerReplyDueAt: &due}
+
+	// Paga sin enviar: no se puede reclamar todavía.
+	if _, err := disputes.OpenDispute(ctx, open, now); !errors.Is(err, domain.ErrTransferInvalidTransition) {
+		t.Fatalf("sin enviar: %v", err)
+	}
+	if ok, err := transfers.MarkTicketSent(ctx, tr.ID, seller, nil, now.Add(time.Hour)); err != nil || !ok {
+		t.Fatalf("enviar: %v %v", ok, err)
+	}
+	if _, err := disputes.GetLatestDispute(ctx, tr.ID); !errors.Is(err, domain.ErrDisputeNotFound) {
+		t.Fatalf("sin disputa: %v", err)
+	}
+	// Otro usuario o pasado el plazo: no.
+	other := open
+	other.OpenedBy = seller
+	if _, err := disputes.OpenDispute(ctx, other, now); !errors.Is(err, domain.ErrTransferInvalidTransition) {
+		t.Fatalf("otro usuario: %v", err)
+	}
+	if _, err := disputes.OpenDispute(ctx, open, now.Add(2*time.Hour)); !errors.Is(err, domain.ErrTransferInvalidTransition) {
+		t.Fatalf("vencido: %v", err)
+	}
+	opened, err := disputes.OpenDispute(ctx, open, now)
+	if err != nil || opened.ID == "" || opened.Reason != "La entrada no pasó" || len(opened.BuyerEvidence) != 1 ||
+		opened.BuyerEvidence[0] != evidence || len(opened.SellerEvidence) != 0 || !opened.Open() {
+		t.Fatalf("abrir: %+v %v", opened, err)
+	}
+	if got, _ := transfers.GetTransferByID(ctx, tr.ID); got.Status != domain.TransferStatusDisputed {
+		t.Fatalf("estado: %s", got.Status)
+	}
+	if _, err := disputes.OpenDispute(ctx, open, now); !errors.Is(err, domain.ErrTransferInvalidTransition) {
+		t.Fatalf("dos veces: %v", err)
+	}
+
+	// Respuesta del vendedor: una vez y en plazo.
+	if ok, err := disputes.ReplyDispute(ctx, opened.ID, "Tarde", nil, due.Add(time.Minute)); err != nil || ok {
+		t.Fatalf("vencida: %v %v", ok, err)
+	}
+	sellerEvidence := domain.TransferDisputeEvidencePrefix(tr.ID) + uuid.NewString() + ".png"
+	if ok, err := disputes.ReplyDispute(ctx, opened.ID, "Se la transferí", []string{sellerEvidence}, now); err != nil || !ok {
+		t.Fatalf("responder: %v %v", ok, err)
+	}
+	if ok, _ := disputes.ReplyDispute(ctx, opened.ID, "Otra", nil, now); ok {
+		t.Fatal("una sola vez")
+	}
+
+	cases, err := disputes.ListDisputeCases(ctx, true, 10)
+	if err != nil || len(cases) != 1 || cases[0].Dispute.ID != opened.ID || cases[0].Transfer.ID != tr.ID ||
+		cases[0].Transfer.Status != domain.TransferStatusDisputed || cases[0].Dispute.SellerReply == nil || len(cases[0].Dispute.SellerEvidence) != 1 {
+		t.Fatalf("abiertas: %+v %v", cases, err)
+	}
+
+	// Decisión: una sola vez, queda quién y por qué.
+	if ok, err := disputes.ResolveDispute(ctx, opened.ID, domain.DisputeResolutionRefund, "Era de otra fecha", admin, now); err != nil || !ok {
+		t.Fatalf("resolver: %v %v", ok, err)
+	}
+	if ok, _ := disputes.ResolveDispute(ctx, opened.ID, domain.DisputeResolutionRelease, "Otra", admin, now); ok {
+		t.Fatal("ya resuelta")
+	}
+	resolved, err := disputes.GetLatestDispute(ctx, tr.ID)
+	if err != nil || resolved.Open() || resolved.Resolution == nil || *resolved.Resolution != "refund" || resolved.ResolvedBy == nil ||
+		*resolved.ResolvedBy != admin || resolved.ResolutionNote == nil || *resolved.ResolutionNote != "Era de otra fecha" {
+		t.Fatalf("resuelta: %+v %v", resolved, err)
+	}
+	if open, _ := disputes.ListDisputeCases(ctx, true, 10); len(open) != 0 {
+		t.Fatalf("abiertas: %+v", open)
+	}
+	if done, err := disputes.ListDisputeCases(ctx, false, 10); err != nil || len(done) != 1 {
+		t.Fatalf("resueltas: %+v %v", done, err)
 	}
 }

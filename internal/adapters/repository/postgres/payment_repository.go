@@ -187,7 +187,10 @@ func (r *PaymentRepository) ListPayments(ctx context.Context, transferID string)
 func (r *PaymentRepository) GetKeptPayment(ctx context.Context, transferID string) (*domain.Payment, error) {
 	payment, err := scanPayment(r.db.QueryRowContext(ctx, `
 		SELECT `+paymentColumns+` FROM payments
-		WHERE transfer_id = $1 AND status = 'approved' AND `+paymentNotRefunded+`
+		WHERE transfer_id = $1 AND status = 'approved' AND NOT EXISTS (
+			SELECT 1 FROM refunds
+			WHERE refunds.payment_id = payments.id AND refunds.status <> 'failed'
+				AND refunds.idempotency_key <> 'refund:transfer:' || payments.provider_payment_id)
 		ORDER BY approved_at NULLS LAST, provider_payment_id
 		LIMIT 1`, transferID))
 	if errors.Is(err, sql.ErrNoRows) {

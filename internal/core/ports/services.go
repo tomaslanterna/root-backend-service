@@ -78,6 +78,13 @@ type TransferService interface {
 	ReceivePaymentNotification(ctx context.Context, n domain.PaymentNotification) error
 	// ProcessPaymentEvent consulta el pago con el token del vendedor y aplica el resultado a la transferencia.
 	ProcessPaymentEvent(ctx context.Context, eventID int64) error
+	// Disputas (B10).
+	OpenDispute(ctx context.Context, transferID, buyerID, reason string, files []domain.TicketUpload) (*domain.TransferDispute, error)
+	ReplyDispute(ctx context.Context, transferID, sellerID, reply string, files []domain.TicketUpload) (*domain.TransferDispute, error)
+	GetDispute(ctx context.Context, transferID, viewerID string) (*domain.TransferDispute, error)
+	// ListDisputes y ResolveDispute son del panel de ADMIN (el handler valida el rol).
+	ListDisputes(ctx context.Context, open bool) ([]domain.TransferDisputeCase, error)
+	ResolveDispute(ctx context.Context, transferID, adminID, resolution, note string) (*domain.TransferDispute, error)
 	// Trabajos programados (B9): cada uno devuelve cuántas transferencias tocó (la conciliación, cuántas diferencias
 	// encontró).
 	ReleaseExpiredReservations(ctx context.Context) (int, error)

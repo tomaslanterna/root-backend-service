@@ -86,13 +86,18 @@ type rowScanner interface {
 
 func scanTransfer(row rowScanner) (domain.Transfer, error) {
 	var t domain.Transfer
-	err := row.Scan(
+	err := row.Scan(transferScanDest(&t)...)
+	return t, err
+}
+
+// transferScanDest: los destinos de Scan en el orden de transferColumns.
+func transferScanDest(t *domain.Transfer) []interface{} {
+	return []interface{}{
 		&t.ID, &t.EventID, &t.SellerID, &t.BuyerID, &t.ChatID,
 		&t.TicketFileURL, &t.Status, &t.PriceAgreed, &t.CreatedAt, &t.UpdatedAt,
 		&t.Currency, &t.FaceValue, &t.TicketTierName, &t.ServiceFee, &t.MarketplaceFee, &t.DeliveryMethod, &t.Ticketera,
 		&t.ProofFileKey, &t.ReservedUntil, &t.DeliveryDueAt, &t.AutoCompleteAt, &t.SellerAccountID,
-	)
-	return t, err
+	}
 }
 
 // UpdateStatus cambia el estado solo si la transferencia sigue en uno de los estados `from` (UPDATE condicional:

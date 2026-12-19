@@ -39,6 +39,12 @@ type fakeTransferService struct {
 	deliverErr    error
 	confirmArgs   [2]string
 	confirmErr    error
+
+	disputeArgs  []string
+	disputeFiles []domain.TicketUpload
+	disputeErr   error
+	disputeOpen  *bool
+	resolveArgs  []string
 }
 
 func (f *fakeTransferService) PublishTransfer(_ context.Context, sellerID string, in domain.PublishTransferInput) (*domain.Transfer, error) {
@@ -88,6 +94,43 @@ func (f *fakeTransferService) ReceivePaymentNotification(_ context.Context, n do
 }
 
 func (f *fakeTransferService) ProcessPaymentEvent(context.Context, int64) error { return nil }
+
+func (f *fakeTransferService) OpenDispute(_ context.Context, id, buyer, reason string, files []domain.TicketUpload) (*domain.TransferDispute, error) {
+	f.disputeArgs, f.disputeFiles = []string{id, buyer, reason}, files
+	if f.disputeErr != nil {
+		return nil, f.disputeErr
+	}
+	return &domain.TransferDispute{ID: "d1", TransferID: id, Reason: reason}, nil
+}
+
+func (f *fakeTransferService) ReplyDispute(_ context.Context, id, seller, reply string, files []domain.TicketUpload) (*domain.TransferDispute, error) {
+	f.disputeArgs, f.disputeFiles = []string{id, seller, reply}, files
+	if f.disputeErr != nil {
+		return nil, f.disputeErr
+	}
+	return &domain.TransferDispute{ID: "d1", TransferID: id, SellerReply: &reply}, nil
+}
+
+func (f *fakeTransferService) GetDispute(_ context.Context, id, viewer string) (*domain.TransferDispute, error) {
+	f.disputeArgs = []string{id, viewer}
+	if f.disputeErr != nil {
+		return nil, f.disputeErr
+	}
+	return &domain.TransferDispute{ID: "d1", TransferID: id}, nil
+}
+
+func (f *fakeTransferService) ListDisputes(_ context.Context, open bool) ([]domain.TransferDisputeCase, error) {
+	f.disputeOpen = &open
+	return []domain.TransferDisputeCase{}, f.disputeErr
+}
+
+func (f *fakeTransferService) ResolveDispute(_ context.Context, id, admin, resolution, note string) (*domain.TransferDispute, error) {
+	f.resolveArgs = []string{id, admin, resolution, note}
+	if f.disputeErr != nil {
+		return nil, f.disputeErr
+	}
+	return &domain.TransferDispute{ID: "d1", TransferID: id, Resolution: &resolution}, nil
+}
 
 func (f *fakeTransferService) DeliverTicket(_ context.Context, id, seller string, ticket *domain.TicketUpload) (*domain.Transfer, error) {
 	f.deliverArgs = [2]string{id, seller}

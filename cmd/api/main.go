@@ -209,10 +209,13 @@ func main() {
 	}
 	// Denuncias: cada una se avisa por email a SUPPORT_EMAIL (mismo proveedor que la recuperación de contraseña).
 	var reportNotifier ports.ReportNotifier
+	// Las disputas de transferencias (B10) también se avisan a SUPPORT_EMAIL.
+	var disputeNotifier coreServices.TransferDisputeNotifier
 	if notifier, err := emailadapter.NewReportNotifier(emailSender, os.Getenv("SUPPORT_EMAIL")); err != nil {
 		log.Fatalf("Could not configure report notifications: %v", err)
 	} else if notifier != nil {
 		reportNotifier = notifier
+		disputeNotifier = notifier
 	} else {
 		log.Println("Report emails disabled; configure SUPPORT_EMAIL and an email provider to receive them")
 	}
@@ -457,6 +460,8 @@ func main() {
 	if s3Service != nil {
 		transferService = coreServices.WithTicketStorage(transferService, s3Service)
 	}
+	transferService = coreServices.WithDisputes(transferService, coreServices.TransferDisputes{
+		Repo: postgres.NewTransferDisputeRepository(db), Notifier: disputeNotifier})
 	transferHandler := handlers.NewTransferHandler(transferService).WithStorage(s3Service)
 	paymentAccountHandler := handlers.NewPaymentAccountHandler(paymentAccountService, os.Getenv("FRONTEND_URL"))
 	surveyHandler := handlers.NewSurveyHandler(surveyService, eventService)
