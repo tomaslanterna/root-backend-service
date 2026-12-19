@@ -33,6 +33,12 @@ type fakeTransferService struct {
 	webhookCalls [][2]string
 	webhookLast  domain.PaymentNotification
 	webhookErr   error
+
+	deliverArgs   [2]string
+	deliverTicket *domain.TicketUpload
+	deliverErr    error
+	confirmArgs   [2]string
+	confirmErr    error
 }
 
 func (f *fakeTransferService) PublishTransfer(_ context.Context, sellerID string, in domain.PublishTransferInput) (*domain.Transfer, error) {
@@ -82,6 +88,27 @@ func (f *fakeTransferService) ReceivePaymentNotification(_ context.Context, n do
 }
 
 func (f *fakeTransferService) ProcessPaymentEvent(context.Context, int64) error { return nil }
+
+func (f *fakeTransferService) DeliverTicket(_ context.Context, id, seller string, ticket *domain.TicketUpload) (*domain.Transfer, error) {
+	f.deliverArgs = [2]string{id, seller}
+	f.deliverTicket = ticket
+	if f.deliverErr != nil {
+		return nil, f.deliverErr
+	}
+	return &domain.Transfer{ID: id, Status: domain.TransferStatusTicketSent}, nil
+}
+
+func (f *fakeTransferService) ConfirmReceived(_ context.Context, id, buyer string) (*domain.Transfer, error) {
+	f.confirmArgs = [2]string{id, buyer}
+	if f.confirmErr != nil {
+		return nil, f.confirmErr
+	}
+	return &domain.Transfer{ID: id, Status: domain.TransferStatusCompleted}, nil
+}
+
+func (f *fakeTransferService) RefundTransfer(context.Context, string, string, *string) error {
+	return nil
+}
 
 func (f *fakeTransferService) RetryPaymentEvents(context.Context) (int, error) { return 0, nil }
 

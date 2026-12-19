@@ -24,6 +24,7 @@ type transferService struct {
 	publishing    *TransferPublishing
 	checkout      *TransferCheckout
 	payments      paymentWorker
+	tickets       TransferTicketStorage
 }
 
 // TransferEventReader lee el evento de una publicación (ports.EventRepository lo cumple).
@@ -179,12 +180,9 @@ func (s *transferService) GetTransfers(ctx context.Context, status *string, view
 	if err != nil {
 		return nil, err
 	}
-	// El link a la entrada es solo para las partes del trato.
+	// El link a la entrada es solo para las partes del trato (firmado, si se subió a root).
 	for i := range transfers {
-		t := &transfers[i]
-		if t.SellerID != viewerID && (t.BuyerID == nil || *t.BuyerID != viewerID) {
-			t.TicketFileURL = nil
-		}
+		s.presentTransfer(ctx, &transfers[i], viewerID)
 	}
 	return transfers, nil
 }
@@ -199,7 +197,7 @@ func (s *transferService) GetTransfer(ctx context.Context, transferID, currentUs
 	if transfer.SellerID != currentUserID && (transfer.BuyerID == nil || *transfer.BuyerID != currentUserID) {
 		return nil, domain.ErrTransferForbidden
 	}
-
+	s.presentTransfer(ctx, transfer, currentUserID)
 	return transfer, nil
 }
 
@@ -234,10 +232,17 @@ func (s *transferService) UpdateTransferStatus(ctx context.Context, transferID, 
 		}
 		return nil
 	}
-	// El link a la entrada solo lo carga el vendedor al marcarla como enviada.
-	if !isSeller || status != domain.TransferStatusTicketSent {
-		ticketURL = nil
+	// Entregar y confirmar van por los mismos pasos que POST /deliver y /confirm. Ya no se acepta un link a la entrada
+	// cargado a mano: la entrada se sube a root (o se transfiere en la ticketera).
+	switch {
+	case isSeller && status == domain.TransferStatusTicketSent:
+		_, err := s.DeliverTicket(ctx, transferID, currentUserID, nil)
+		return err
+	case !isSeller && status == domain.TransferStatusCompleted:
+		_, err := s.ConfirmReceived(ctx, transferID, currentUserID)
+		return err
 	}
+	ticketURL = nil
 
 	changed, err := s.transferRepo.UpdateStatus(ctx, transferID, []domain.TransferStatus{transfer.Status}, status, ticketURL)
 	if err != nil {

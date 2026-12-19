@@ -254,6 +254,74 @@ func (h *TransferHandler) UpdateStatus(w http.ResponseWriter, r *http.Request) {
 	respondWithJSON(w, http.StatusOK, map[string]string{"status": "success"})
 }
 
+// DeliverTicket: el vendedor entrega la entrada paga (POST /v1/transfers/{id}/deliver). Multipart con "file" (PDF o
+// imagen, hasta 10 MB) para la entrega por archivo; sin cuerpo (o sin archivo) si la transfirió en la ticketera.
+// Devuelve la transferencia en TICKET_SENT.
+func (h *TransferHandler) DeliverTicket(w http.ResponseWriter, r *http.Request) {
+	sellerID, ok := apiUser(w, r)
+	if !ok {
+		return
+	}
+	var ticket *domain.TicketUpload
+	if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/form-data") {
+		r.Body = http.MaxBytesReader(w, r.Body, maxTransferProofBytes+(1<<20))
+		if err := r.ParseMultipartForm(maxTransferProofBytes); err != nil {
+			var tooLarge *http.MaxBytesError
+			if errors.As(err, &tooLarge) {
+				respondWithAPIError(w, http.StatusRequestEntityTooLarge, "file_too_large", "El archivo pesa más de 10 MB")
+				return
+			}
+			respondWithAPIError(w, http.StatusBadRequest, "invalid_request", "No se pudo leer la entrada")
+			return
+		}
+		if file, _, err := r.FormFile("file"); err == nil {
+			defer file.Close()
+			data, contentType, ext, err := readProofUpload(file)
+			if err != nil {
+				status, msg := imageUploadErrorStatus(err)
+				if errors.Is(err, errImageUnsupported) {
+					msg = "Formato no soportado: subí la entrada en PDF o como imagen (JPG, PNG o WebP)"
+				}
+				respondWithAPIError(w, status, "invalid_file", msg)
+				return
+			}
+			ticket = &domain.TicketUpload{Data: data, ContentType: contentType, Ext: ext}
+		}
+	}
+	transfer, err := h.transferService.DeliverTicket(r.Context(), chi.URLParam(r, "id"), sellerID, ticket)
+	if err != nil {
+		respondDeliveryError(w, err)
+		return
+	}
+	respondWithJSON(w, http.StatusOK, transfer)
+}
+
+// ConfirmReceived: el comprador confirma que recibió la entrada (POST /v1/transfers/{id}/confirm) → COMPLETED.
+func (h *TransferHandler) ConfirmReceived(w http.ResponseWriter, r *http.Request) {
+	buyerID, ok := apiUser(w, r)
+	if !ok {
+		return
+	}
+	transfer, err := h.transferService.ConfirmReceived(r.Context(), chi.URLParam(r, "id"), buyerID)
+	if err != nil {
+		respondDeliveryError(w, err)
+		return
+	}
+	respondWithJSON(w, http.StatusOK, transfer)
+}
+
+// respondDeliveryError: no se distingue "no existe" de "no es tuya".
+func respondDeliveryError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, domain.ErrTransferNotFound) || errors.Is(err, domain.ErrTransferForbidden):
+		respondWithAPIError(w, http.StatusNotFound, "transfer_not_found", "No encontramos esa transferencia")
+	case errors.Is(err, domain.ErrTransferInvalidTransition):
+		respondWithAPIError(w, http.StatusConflict, "invalid_status", "La transferencia ya no está en ese paso")
+	default:
+		respondTransferError(w, err)
+	}
+}
+
 // PayTransfer crea el cobro de la reserva con el token del vendedor (POST /v1/transfers/{id}/pay). Devuelve
 // {init_point, expires_at, total, currency}; init_point se abre fuera de la WebView.
 func (h *TransferHandler) PayTransfer(w http.ResponseWriter, r *http.Request) {

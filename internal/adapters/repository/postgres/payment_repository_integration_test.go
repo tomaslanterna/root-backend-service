@@ -152,14 +152,15 @@ func TestPaymentRepositoryPostgresIntegration(t *testing.T) {
 		string(updated.Raw) != `{"id": 987, "status": "pending"}` || *updated.SellerAccountID != account.ID {
 		t.Fatalf("pago aprobado: %+v %v (raw %s)", updated, err, updated.Raw)
 	}
-	if dup, err := repo.HasEarlierApprovedPayment(ctx, transfer.ID, "987", &approvedAt); err != nil || dup {
+	if dup, err := repo.HasEarlierApprovedPayment(ctx, transfer.ID, "987", "", &approvedAt); err != nil || dup {
 		t.Fatalf("un solo pago aprobado: %v %v", dup, err)
 	}
 	// Un segundo pago aprobado después: el repetido es ese, no el primero.
 	second := payment
 	secondAt := approvedAt.Add(time.Minute)
 	second.ProviderPaymentID, second.ApprovedAt = "988", &secondAt
-	if _, err := repo.UpsertPayment(ctx, second); err != nil {
+	secondSaved, err := repo.UpsertPayment(ctx, second)
+	if err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
@@ -167,18 +168,18 @@ func TestPaymentRepositoryPostgresIntegration(t *testing.T) {
 		at   *time.Time
 		want bool
 	}{{"987", &approvedAt, false}, {"988", &secondAt, true}, {"987", nil, true}} {
-		if dup, err := repo.HasEarlierApprovedPayment(ctx, transfer.ID, tc.id, tc.at); err != nil || dup != tc.want {
+		if dup, err := repo.HasEarlierApprovedPayment(ctx, transfer.ID, tc.id, "", tc.at); err != nil || dup != tc.want {
 			t.Fatalf("pago doble %s: %v %v", tc.id, dup, err)
 		}
 	}
 
 	// Reembolsos: uno por clave.
 	key := domain.RefundIdempotencyKey(domain.RefundReasonDuplicatePayment, "988")
-	refund, err := repo.CreateRefund(ctx, domain.Refund{PaymentID: saved.ID, Amount: 1380, Reason: domain.RefundReasonDuplicatePayment, IdempotencyKey: key})
+	refund, err := repo.CreateRefund(ctx, domain.Refund{PaymentID: secondSaved.ID, Amount: 1380, Reason: domain.RefundReasonDuplicatePayment, IdempotencyKey: key})
 	if err != nil || refund.ID == "" || refund.Status != domain.RefundStatusPending {
 		t.Fatalf("reembolso: %+v %v", refund, err)
 	}
-	sameRefund, err := repo.CreateRefund(ctx, domain.Refund{PaymentID: saved.ID, Amount: 1380, Reason: domain.RefundReasonDuplicatePayment, IdempotencyKey: key})
+	sameRefund, err := repo.CreateRefund(ctx, domain.Refund{PaymentID: secondSaved.ID, Amount: 1380, Reason: domain.RefundReasonDuplicatePayment, IdempotencyKey: key})
 	if err != nil || sameRefund.ID != refund.ID {
 		t.Fatalf("el mismo reembolso: %+v %v", sameRefund, err)
 	}
@@ -186,8 +187,67 @@ func TestPaymentRepositoryPostgresIntegration(t *testing.T) {
 	if err := repo.FinishRefund(ctx, refund.ID, &providerRefund, domain.RefundStatusApproved, nil); err != nil {
 		t.Fatal(err)
 	}
-	finished, err := repo.CreateRefund(ctx, domain.Refund{PaymentID: saved.ID, Amount: 1380, Reason: domain.RefundReasonDuplicatePayment, IdempotencyKey: key})
+	finished, err := repo.CreateRefund(ctx, domain.Refund{PaymentID: secondSaved.ID, Amount: 1380, Reason: domain.RefundReasonDuplicatePayment, IdempotencyKey: key})
 	if err != nil || finished.Status != domain.RefundStatusApproved || finished.ProviderRefundID == nil || *finished.ProviderRefundID != "mp-ref-1" {
 		t.Fatalf("reembolso aprobado: %+v %v", finished, err)
+	}
+
+	// El pago que pagó la entrada: el primero aprobado sin reembolso. 988 tiene uno: queda 987.
+	kept, err := repo.GetKeptPayment(ctx, transfer.ID)
+	if err != nil || kept.ProviderPaymentID != "987" {
+		t.Fatalf("pago de la entrada: %+v %v", kept, err)
+	}
+	if _, err := repo.CreateRefund(ctx, domain.Refund{PaymentID: kept.ID, Amount: 1380, Reason: domain.RefundReasonNotDelivered,
+		IdempotencyKey: domain.TransferRefundIdempotencyKey("987")}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.GetKeptPayment(ctx, transfer.ID); err != domain.ErrPaymentNotFound {
+		t.Fatalf("todos devueltos: %v", err)
+	}
+	if dup, err := repo.HasEarlierApprovedPayment(ctx, transfer.ID, "988", "", &secondAt); err != nil || dup {
+		t.Fatalf("un pago devuelto no cuenta como anterior: %v %v", dup, err)
+	}
+
+	// Pago repetido: solo cuenta uno anterior del mismo comprador (la metadata queda en raw).
+	dupTransfer := &domain.Transfer{ID: uuid.NewString(), EventID: uuid.NewString(), SellerID: seller, Status: domain.TransferStatusAvailable,
+		PriceAgreed: 1200, CreatedAt: now, UpdatedAt: now, Currency: &currency, FaceValue: &face, TicketTierName: &tier, ServiceFee: &fee}
+	if ok, err := transfers.CreatePublished(ctx, dupTransfer, 0); err != nil || !ok {
+		t.Fatalf("publicar: %v %v", ok, err)
+	}
+	early, late := now.Add(time.Minute), now.Add(2*time.Minute)
+	for _, p := range []domain.Payment{
+		{TransferID: dupTransfer.ID, Provider: domain.PaymentProviderMercadoPago, ProviderPaymentID: "500", ProviderUserID: "555", Status: "approved",
+			Amount: 1380, Currency: "UYU", ApprovedAt: &early, Raw: json.RawMessage(`{"id":500,"metadata":{"buyer_id":"buyer-late"}}`)},
+		{TransferID: dupTransfer.ID, Provider: domain.PaymentProviderMercadoPago, ProviderPaymentID: "501", ProviderUserID: "555", Status: "approved",
+			Amount: 1380, Currency: "UYU", ApprovedAt: &late, Raw: json.RawMessage(`{"id":501,"metadata":{"buyer_id":"buyer-1"}}`)},
+	} {
+		saved, err := repo.UpsertPayment(ctx, p)
+		if err != nil || saved.BuyerID != map[string]string{"500": "buyer-late", "501": "buyer-1"}[p.ProviderPaymentID] {
+			t.Fatalf("comprador de la metadata: %+v %v", saved, err)
+		}
+	}
+	if dup, err := repo.HasEarlierApprovedPayment(ctx, dupTransfer.ID, "501", "buyer-1", &late); err != nil || dup {
+		t.Fatalf("el pago de otro comprador no lo hace repetido: %v %v", dup, err)
+	}
+	if dup, err := repo.HasEarlierApprovedPayment(ctx, dupTransfer.ID, "501", "buyer-late", &late); err != nil || !dup {
+		t.Fatalf("del mismo comprador sí: %v %v", dup, err)
+	}
+
+	// Entrega: solo el vendedor, solo paga; sin archivo queda sin link.
+	ticketKey := domain.TransferTicketPrefix(transfer.ID) + uuid.NewString() + ".pdf"
+	autoComplete := now.Add(72 * time.Hour)
+	if ok, err := transfers.MarkTicketSent(ctx, transfer.ID, uuid.NewString(), &ticketKey, autoComplete); err != nil || ok {
+		t.Fatalf("otro usuario no entrega: %v %v", ok, err)
+	}
+	if ok, err := transfers.MarkTicketSent(ctx, transfer.ID, seller, &ticketKey, autoComplete); err != nil || !ok {
+		t.Fatalf("entregar: %v %v", ok, err)
+	}
+	if ok, _ := transfers.MarkTicketSent(ctx, transfer.ID, seller, nil, autoComplete); ok {
+		t.Fatal("ya entregada")
+	}
+	sent, err := transfers.GetTransferByID(ctx, transfer.ID)
+	if err != nil || sent.Status != domain.TransferStatusTicketSent || sent.TicketFileURL == nil || *sent.TicketFileURL != ticketKey ||
+		sent.AutoCompleteAt == nil || !sent.AutoCompleteAt.Equal(autoComplete) {
+		t.Fatalf("entregada distinta: %+v %v", sent, err)
 	}
 }

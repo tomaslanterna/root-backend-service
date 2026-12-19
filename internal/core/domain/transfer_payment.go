@@ -55,7 +55,9 @@ type Payment struct {
 	ProviderFee       *float64
 	MarketplaceFee    *float64
 	Raw               json.RawMessage
-	ApprovedAt        *time.Time
+	// BuyerID es el comprador de la metadata del checkout. No tiene columna: se lee de raw.
+	BuyerID    string
+	ApprovedAt *time.Time
 }
 
 // Refund es un reembolso pedido a la pasarela (tabla refunds). IdempotencyKey hace que pedirlo dos veces no
@@ -86,9 +88,15 @@ const (
 	RefundReasonDuplicatePayment = "duplicate_payment"
 )
 
-// RefundIdempotencyKey: un reembolso por pago y motivo.
+// RefundIdempotencyKey: un reembolso por pago y motivo (los del webhook: pago tardío o repetido).
 func RefundIdempotencyKey(reason, providerPaymentID string) string {
 	return "refund:" + reason + ":" + providerPaymentID
+}
+
+// TransferRefundIdempotencyKey: el reembolso del pago con el que se pagó la entrada (no entregó, disputa) es uno solo,
+// sea cual sea el motivo: dos pedidos a la vez no lo devuelven dos veces.
+func TransferRefundIdempotencyKey(providerPaymentID string) string {
+	return "refund:transfer:" + providerPaymentID
 }
 
 // Plazos de entrega después del pago. Decisión de producto pendiente (N7): 24 h, o hasta 6 h antes del evento.
@@ -124,8 +132,9 @@ type PaymentFacts struct {
 	SellerProviderUserID string
 	// BuyerID sale de la metadata del checkout ("" en pagos sin metadata).
 	BuyerID string
-	// EarlierApprovedPayment: la transferencia tiene otro pago aprobado antes que este (este es el pago doble). Se
-	// compara por orden de aprobación, así de dos pagos aprobados a la vez se devuelve uno solo, siempre el mismo.
+	// EarlierApprovedPayment: el mismo comprador tiene otro pago aprobado (y no devuelto) de la transferencia, anterior
+	// a este: este es el pago doble. Se compara por orden de aprobación, así de dos pagos aprobados a la vez se devuelve
+	// uno solo, siempre el mismo. Un pago tardío de otro comprador no cuenta.
 	EarlierApprovedPayment bool
 }
 

@@ -172,6 +172,15 @@ func (f *fakeTransferRepo) MarkPaid(_ context.Context, id, buyerID string, due t
 	}), nil
 }
 
+func (f *fakeTransferRepo) MarkTicketSent(_ context.Context, id, sellerID string, key *string, autoComplete time.Time) (bool, error) {
+	t, ok := f.transfers[id]
+	if !ok || t.SellerID != sellerID || t.Status != domain.TransferStatusPaid {
+		return false, nil
+	}
+	t.Status, t.TicketFileURL, t.AutoCompleteAt = domain.TransferStatusTicketSent, key, &autoComplete
+	return true, nil
+}
+
 func (f *fakeTransferRepo) MarkPaymentPending(_ context.Context, id, buyerID string) (bool, error) {
 	return f.paymentMove(id, buyerID, []domain.TransferStatus{domain.TransferStatusReserved}, func(t *domain.Transfer) {
 		t.Status, t.ReservedUntil = domain.TransferStatusPaymentPending, nil
@@ -382,9 +391,8 @@ func TestUpdateTransferStatusPostsSystemMessageAndNotifiesTheOtherSide(t *testin
 	if err := f.service().UpdateTransferStatus(context.Background(), "t1", "seller", domain.TransferStatusTicketSent, &ticket); err != nil {
 		t.Fatalf("UpdateTransferStatus: %v", err)
 	}
-	if calls := f.repo.changedCalls(); len(calls) != 1 || calls[0].status != domain.TransferStatusTicketSent ||
-		calls[0].ticketURL == nil || *calls[0].ticketURL != ticket {
-		t.Fatalf("UpdateStatus inesperado: %+v", f.repo.statusCalls)
+	if got := f.repo.transfers["t1"]; got.Status != domain.TransferStatusTicketSent || got.TicketFileURL != nil || got.AutoCompleteAt == nil {
+		t.Fatalf("un link cargado a mano no se guarda: %+v", got)
 	}
 	if len(f.messages.messages) != 1 {
 		t.Fatalf("se esperaba un mensaje de sistema, hay %d", len(f.messages.messages))

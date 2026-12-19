@@ -67,6 +67,12 @@ type TransferService interface {
 	GetTransfers(ctx context.Context, status *string, viewerID string) ([]domain.Transfer, error)
 	// StartCheckout crea el cobro de una reserva vigente con el token del vendedor (Mercado Pago Split).
 	StartCheckout(ctx context.Context, transferID, buyerID string) (*domain.TransferCheckoutResult, error)
+	// DeliverTicket: el vendedor entrega la entrada paga (archivo, o nil si la transfirió en la ticketera).
+	DeliverTicket(ctx context.Context, transferID, sellerID string, ticket *domain.TicketUpload) (*domain.Transfer, error)
+	// ConfirmReceived: el comprador confirma que recibió la entrada → COMPLETED.
+	ConfirmReceived(ctx context.Context, transferID, buyerID string) (*domain.Transfer, error)
+	// RefundTransfer devuelve el pago al comprador desde la cuenta del vendedor → REFUNDED (B9 y B10). Idempotente.
+	RefundTransfer(ctx context.Context, transferID, reason string, requestedBy *string) error
 	// ReceivePaymentNotification guarda una notificación del webhook (ya con la firma validada) y la procesa aparte.
 	// Un error es que no se pudo guardar: el webhook tiene que responder 5xx para que Mercado Pago la reintente.
 	ReceivePaymentNotification(ctx context.Context, n domain.PaymentNotification) error

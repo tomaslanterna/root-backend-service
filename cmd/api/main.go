@@ -462,6 +462,9 @@ func main() {
 	}
 	chatRealtime.SetCommunityRepository(communityRepo)
 	defer chatRealtime.Close()
+	if s3Service != nil {
+		transferService = coreServices.WithTicketStorage(transferService, s3Service)
+	}
 	transferHandler := handlers.NewTransferHandler(transferService).WithStorage(s3Service)
 	paymentAccountHandler := handlers.NewPaymentAccountHandler(paymentAccountService, os.Getenv("FRONTEND_URL"))
 	surveyHandler := handlers.NewSurveyHandler(surveyService, eventService)

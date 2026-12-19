@@ -108,13 +108,17 @@ func (r *PaymentRepository) PendingWebhookEvents(ctx context.Context, before tim
 }
 
 const paymentColumns = `id, transfer_id, provider, provider_payment_id, seller_account_id, provider_user_id, status,
-	COALESCE(status_detail, ''), amount, currency, provider_fee, marketplace_fee, raw, approved_at`
+	COALESCE(status_detail, ''), amount, currency, provider_fee, marketplace_fee, raw, approved_at,
+	COALESCE(raw->'metadata'->>'buyer_id', '')`
+
+// paymentNotRefunded: el pago no tiene un reembolso pedido o hecho (uno fallido no cuenta).
+const paymentNotRefunded = `NOT EXISTS (SELECT 1 FROM refunds WHERE refunds.payment_id = payments.id AND refunds.status <> 'failed')`
 
 func scanPayment(row rowScanner) (*domain.Payment, error) {
 	var p domain.Payment
 	var raw []byte
 	if err := row.Scan(&p.ID, &p.TransferID, &p.Provider, &p.ProviderPaymentID, &p.SellerAccountID, &p.ProviderUserID, &p.Status,
-		&p.StatusDetail, &p.Amount, &p.Currency, &p.ProviderFee, &p.MarketplaceFee, &raw, &p.ApprovedAt); err != nil {
+		&p.StatusDetail, &p.Amount, &p.Currency, &p.ProviderFee, &p.MarketplaceFee, &raw, &p.ApprovedAt, &p.BuyerID); err != nil {
 		return nil, err
 	}
 	p.Raw = raw
@@ -150,15 +154,29 @@ func (r *PaymentRepository) UpsertPayment(ctx context.Context, p domain.Payment)
 	return saved, nil
 }
 
-func (r *PaymentRepository) HasEarlierApprovedPayment(ctx context.Context, transferID, providerPaymentID string, approvedAt *time.Time) (bool, error) {
+func (r *PaymentRepository) HasEarlierApprovedPayment(ctx context.Context, transferID, providerPaymentID, buyerID string, approvedAt *time.Time) (bool, error) {
 	var exists bool
 	err := r.db.QueryRowContext(ctx, `
 		SELECT EXISTS (
 			SELECT 1 FROM payments
 			WHERE transfer_id = $1 AND provider_payment_id <> $2 AND status = 'approved'
-				AND ($3::timestamptz IS NULL OR approved_at < $3 OR (approved_at = $3 AND provider_payment_id < $2)))`,
-		transferID, providerPaymentID, approvedAt).Scan(&exists)
+				AND ($3::timestamptz IS NULL OR approved_at < $3 OR (approved_at = $3 AND provider_payment_id < $2))
+				AND COALESCE(raw->'metadata'->>'buyer_id', '') IN ($4, '')
+				AND `+paymentNotRefunded+`)`,
+		transferID, providerPaymentID, approvedAt, buyerID).Scan(&exists)
 	return exists, err
+}
+
+func (r *PaymentRepository) GetKeptPayment(ctx context.Context, transferID string) (*domain.Payment, error) {
+	payment, err := scanPayment(r.db.QueryRowContext(ctx, `
+		SELECT `+paymentColumns+` FROM payments
+		WHERE transfer_id = $1 AND status = 'approved' AND `+paymentNotRefunded+`
+		ORDER BY approved_at NULLS LAST, provider_payment_id
+		LIMIT 1`, transferID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, domain.ErrPaymentNotFound
+	}
+	return payment, err
 }
 
 const refundColumns = `id, payment_id, provider_refund_id, amount, reason, requested_by, idempotency_key, status, error`

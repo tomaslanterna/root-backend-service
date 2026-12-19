@@ -94,9 +94,37 @@ func (f *fakePaymentRepo) UpsertPayment(_ context.Context, p domain.Payment) (*d
 	return &copied, nil
 }
 
-func (f *fakePaymentRepo) HasEarlierApprovedPayment(_ context.Context, transferID, providerPaymentID string, approvedAt *time.Time) (bool, error) {
+// refunded imita paymentNotRefunded: un reembolso que no falló.
+func (f *fakePaymentRepo) refunded(paymentID string) bool {
+	for _, r := range f.refunds {
+		if r.PaymentID == paymentID && r.Status != domain.RefundStatusFailed {
+			return true
+		}
+	}
+	return false
+}
+
+func (f *fakePaymentRepo) GetKeptPayment(_ context.Context, transferID string) (*domain.Payment, error) {
+	var kept *domain.Payment
 	for _, p := range f.payments {
-		if p.TransferID != transferID || p.ProviderPaymentID == providerPaymentID || p.Status != "approved" {
+		if p.TransferID != transferID || p.Status != "approved" || f.refunded(p.ID) {
+			continue
+		}
+		if kept == nil || (p.ApprovedAt != nil && (kept.ApprovedAt == nil || p.ApprovedAt.Before(*kept.ApprovedAt))) {
+			kept = p
+		}
+	}
+	if kept == nil {
+		return nil, domain.ErrPaymentNotFound
+	}
+	copied := *kept
+	return &copied, nil
+}
+
+func (f *fakePaymentRepo) HasEarlierApprovedPayment(_ context.Context, transferID, providerPaymentID, buyerID string, approvedAt *time.Time) (bool, error) {
+	for _, p := range f.payments {
+		if p.TransferID != transferID || p.ProviderPaymentID == providerPaymentID || p.Status != "approved" || f.refunded(p.ID) ||
+			(p.BuyerID != "" && p.BuyerID != buyerID) {
 			continue
 		}
 		if approvedAt == nil || (p.ApprovedAt != nil && (p.ApprovedAt.Before(*approvedAt) ||

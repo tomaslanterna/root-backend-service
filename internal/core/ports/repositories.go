@@ -75,6 +75,9 @@ type TransferRepository interface {
 	// MarkPaid pasa a PAID una transferencia reservada (o con pago pendiente) para buyerID y fija el plazo de entrega.
 	// false si ya no estaba así.
 	MarkPaid(ctx context.Context, transferID, buyerID string, deliveryDueAt time.Time) (bool, error)
+	// MarkTicketSent pasa a TICKET_SENT una transferencia paga de sellerID, con la clave de la entrada (nil si se
+	// transfirió en la ticketera) y cuándo se completa sola. false si ya no estaba paga.
+	MarkTicketSent(ctx context.Context, transferID, sellerID string, ticketKey *string, autoCompleteAt time.Time) (bool, error)
 	// MarkPaymentPending pasa a PAYMENT_PENDING una transferencia reservada para buyerID (pago en efectivo iniciado).
 	MarkPaymentPending(ctx context.Context, transferID, buyerID string) (bool, error)
 	// ReleasePendingPayment vuelve a AVAILABLE una transferencia con el pago en efectivo de buyerID rechazado o vencido.

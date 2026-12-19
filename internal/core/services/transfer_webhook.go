@@ -202,7 +202,7 @@ func (s *transferService) processPayment(ctx context.Context, event *domain.Paym
 		TransferID: transfer.ID, Provider: domain.PaymentProviderMercadoPago, ProviderPaymentID: payment.ID,
 		SellerAccountID: &account.ID, ProviderUserID: account.ProviderUserID, Status: payment.Status,
 		StatusDetail: payment.StatusDetail, Amount: payment.Amount, Currency: payment.Currency, Raw: payment.Raw,
-		ApprovedAt: payment.ApprovedAt,
+		ApprovedAt: payment.ApprovedAt, BuyerID: facts.BuyerID,
 	}
 	if payment.ProviderFee > 0 {
 		record.ProviderFee = &payment.ProviderFee
@@ -214,11 +214,11 @@ func (s *transferService) processPayment(ctx context.Context, event *domain.Paym
 	if err != nil {
 		return retryable(err)
 	}
-	if facts.EarlierApprovedPayment, err = cfg.Payments.HasEarlierApprovedPayment(ctx, transfer.ID, payment.ID, saved.ApprovedAt); err != nil {
-		return retryable(err)
-	}
 	if facts.BuyerID == "" && transfer.BuyerID != nil {
 		facts.BuyerID = *transfer.BuyerID
+	}
+	if facts.EarlierApprovedPayment, err = cfg.Payments.HasEarlierApprovedPayment(ctx, transfer.ID, payment.ID, facts.BuyerID, saved.ApprovedAt); err != nil {
+		return retryable(err)
 	}
 
 	action := domain.DecidePaymentAction(transfer, facts)
@@ -267,7 +267,7 @@ func (s *transferService) applyPaymentAction(ctx context.Context, action domain.
 			reason = domain.RefundReasonDuplicatePayment
 			body = "Pagaste dos veces la misma entrada. Te devolvimos el pago repetido."
 		}
-		if err := s.refundPayment(ctx, token, payment, reason); err != nil {
+		if err := s.refundPayment(ctx, token, payment, reason, domain.RefundIdempotencyKey(reason, payment.ProviderPaymentID), nil); err != nil {
 			return err
 		}
 		s.notifyPayment(ctx, buyerID, "transfer.refunded", transfer, payment, "Te devolvimos el pago", body)
@@ -295,12 +295,11 @@ func (s *transferService) applyPaymentAction(ctx context.Context, action domain.
 	return nil
 }
 
-// refundPayment devuelve el pago completo desde la cuenta del vendedor. Es idempotente por pago y motivo: si ya se
-// devolvió no hace nada, y la clave de idempotencia evita que Mercado Pago lo devuelva dos veces.
-func (s *transferService) refundPayment(ctx context.Context, token string, payment *domain.Payment, reason string) error {
+// refundPayment devuelve el pago completo desde la cuenta del vendedor. Es idempotente por clave: si ya se devolvió no
+// hace nada, y la misma clave hace que Mercado Pago no lo devuelva dos veces.
+func (s *transferService) refundPayment(ctx context.Context, token string, payment *domain.Payment, reason, key string, requestedBy *string) error {
 	refund, err := s.checkout.Payments.CreateRefund(ctx, domain.Refund{
-		PaymentID: payment.ID, Amount: payment.Amount, Reason: reason,
-		IdempotencyKey: domain.RefundIdempotencyKey(reason, payment.ProviderPaymentID),
+		PaymentID: payment.ID, Amount: payment.Amount, Reason: reason, RequestedBy: requestedBy, IdempotencyKey: key,
 	})
 	if err != nil {
 		return retryable(err)

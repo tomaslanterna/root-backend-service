@@ -53,6 +53,10 @@ func (f *statusTransferRepo) SetMarketplaceFee(context.Context, string, float64)
 
 func (f *statusTransferRepo) MarkPaid(context.Context, string, string, time.Time) (bool, error) { return false, nil }
 
+func (f *statusTransferRepo) MarkTicketSent(_ context.Context, id, _ string, key *string, _ time.Time) (bool, error) {
+	return f.UpdateStatus(context.Background(), id, []domain.TransferStatus{domain.TransferStatusPaid}, domain.TransferStatusTicketSent, key)
+}
+
 func (f *statusTransferRepo) MarkPaymentPending(context.Context, string, string) (bool, error) { return false, nil }
 
 func (f *statusTransferRepo) ReleasePendingPayment(context.Context, string, string) (bool, error) { return false, nil }
@@ -85,13 +89,15 @@ func TestUpdateTransferStatusBuyerCannotMarkPaid(t *testing.T) {
 	}
 }
 
+// Marcar la entrada como enviada por PATCH es la entrega nominal: un link cargado a mano ya no se guarda (la entrada se
+// sube con POST /deliver).
 func TestUpdateTransferStatusSellerSendsTicket(t *testing.T) {
 	repo, svc := newStatusTransferFixture(domain.TransferStatusPaid)
 	if err := svc.UpdateTransferStatus(context.Background(), "t1", "seller", domain.TransferStatusTicketSent, transferStrPtr("https://x/t.pdf")); err != nil {
 		t.Fatal(err)
 	}
 	got := repo.transfers["t1"]
-	if got.Status != domain.TransferStatusTicketSent || got.TicketFileURL == nil {
+	if got.Status != domain.TransferStatusTicketSent || got.TicketFileURL != nil {
 		t.Fatalf("unexpected transfer: %+v", got)
 	}
 }

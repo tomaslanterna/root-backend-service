@@ -172,6 +172,15 @@ func (r *transferRepository) MarkPaid(ctx context.Context, transferID, buyerID s
 		pq.Array([]string{string(domain.TransferStatusReserved), string(domain.TransferStatusPaymentPending)}))
 }
 
+// MarkTicketSent: el vendedor entregó la entrada paga. Sin archivo (entrega nominal) queda el link viejo en NULL.
+func (r *transferRepository) MarkTicketSent(ctx context.Context, transferID, sellerID string, ticketKey *string, autoCompleteAt time.Time) (bool, error) {
+	return r.execChanged(ctx, `
+		UPDATE transfers
+		SET status = $1, ticket_file_url = $2, auto_complete_at = $3, updated_at = NOW()
+		WHERE id = $4 AND seller_id::text = $5 AND status = $6`,
+		domain.TransferStatusTicketSent, ticketKey, autoCompleteAt, transferID, sellerID, domain.TransferStatusPaid)
+}
+
 // MarkPaymentPending: pago en efectivo iniciado. Ya no vence con la reserva: espera a que Mercado Pago lo apruebe o
 // lo rechace.
 func (r *transferRepository) MarkPaymentPending(ctx context.Context, transferID, buyerID string) (bool, error) {

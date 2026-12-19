@@ -185,9 +185,13 @@ type PaymentRepository interface {
 	PendingWebhookEvents(ctx context.Context, before time.Time, maxAttempts, limit int) ([]domain.PaymentWebhookEvent, error)
 	// UpsertPayment guarda o actualiza el pago (único por proveedor e id del pago) y devuelve su fila.
 	UpsertPayment(ctx context.Context, p domain.Payment) (*domain.Payment, error)
-	// HasEarlierApprovedPayment: la transferencia tiene otro pago aprobado antes que providerPaymentID (aprobado en
-	// approvedAt; empate por id). Con approvedAt nil, cualquier otro aprobado.
-	HasEarlierApprovedPayment(ctx context.Context, transferID, providerPaymentID string, approvedAt *time.Time) (bool, error)
+	// HasEarlierApprovedPayment: buyerID tiene otro pago aprobado y no devuelto de la transferencia, anterior a
+	// providerPaymentID (aprobado en approvedAt; empate por id). Con approvedAt nil, cualquier otro. Los pagos sin
+	// comprador en la metadata cuentan como de cualquiera.
+	HasEarlierApprovedPayment(ctx context.Context, transferID, providerPaymentID, buyerID string, approvedAt *time.Time) (bool, error)
+	// GetKeptPayment es el pago con el que se pagó la entrada: el primero aprobado que no se devolvió.
+	// domain.ErrPaymentNotFound si no hay.
+	GetKeptPayment(ctx context.Context, transferID string) (*domain.Payment, error)
 	// CreateRefund guarda el reembolso si no existe uno con la misma IdempotencyKey; devuelve el que quedó.
 	CreateRefund(ctx context.Context, r domain.Refund) (*domain.Refund, error)
 	// FinishRefund anota la respuesta de la pasarela.
