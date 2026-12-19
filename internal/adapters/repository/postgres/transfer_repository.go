@@ -241,6 +241,14 @@ func (r *transferRepository) ListOverdueDeliveries(ctx context.Context, now time
 	return ids, rows.Err()
 }
 
+func (r *transferRepository) ListDeliveriesDueSoon(ctx context.Context, now, before, paidBefore time.Time, limit int) ([]domain.Transfer, error) {
+	return r.queryTransfers(ctx, `
+		SELECT `+transferColumns+` FROM transfers
+		WHERE status = $1 AND delivery_due_at > $2 AND delivery_due_at <= $3 AND updated_at < $4
+		ORDER BY delivery_due_at
+		LIMIT $5`, domain.TransferStatusPaid, now, before, paidBefore, limit)
+}
+
 func (r *transferRepository) CompleteDue(ctx context.Context, now time.Time, limit int) ([]domain.Transfer, error) {
 	return r.queryTransfers(ctx, `
 		UPDATE transfers

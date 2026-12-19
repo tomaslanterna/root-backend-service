@@ -100,6 +100,9 @@ type TransferRepository interface {
 	ReleaseExpiredReservations(ctx context.Context, before time.Time, limit int) ([]domain.Transfer, error)
 	// ListOverdueDeliveries: ids de las transferencias pagas cuyo plazo de entrega venció antes de `now`.
 	ListOverdueDeliveries(ctx context.Context, now time.Time, limit int) ([]string, error)
+	// ListDeliveriesDueSoon: las pagas sin entregar cuyo plazo vence entre now y before, pagadas antes de paidBefore
+	// (updated_at: después del pago no cambia hasta la entrega).
+	ListDeliveriesDueSoon(ctx context.Context, now, before, paidBefore time.Time, limit int) ([]domain.Transfer, error)
 	// CompleteDue pasa a COMPLETED las entradas enviadas cuyo auto_complete_at venció (las disputadas no).
 	CompleteDue(ctx context.Context, now time.Time, limit int) ([]domain.Transfer, error)
 	// ListReconcileCandidates: transferencias cobrables (con cargo de servicio) que cambiaron desde `since`.

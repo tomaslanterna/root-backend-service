@@ -157,6 +157,8 @@ func (f *fakeTransferService) ReleaseExpiredReservations(context.Context) (int, 
 
 func (f *fakeTransferService) RefundOverdueDeliveries(context.Context) (int, error) { return 0, nil }
 
+func (f *fakeTransferService) RemindPendingDeliveries(context.Context) (int, error) { return 0, nil }
+
 func (f *fakeTransferService) CompleteDueTransfers(context.Context) (int, error) { return 0, nil }
 
 func (f *fakeTransferService) ReconcilePayments(context.Context) (int, error) { return 0, nil }

@@ -12,7 +12,7 @@ import (
 // runTransferJobs corre los trabajos programados de transferencias (B9) hasta que ctx termina:
 //
 //	cada 1 min    reservas vencidas → a la venta
-//	cada 5 min    no entregó a tiempo → reembolso
+//	cada 5 min    no entregó a tiempo → reembolso; le quedan menos de 3 h → recordatorio
 //	cada 15 min   entrada enviada sin queja pasado el plazo → completada
 //	cada hora     tokens de Mercado Pago que vencen pronto → renovar; notificaciones de pago pendientes → reintentar
 //	una por día   conciliación con Mercado Pago (al arrancar y cuando cambia el día de Montevideo)
@@ -35,6 +35,7 @@ func runTransferJobs(ctx context.Context, transfers ports.TransferService, accou
 	}
 	refundOverdue := func() {
 		run("refund overdue deliveries", func() (int, error) { return transfers.RefundOverdueDeliveries(ctx) })
+		run("remind pending deliveries", func() (int, error) { return transfers.RemindPendingDeliveries(ctx) })
 	}
 	completeDue := func() {
 		run("complete due transfers", func() (int, error) { return transfers.CompleteDueTransfers(ctx) })

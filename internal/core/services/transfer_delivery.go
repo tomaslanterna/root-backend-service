@@ -87,7 +87,11 @@ func (s *transferService) DeliverTicket(ctx context.Context, transferID, sellerI
 
 	now := s.now()
 	var eventStart, eventEnd *time.Time
-	if event, err := s.transferEvent(ctx, transfer.EventID, sellerID); err == nil && event != nil {
+	event, eventErr := s.transferEvent(ctx, transfer.EventID, sellerID)
+	if eventErr != nil {
+		event = nil
+	}
+	if event != nil {
 		eventStart, eventEnd = &event.Date, event.EndDate
 	}
 	autoComplete := domain.TransferAutoCompleteAt(now, eventStart, eventEnd)
@@ -102,11 +106,11 @@ func (s *transferService) DeliverTicket(ctx context.Context, transferID, sellerI
 
 	s.postTransferSystemMessage(ctx, transfer, domain.TransferStatusTicketSent, "[Entrada enviada]")
 	if transfer.BuyerID != nil {
-		body := "Ya podés verla en root. Cuando entres al evento, confirmá que salió todo bien."
-		if key == nil {
-			body = "El vendedor dice que te la transfirió en la ticketera. Fijate en tu cuenta y confirmá cuando la tengas."
+		title := ""
+		if event != nil {
+			title = event.Title
 		}
-		s.notifyTransferUser(ctx, *transfer.BuyerID, "transfer.ticket_sent", transfer.ID, "Te mandaron tu entrada", body)
+		s.notifyTransferUser(ctx, *transfer.BuyerID, "transfer.ticket_sent", transfer.ID, noticeTicketSent(title, key != nil))
 	}
 
 	updated, err := s.transferRepo.GetTransferByID(ctx, transfer.ID)
@@ -142,8 +146,7 @@ func (s *transferService) ConfirmReceived(ctx context.Context, transferID, buyer
 		return nil, fmt.Errorf("%w: status changed concurrently", domain.ErrTransferInvalidTransition)
 	}
 	s.postTransferSystemMessage(ctx, transfer, domain.TransferStatusCompleted, "[Entrada recibida]")
-	s.notifyTransferUser(ctx, transfer.SellerID, "transfer.completed", transfer.ID, "Venta completada",
-		"Quien compró tu entrada confirmó que la recibió. ¡Gracias por vender en root!")
+	s.notifyTransferUser(ctx, transfer.SellerID, "transfer.completed", transfer.ID, noticeCompleted(s.noticeEventTitle(ctx, transfer), true))
 
 	updated, err := s.transferRepo.GetTransferByID(ctx, transfer.ID)
 	if err != nil {
@@ -199,17 +202,13 @@ func (s *transferService) RefundTransfer(ctx context.Context, transferID, reason
 	}
 	if changed {
 		s.postTransferSystemMessage(ctx, transfer, domain.TransferStatusRefunded, "[Pago devuelto]")
-		buyer, sellerBody := "", "Le devolvimos el pago a quien compró tu entrada."
+		buyer := ""
 		if transfer.BuyerID != nil {
 			buyer = *transfer.BuyerID
 		}
-		buyerBody := "Te devolvimos el pago de la entrada."
-		if reason == domain.RefundReasonNotDelivered {
-			buyerBody = "El vendedor no te entregó la entrada a tiempo. Te devolvimos el pago."
-			sellerBody = "No entregaste la entrada a tiempo y le devolvimos el pago a quien la compró."
-		}
-		s.notifyPayment(ctx, buyer, "transfer.refunded", transfer, payment, "Te devolvimos el pago", buyerBody)
-		s.notifyPayment(ctx, transfer.SellerID, "transfer.refunded", transfer, payment, "Pago devuelto", sellerBody)
+		title := s.noticeEventTitle(ctx, transfer)
+		s.notifyPayment(ctx, buyer, "transfer.refunded", transfer, payment, noticeRefundedBuyer(title, reason))
+		s.notifyPayment(ctx, transfer.SellerID, "transfer.refunded", transfer, payment, noticeRefundedSeller(title, reason))
 	}
 	return nil
 }
@@ -231,10 +230,10 @@ func (s *transferService) now() time.Time {
 }
 
 // notifyTransferUser avisa un paso del trato que pasa una sola vez (entrega, confirmación).
-func (s *transferService) notifyTransferUser(ctx context.Context, userID, kind, transferID, title, body string) {
+func (s *transferService) notifyTransferUser(ctx context.Context, userID, kind, transferID string, n transferNotice) {
 	if s.notifications == nil || userID == "" {
 		return
 	}
 	_ = s.notifications.Publish(ctx, domain.NotificationInput{UserID: userID, Type: kind, Category: domain.NotificationAccount,
-		Title: title, Body: body, Data: map[string]string{"transfer_id": transferID}, DedupeKey: kind + ":" + transferID + ":" + userID})
+		Title: n.Title, Body: n.Body, Data: map[string]string{"transfer_id": transferID}, DedupeKey: kind + ":" + transferID + ":" + userID})
 }

@@ -119,8 +119,7 @@ func (s *transferService) OpenDispute(ctx context.Context, transferID, buyerID, 
 	}
 
 	s.postTransferSystemMessage(ctx, transfer, domain.TransferStatusDisputed, "[Reclamo abierto]")
-	s.notifyDispute(ctx, transfer.SellerID, "transfer.disputed", dispute, "Reclamaron una entrada que vendiste",
-		"El comprador dice que hubo un problema con la entrada. Tenés 48 h para responder con tu versión y pruebas.")
+	s.notifyDispute(ctx, transfer.SellerID, "transfer.disputed", dispute, noticeDisputed(s.noticeEventTitle(ctx, transfer), due))
 	if s.disputes.Notifier != nil {
 		if err := s.disputes.Notifier.SendTransferDisputeNotification(ctx, *dispute); err != nil {
 			log.Printf("transfers: emailing support about dispute %s: %v", dispute.ID, err)
@@ -168,8 +167,7 @@ func (s *transferService) ReplyDispute(ctx context.Context, transferID, sellerID
 		return nil, domain.ErrDisputeReplyClosed
 	}
 	if transfer.BuyerID != nil {
-		s.notifyDispute(ctx, *transfer.BuyerID, "transfer.dispute_reply", dispute, "El vendedor respondió tu reclamo",
-			"El equipo de root va a revisar las dos versiones y te avisa lo que decide.")
+		s.notifyDispute(ctx, *transfer.BuyerID, "transfer.dispute_reply", dispute, noticeDisputeReply(s.noticeEventTitle(ctx, transfer)))
 	}
 	updated, err := repo.GetLatestDispute(ctx, transfer.ID)
 	if err != nil {
@@ -280,11 +278,10 @@ func (s *transferService) ResolveDispute(ctx context.Context, transferID, adminI
 	}
 	if resolution == domain.DisputeResolutionRelease {
 		// El reembolso ya les avisa a los dos (transfer.refunded).
-		s.notifyDispute(ctx, transfer.SellerID, "transfer.dispute_resolved", dispute, "Se resolvió el reclamo",
-			"El equipo de root revisó el reclamo y la venta quedó completada.")
+		title := s.noticeEventTitle(ctx, transfer)
+		s.notifyDispute(ctx, transfer.SellerID, "transfer.dispute_resolved", dispute, noticeDisputeReleasedSeller(title))
 		if transfer.BuyerID != nil {
-			s.notifyDispute(ctx, *transfer.BuyerID, "transfer.dispute_resolved", dispute, "Se resolvió tu reclamo",
-				"El equipo de root revisó las dos versiones y decidió no devolver el pago.")
+			s.notifyDispute(ctx, *transfer.BuyerID, "transfer.dispute_resolved", dispute, noticeDisputeReleasedBuyer(title))
 		}
 	}
 	updated, err := repo.GetLatestDispute(ctx, transfer.ID)
@@ -296,11 +293,11 @@ func (s *transferService) ResolveDispute(ctx context.Context, transferID, adminI
 }
 
 // notifyDispute: la clave de deduplicación lleva la disputa.
-func (s *transferService) notifyDispute(ctx context.Context, userID, kind string, d *domain.TransferDispute, title, body string) {
+func (s *transferService) notifyDispute(ctx context.Context, userID, kind string, d *domain.TransferDispute, n transferNotice) {
 	if s.notifications == nil || userID == "" {
 		return
 	}
 	_ = s.notifications.Publish(ctx, domain.NotificationInput{UserID: userID, Type: kind, Category: domain.NotificationAccount,
-		Title: title, Body: body, Data: map[string]string{"transfer_id": d.TransferID},
+		Title: n.Title, Body: n.Body, Data: map[string]string{"transfer_id": d.TransferID},
 		DedupeKey: kind + ":" + d.ID + ":" + userID})
 }

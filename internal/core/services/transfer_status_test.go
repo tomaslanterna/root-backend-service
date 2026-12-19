@@ -59,6 +59,10 @@ func (f *statusTransferRepo) ReleaseExpiredReservations(context.Context, time.Ti
 
 func (f *statusTransferRepo) ListOverdueDeliveries(context.Context, time.Time, int) ([]string, error) { return nil, nil }
 
+func (f *statusTransferRepo) ListDeliveriesDueSoon(context.Context, time.Time, time.Time, time.Time, int) ([]domain.Transfer, error) {
+	return nil, nil
+}
+
 func (f *statusTransferRepo) CompleteDue(context.Context, time.Time, int) ([]domain.Transfer, error) { return nil, nil }
 
 func (f *statusTransferRepo) ListReconcileCandidates(context.Context, time.Time, int) ([]domain.Transfer, error) {

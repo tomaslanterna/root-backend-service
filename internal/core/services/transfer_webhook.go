@@ -242,46 +242,50 @@ func (s *transferService) applyPaymentAction(ctx context.Context, action domain.
 		return nil
 	case domain.PaymentActionMarkPaid:
 		var eventStart *time.Time
-		if event, eventErr := s.transferEvent(ctx, transfer.EventID, transfer.SellerID); eventErr == nil && event != nil {
+		event, eventErr := s.transferEvent(ctx, transfer.EventID, transfer.SellerID)
+		if eventErr != nil {
+			event = nil
+		}
+		if event != nil {
 			eventStart = &event.Date
 		}
 		due := domain.TransferDeliveryDue(s.checkout.Now(), eventStart)
 		if changed, err = s.transferRepo.MarkPaid(ctx, transfer.ID, buyerID, due); err == nil && changed {
 			s.postTransferSystemMessage(ctx, transfer, domain.TransferStatusPaid, "[Pago Confirmado]")
-			s.notifyPayment(ctx, transfer.SellerID, "transfer.paid", transfer, payment, "Te pagaron tu entrada",
-				"Entregásela a quien la compró desde root. Tenés hasta 24 horas, o hasta 6 horas antes del evento.")
-			s.notifyPayment(ctx, buyerID, "transfer.paid", transfer, payment, "Pago confirmado",
-				"El vendedor ya tiene que entregarte la entrada. Te avisamos cuando la mande.")
+			title := ""
+			if event != nil {
+				title = event.Title
+			}
+			s.notifyPayment(ctx, transfer.SellerID, "transfer.paid", transfer, payment, noticePaidSeller(title, due))
+			s.notifyPayment(ctx, buyerID, "transfer.paid", transfer, payment, noticePaidBuyer(title, due))
 		}
 	case domain.PaymentActionMarkPending:
 		changed, err = s.transferRepo.MarkPaymentPending(ctx, transfer.ID, buyerID)
 	case domain.PaymentActionRelease:
 		if changed, err = s.transferRepo.ReleasePendingPayment(ctx, transfer.ID, buyerID); err == nil && changed {
-			s.notifyPayment(ctx, transfer.SellerID, "transfer.released", transfer, payment, "Tu entrada sigue a la venta",
-				"El pago en efectivo no se completó. Ya la puede comprar otra persona.")
+			s.notifyPayment(ctx, transfer.SellerID, "transfer.released", transfer, payment, noticeReleased(s.noticeEventTitle(ctx, transfer), releaseCash))
 		}
 	case domain.PaymentActionRefundLate, domain.PaymentActionRefundDuplicate:
 		reason := domain.RefundReasonLatePayment
-		body := "La entrada ya no estaba reservada para vos cuando se aprobó el pago. Te devolvimos la plata."
 		if action == domain.PaymentActionRefundDuplicate {
 			reason = domain.RefundReasonDuplicatePayment
-			body = "Pagaste dos veces la misma entrada. Te devolvimos el pago repetido."
 		}
 		if err := s.refundPayment(ctx, token, payment, reason, domain.RefundIdempotencyKey(reason, payment.ProviderPaymentID), nil); err != nil {
 			return err
 		}
-		s.notifyPayment(ctx, buyerID, "transfer.refunded", transfer, payment, "Te devolvimos el pago", body)
+		s.notifyPayment(ctx, buyerID, "transfer.refunded", transfer, payment, noticeRefundedBuyer(s.noticeEventTitle(ctx, transfer), reason))
 		return nil
 	case domain.PaymentActionMarkRefunded:
 		if changed, err = s.transferRepo.UpdateStatus(ctx, transfer.ID, domain.TransferRefundableStatuses, domain.TransferStatusRefunded, nil); err == nil && changed {
 			s.postTransferSystemMessage(ctx, transfer, domain.TransferStatusRefunded, "[Pago devuelto]")
-			for _, user := range []string{transfer.SellerID, buyerID} {
-				s.notifyPayment(ctx, user, "transfer.refunded", transfer, payment, "Pago devuelto", "El pago de la entrada se devolvió.")
-			}
+			title := s.noticeEventTitle(ctx, transfer)
+			s.notifyPayment(ctx, buyerID, "transfer.refunded", transfer, payment, noticeRefundedBuyer(title, refundExternal))
+			s.notifyPayment(ctx, transfer.SellerID, "transfer.refunded", transfer, payment, noticeRefundedSeller(title, refundExternal))
 		}
 	case domain.PaymentActionMarkChargeback:
 		if changed, err = s.transferRepo.UpdateStatus(ctx, transfer.ID, domain.TransferChargebackStatuses, domain.TransferStatusChargeback, nil); err == nil && changed {
 			log.Printf("⚠️ payments: chargeback on payment %s of transfer %s", payment.ProviderPaymentID, transfer.ID)
+			s.notifyPayment(ctx, transfer.SellerID, "transfer.chargeback", transfer, payment, noticeChargeback(s.noticeEventTitle(ctx, transfer)))
 		}
 	default:
 		return fmt.Errorf("unknown payment action %q", action)
@@ -349,11 +353,11 @@ func (s *transferService) postTransferSystemMessage(ctx context.Context, transfe
 
 // notifyPayment avisa un cambio por un pago. La clave de deduplicación (que vale para siempre) lleva el pago: la misma
 // notificación procesada dos veces avisa una vez, y otro pago de la misma entrada vuelve a avisar.
-func (s *transferService) notifyPayment(ctx context.Context, userID, kind string, transfer *domain.Transfer, payment *domain.Payment, title, body string) {
+func (s *transferService) notifyPayment(ctx context.Context, userID, kind string, transfer *domain.Transfer, payment *domain.Payment, n transferNotice) {
 	if s.notifications == nil || userID == "" {
 		return
 	}
 	_ = s.notifications.Publish(ctx, domain.NotificationInput{UserID: userID, Type: kind, Category: domain.NotificationAccount,
-		Title: title, Body: body, Data: map[string]string{"transfer_id": transfer.ID},
+		Title: n.Title, Body: n.Body, Data: map[string]string{"transfer_id": transfer.ID},
 		DedupeKey: kind + ":" + transfer.ID + ":" + payment.ProviderPaymentID + ":" + userID})
 }

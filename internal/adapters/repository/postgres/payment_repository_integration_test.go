@@ -320,6 +320,13 @@ func TestTransferJobQueriesPostgresIntegration(t *testing.T) {
 	if ids, err := transfers.ListOverdueDeliveries(ctx, now, 10); err != nil || len(ids) != 1 || ids[0] != overdue {
 		t.Fatalf("atrasadas: %v %v", ids, err)
 	}
+	// Recordatorio: vence en las próximas 3 h y pagada hace más de 1 h (updated_at es de recién: con un corte futuro sí).
+	if soon, err := transfers.ListDeliveriesDueSoon(ctx, now, now.Add(3*time.Hour), now.Add(-time.Hour), 10); err != nil || len(soon) != 0 {
+		t.Fatalf("recién pagadas: %+v %v", soon, err)
+	}
+	if soon, err := transfers.ListDeliveriesDueSoon(ctx, now, now.Add(3*time.Hour), now.Add(time.Hour), 10); err != nil || len(soon) != 1 || soon[0].ID != onTime {
+		t.Fatalf("por vencer: %+v %v", soon, err)
+	}
 
 	// Completar: enviadas con el plazo vencido; las disputadas no.
 	for id, at := range map[string]time.Time{overdue: now.Add(-time.Minute), onTime: now.Add(-time.Minute)} {

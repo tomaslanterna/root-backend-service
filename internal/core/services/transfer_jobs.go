@@ -29,12 +29,13 @@ func (s *transferService) ReleaseExpiredReservations(ctx context.Context) (int, 
 	if err != nil {
 		return 0, err
 	}
-	for _, t := range released {
+	for i, t := range released {
 		if s.notifications == nil {
 			break
 		}
+		n := noticeReleased(s.noticeEventTitle(ctx, &released[i]), releaseExpired)
 		_ = s.notifications.Publish(ctx, domain.NotificationInput{UserID: t.SellerID, Type: "transfer.released", Category: domain.NotificationAccount,
-			Title: "Tu entrada sigue a la venta", Body: "Venció la reserva y no se pagó. Ya la puede comprar otra persona.",
+			Title: n.Title, Body: n.Body,
 			Data: map[string]string{"transfer_id": t.ID}, DedupeKey: "transfer.released:" + t.ID + ":expired:" + t.UpdatedAt.UTC().Format(time.RFC3339)})
 	}
 	return len(released), nil
@@ -71,6 +72,31 @@ func (s *transferService) RefundOverdueDeliveries(ctx context.Context) (int, err
 	return refunded, nil
 }
 
+const (
+	// deliveryReminderBefore: el vendedor recibe un recordatorio cuando le quedan menos de 3 h para entregar…
+	deliveryReminderBefore = 3 * time.Hour
+	// deliveryReminderAfterPaid: …si pagaron hace más de 1 h (si no, acaba de recibir el aviso del pago con la hora).
+	deliveryReminderAfterPaid = time.Hour
+)
+
+// RemindPendingDeliveries le recuerda al vendedor que entregue antes de que se devuelva el pago (cada 5 min). Un solo
+// aviso por venta (la clave de deduplicación es de la transferencia).
+func (s *transferService) RemindPendingDeliveries(ctx context.Context) (int, error) {
+	if s.notifications == nil {
+		return 0, nil
+	}
+	now := s.now()
+	due, err := s.transferRepo.ListDeliveriesDueSoon(ctx, now, now.Add(deliveryReminderBefore), now.Add(-deliveryReminderAfterPaid), transferJobBatch)
+	if err != nil {
+		return 0, err
+	}
+	for i := range due {
+		t := &due[i]
+		s.notifyTransferUser(ctx, t.SellerID, "transfer.deliver_reminder", t.ID, noticeDeliverReminder(s.noticeEventTitle(ctx, t), *t.DeliveryDueAt))
+	}
+	return len(due), nil
+}
+
 // CompleteDueTransfers completa las entradas enviadas sin queja pasado auto_complete_at (cada 15 min). Las disputadas no
 // se tocan: las resuelve un ADMIN (B10).
 func (s *transferService) CompleteDueTransfers(ctx context.Context) (int, error) {
@@ -81,8 +107,7 @@ func (s *transferService) CompleteDueTransfers(ctx context.Context) (int, error)
 	for i := range completed {
 		t := &completed[i]
 		s.postTransferSystemMessage(ctx, t, domain.TransferStatusCompleted, "[Venta completada]")
-		s.notifyTransferUser(ctx, t.SellerID, "transfer.completed", t.ID, "Venta completada",
-			"Pasó el plazo para reclamos y la venta quedó completada. ¡Gracias por vender en root!")
+		s.notifyTransferUser(ctx, t.SellerID, "transfer.completed", t.ID, noticeCompleted(s.noticeEventTitle(ctx, t), false))
 	}
 	return len(completed), nil
 }

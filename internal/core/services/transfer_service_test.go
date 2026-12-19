@@ -193,6 +193,17 @@ func (f *fakeTransferRepo) ListOverdueDeliveries(_ context.Context, now time.Tim
 	return ids, nil
 }
 
+func (f *fakeTransferRepo) ListDeliveriesDueSoon(_ context.Context, now, before, paidBefore time.Time, _ int) ([]domain.Transfer, error) {
+	var out []domain.Transfer
+	for _, t := range f.transfers {
+		if t.Status == domain.TransferStatusPaid && t.DeliveryDueAt != nil && t.DeliveryDueAt.After(now) && !t.DeliveryDueAt.After(before) &&
+			t.UpdatedAt.Before(paidBefore) {
+			out = append(out, *t)
+		}
+	}
+	return out, nil
+}
+
 func (f *fakeTransferRepo) CompleteDue(_ context.Context, now time.Time, _ int) ([]domain.Transfer, error) {
 	var out []domain.Transfer
 	for _, t := range f.transfers {

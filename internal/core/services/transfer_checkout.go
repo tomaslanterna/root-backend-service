@@ -169,8 +169,9 @@ func (s *transferService) ReserveTransfer(ctx context.Context, transferID, buyer
 		}
 	}
 	if s.notifications != nil {
+		n := noticeReserved(s.noticeEventTitle(ctx, reserved))
 		_ = s.notifications.Publish(ctx, domain.NotificationInput{UserID: reserved.SellerID, Type: "transfer.reserved", Category: domain.NotificationAccount,
-			Title: "Reservaron tu entrada", Body: "Alguien reservó tu entrada y está por pagarla.",
+			Title: n.Title, Body: n.Body,
 			Data:      map[string]string{"transfer_id": transferID},
 			DedupeKey: "transfer.reserved:" + transferID + ":" + buyerID + ":" + strconv.FormatInt(until.Unix(), 10)})
 	}

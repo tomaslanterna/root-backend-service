@@ -227,8 +227,9 @@ func (s *transferService) UpdateTransferStatus(ctx context.Context, transferID, 
 			return fmt.Errorf("%w: status changed concurrently", domain.ErrTransferInvalidTransition)
 		}
 		if s.notifications != nil {
+			n := noticeReleased(s.noticeEventTitle(ctx, transfer), releaseBuyerLeft)
 			_ = s.notifications.Publish(ctx, domain.NotificationInput{UserID: transfer.SellerID, Type: "transfer.released", Category: domain.NotificationAccount,
-				Title: "Tu entrada sigue a la venta", Body: "Quien la había reservado no la compró. Ya la puede comprar otra persona.",
+				Title: n.Title, Body: n.Body,
 				Data: map[string]string{"transfer_id": transferID}, DedupeKey: "transfer.released:" + transferID + ":" + currentUserID + ":" + time.Now().UTC().Format(time.RFC3339)})
 		}
 		return nil
@@ -286,8 +287,13 @@ func (s *transferService) UpdateTransferStatus(ctx context.Context, transferID, 
 			_ = s.chatRepo.UpdateLastMessage(ctx, *transfer.ChatID, "[Actualización del Trato]")
 		}
 	}
-	if s.notifications != nil {
-		body := "La transferencia cambió a " + string(status) + "."
+	// Por acá llegan las cancelaciones y, sin disputas configuradas, un reclamo de la web vieja (entregar, confirmar y
+	// reclamar van por sus pasos de arriba).
+	if s.notifications != nil && (status == domain.TransferStatusCancelled || status == domain.TransferStatusDisputed) {
+		kind, n := "transfer.cancelled", noticeCancelled(s.noticeEventTitle(ctx, transfer), isSeller)
+		if status == domain.TransferStatusDisputed {
+			kind, n = "transfer.disputed", noticeDisputed(s.noticeEventTitle(ctx, transfer), time.Now().Add(domain.TransferDisputeReplyWindow))
+		}
 		for _, recipient := range []string{transfer.SellerID, func() string {
 			if transfer.BuyerID != nil {
 				return *transfer.BuyerID
@@ -297,8 +303,8 @@ func (s *transferService) UpdateTransferStatus(ctx context.Context, transferID, 
 			if recipient == "" || recipient == currentUserID {
 				continue
 			}
-			_ = s.notifications.Publish(ctx, domain.NotificationInput{UserID: recipient, Type: "transfer.status", Category: domain.NotificationAccount,
-				Title: "Transferencia actualizada", Body: body, Data: map[string]string{"transfer_id": transferID}, DedupeKey: "transfer.status:" + transferID + ":" + string(status) + ":" + recipient})
+			_ = s.notifications.Publish(ctx, domain.NotificationInput{UserID: recipient, Type: kind, Category: domain.NotificationAccount,
+				Title: n.Title, Body: n.Body, Data: map[string]string{"transfer_id": transferID}, DedupeKey: kind + ":" + transferID + ":" + recipient})
 		}
 	}
 

@@ -89,6 +89,7 @@ type TransferService interface {
 	// encontró).
 	ReleaseExpiredReservations(ctx context.Context) (int, error)
 	RefundOverdueDeliveries(ctx context.Context) (int, error)
+	RemindPendingDeliveries(ctx context.Context) (int, error)
 	CompleteDueTransfers(ctx context.Context) (int, error)
 	ReconcilePayments(ctx context.Context) (int, error)
 	// RetryPaymentEvents vuelve a procesar las notificaciones pendientes (al arrancar y en el trabajo de B9).
