@@ -87,6 +87,9 @@ func TestCheckerPDF(t *testing.T) {
 		{name: "Acrobat Distiller", opts: pdfOptions{info: "/Producer (Acrobat Distiller 23.0 \\(Windows\\))"}},
 		{name: "Adobe PDF Library (InDesign)", opts: pdfOptions{info: "/Producer (Adobe PDF Library 17.0) /Creator (Adobe InDesign 19.0)"}},
 		{name: "linealizado con dos %%EOF", opts: pdfOptions{info: generated, linearized: true}},
+		// Como el comprobante real de RedTickets (19/12): iText y el fondo dibujado en Illustrator en un /CreatorInfo.
+		{name: "RedTickets: iText con un /CreatorInfo de Illustrator", opts: pdfOptions{info: "/CreatorInfo<</Creator(Adobe Illustrator 26.0)/Subtype/Artwork>> " +
+			"/Producer(iText\xae 5.5.9 \xa92000-2015 iText Group NV \\(AGPL-version\\))/CreationDate(D:20261127194850-03'00')/ModDate(D:20261127194850-03'00')"}},
 		{name: "fechas iguales en el XMP", opts: pdfOptions{xmp: xmpPacket(
 			`<xmp:CreateDate>2026-12-18T20:00:00-03:00</xmp:CreateDate><xmp:ModifyDate>2026-12-18T20:01:00-03:00</xmp:ModifyDate>`)}},
 
@@ -98,6 +101,7 @@ func TestCheckerPDF(t *testing.T) {
 		{name: "imprimir desde Chrome", opts: pdfOptions{info: "/Producer (Skia/PDF m120) /Creator (Mozilla/5.0 Chrome/120.0)"}, edited: true},
 		{name: "Vista Previa de macOS", opts: pdfOptions{info: "/Producer (macOS Version 14.2 \\(Build 23C64\\) Quartz PDFContext) /Creator (Preview)"}, edited: true},
 		{name: "Canva", opts: pdfOptions{info: "/Creator (Canva) /Producer (Canva)"}, edited: true},
+		{name: "documento hecho en Illustrator", opts: pdfOptions{info: "/Creator (Adobe Illustrator 26.0) /Producer (Adobe PDF library 16.07)"}, edited: true},
 		{name: "productor en el XMP", opts: pdfOptions{xmp: xmpPacket(`<pdf:Producer>Smallpdf.com</pdf:Producer>`)}, edited: true},
 		{name: "creador en el XMP comprimido", opts: pdfOptions{xmpFlate: xmpPacket(`xmp:CreatorTool="PDFescape Online"`)}, edited: true},
 		{name: "dos %%EOF (guardado incremental)", opts: pdfOptions{info: generated, updates: 1}, edited: true},

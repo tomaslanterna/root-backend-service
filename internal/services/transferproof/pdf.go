@@ -30,6 +30,7 @@ import (
 //   - "adobe acrobat" (Pro, Standard, Reader al guardar) es edición; "Acrobat Distiller" y "Adobe PDF Library" no: son
 //     los motores que usan los sistemas que generan documentos (y InDesign), van en acrobatAllowed.
 //   - wkhtmltopdf NO está: varias ticketeras lo usan para armar las entradas.
+//   - iText NO está: RedTickets arma sus comprobantes con iText 5.5.9 (visto en uno real, 19/12).
 //   - "Skia/PDF" y Chrome/Chromium son "imprimir como PDF" desde el navegador (lo más común para retocar un HTML y
 //     sacarlo como PDF). Riesgo conocido: una ticketera con Puppeteer deja el mismo productor.
 //   - Quartz PDFContext es el "exportar/imprimir como PDF" de macOS e iOS (Vista Previa, Pages, capturas compartidas).
@@ -183,6 +184,12 @@ func readPDFFacts(data []byte) pdfFacts {
 		}
 		switch key {
 		case "Producer", "Creator":
+			// Un /Creator dentro de /CreatorInfo es la herramienta con la que se dibujó una pieza del diseño (el
+			// fondo de la entrada hecho en Illustrator), no quien armó el documento: el PDF de RedTickets
+			// (iText 5.5.9) trae "/CreatorInfo<</Creator(Adobe Illustrator 26.0)…>>" y se rechazaba (19/12).
+			if key == "Creator" && insideCreatorInfo(data, m[0]) {
+				continue
+			}
 			f.Producers = append(f.Producers, value)
 		case "CreationDate":
 			if infoCreated.IsZero() {
@@ -204,6 +211,21 @@ func readPDFFacts(data []byte) pdfFacts {
 		}
 	}
 	return f
+}
+
+// insideCreatorInfo dice si la clave en pos está dentro de un diccionario /CreatorInfo<<…>> (se mira hacia atrás
+// hasta el "<<" que lo abre, sin cruzar un ">>").
+func insideCreatorInfo(data []byte, pos int) bool {
+	start := pos - 200
+	if start < 0 {
+		start = 0
+	}
+	before := data[start:pos]
+	open := bytes.LastIndex(before, []byte("<<"))
+	if open < 0 || bytes.Contains(before[open:], []byte(">>")) {
+		return false
+	}
+	return bytes.HasSuffix(bytes.TrimRight(before[:open], " \t\r\n"), []byte("/CreatorInfo"))
 }
 
 func readXMP(data []byte, producers *[]string) (created, modified time.Time) {
