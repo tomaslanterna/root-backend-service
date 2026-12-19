@@ -401,15 +401,7 @@ func main() {
 			FrontendURL:       os.Getenv("FRONTEND_URL"),
 			WebhookConfigured: strings.TrimSpace(os.Getenv("MERCADOPAGO_WEBHOOK_SECRET")) != "",
 		})
-		// Notificaciones de pago que quedaron sin procesar (el servidor se reinició a la mitad, Mercado Pago caído).
-		go func(service ports.TransferService) {
-			time.Sleep(30 * time.Second)
-			if n, err := service.RetryPaymentEvents(context.Background()); err != nil {
-				log.Printf("payments: retrying pending webhook events: %v", err)
-			} else if n > 0 {
-				log.Printf("payments: retrying %d pending webhook events", n)
-			}
-		}(transferService)
+		paymentAccountService = coreServices.WithPaymentAccountNotifications(paymentAccountService, notificationService)
 	}
 	surveyService := survey.NewSurveyService(surveyRepo)
 	communityService := community.NewCommunityService(communityRepo)
@@ -474,6 +466,11 @@ func main() {
 	danceHandler := handlers.NewDanceHandler(danceService, s3Service)
 	danceHandler.SetTempCrewService(tempCrewService)
 	tempCrewHandler := handlers.NewTempCrewHandler(tempCrewService, s3Service)
+	if *backgroundWorkers && paymentAccountService != nil {
+		// Transferencias (B9): reservas vencidas, entregas atrasadas, completar, tokens, notificaciones pendientes y
+		// conciliación diaria con Mercado Pago.
+		go runTransferJobs(pushCtx, transferService, paymentAccountService)
+	}
 	if *backgroundWorkers {
 		// Cierra las solicitudes pendientes de las crews temporales cuyo evento terminó. Idempotente y con lock en PostgreSQL.
 		go func() {

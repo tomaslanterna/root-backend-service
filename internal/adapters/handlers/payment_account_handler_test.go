@@ -42,6 +42,10 @@ func (f *fakePaymentAccountService) SellerAccessToken(context.Context, string) (
 }
 func (f *fakePaymentAccountService) ReportRejectedToken(context.Context, string) error { return nil }
 
+func (f *fakePaymentAccountService) RefreshExpiringTokens(context.Context) (int, int, error) {
+	return 0, 0, nil
+}
+
 func callbackRedirect(t *testing.T, h *PaymentAccountHandler, query string) string {
 	t.Helper()
 	rec := httptest.NewRecorder()

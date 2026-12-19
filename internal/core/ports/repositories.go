@@ -78,6 +78,16 @@ type TransferRepository interface {
 	// MarkTicketSent pasa a TICKET_SENT una transferencia paga de sellerID, con la clave de la entrada (nil si se
 	// transfirió en la ticketera) y cuándo se completa sola. false si ya no estaba paga.
 	MarkTicketSent(ctx context.Context, transferID, sellerID string, ticketKey *string, autoCompleteAt time.Time) (bool, error)
+	// Trabajos programados (B9). Los que cambian estado toman de a `limit` filas con FOR UPDATE SKIP LOCKED y devuelven
+	// las transferencias ya cambiadas.
+	// ReleaseExpiredReservations vuelve a AVAILABLE las reservas vencidas antes de `before`.
+	ReleaseExpiredReservations(ctx context.Context, before time.Time, limit int) ([]domain.Transfer, error)
+	// ListOverdueDeliveries: ids de las transferencias pagas cuyo plazo de entrega venció antes de `now`.
+	ListOverdueDeliveries(ctx context.Context, now time.Time, limit int) ([]string, error)
+	// CompleteDue pasa a COMPLETED las entradas enviadas cuyo auto_complete_at venció (las disputadas no).
+	CompleteDue(ctx context.Context, now time.Time, limit int) ([]domain.Transfer, error)
+	// ListReconcileCandidates: transferencias cobrables (con cargo de servicio) que cambiaron desde `since`.
+	ListReconcileCandidates(ctx context.Context, since time.Time, limit int) ([]domain.Transfer, error)
 	// MarkPaymentPending pasa a PAYMENT_PENDING una transferencia reservada para buyerID (pago en efectivo iniciado).
 	MarkPaymentPending(ctx context.Context, transferID, buyerID string) (bool, error)
 	// ReleasePendingPayment vuelve a AVAILABLE una transferencia con el pago en efectivo de buyerID rechazado o vencido.

@@ -167,6 +167,23 @@ func (r *PaymentRepository) HasEarlierApprovedPayment(ctx context.Context, trans
 	return exists, err
 }
 
+func (r *PaymentRepository) ListPayments(ctx context.Context, transferID string) ([]domain.Payment, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT `+paymentColumns+` FROM payments WHERE transfer_id = $1 ORDER BY created_at`, transferID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var payments []domain.Payment
+	for rows.Next() {
+		p, err := scanPayment(rows)
+		if err != nil {
+			return nil, err
+		}
+		payments = append(payments, *p)
+	}
+	return payments, rows.Err()
+}
+
 func (r *PaymentRepository) GetKeptPayment(ctx context.Context, transferID string) (*domain.Payment, error) {
 	payment, err := scanPayment(r.db.QueryRowContext(ctx, `
 		SELECT `+paymentColumns+` FROM payments

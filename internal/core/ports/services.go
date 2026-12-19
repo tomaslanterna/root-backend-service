@@ -78,6 +78,12 @@ type TransferService interface {
 	ReceivePaymentNotification(ctx context.Context, n domain.PaymentNotification) error
 	// ProcessPaymentEvent consulta el pago con el token del vendedor y aplica el resultado a la transferencia.
 	ProcessPaymentEvent(ctx context.Context, eventID int64) error
+	// Trabajos programados (B9): cada uno devuelve cuántas transferencias tocó (la conciliación, cuántas diferencias
+	// encontró).
+	ReleaseExpiredReservations(ctx context.Context) (int, error)
+	RefundOverdueDeliveries(ctx context.Context) (int, error)
+	CompleteDueTransfers(ctx context.Context) (int, error)
+	ReconcilePayments(ctx context.Context) (int, error)
 	// RetryPaymentEvents vuelve a procesar las notificaciones pendientes (al arrancar y en el trabajo de B9).
 	RetryPaymentEvents(ctx context.Context) (int, error)
 }
@@ -94,6 +100,9 @@ type PaymentAccountService interface {
 	SellerAccessToken(ctx context.Context, userID string) (token, accountID string, err error)
 	// ReportRejectedToken marca la cuenta para volver a conectar cuando la pasarela rechazó su token vigente.
 	ReportRejectedToken(ctx context.Context, userID string) error
+	// RefreshExpiringTokens renueva los tokens que vencen pronto (B9). Las cuentas cuyo refresh token ya no sirve quedan
+	// para volver a conectar y se le avisa al vendedor.
+	RefreshExpiringTokens(ctx context.Context) (refreshed, expired int, err error)
 }
 
 type EventService interface {

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/lib/pq"
 
@@ -153,4 +154,25 @@ func (r *PaymentAccountRepository) GetByProviderUserID(ctx context.Context, prov
 		return nil, domain.ErrPaymentAccountNotFound
 	}
 	return account, err
+}
+
+func (r *PaymentAccountRepository) ListExpiring(ctx context.Context, provider string, before time.Time, limit int) ([]domain.PaymentAccount, error) {
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT `+paymentAccountColumns+` FROM payment_accounts
+		WHERE provider = $1 AND status = $2 AND refresh_token_enc IS NOT NULL AND expires_at IS NOT NULL AND expires_at < $3
+		ORDER BY expires_at
+		LIMIT $4`, provider, domain.PaymentAccountActive, before, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var accounts []domain.PaymentAccount
+	for rows.Next() {
+		a, err := scanPaymentAccount(rows)
+		if err != nil {
+			return nil, err
+		}
+		accounts = append(accounts, *a)
+	}
+	return accounts, rows.Err()
 }

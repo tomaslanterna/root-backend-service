@@ -172,6 +172,48 @@ func (f *fakeTransferRepo) MarkPaid(_ context.Context, id, buyerID string, due t
 	}), nil
 }
 
+func (f *fakeTransferRepo) ReleaseExpiredReservations(_ context.Context, before time.Time, _ int) ([]domain.Transfer, error) {
+	var out []domain.Transfer
+	for _, t := range f.transfers {
+		if t.Status == domain.TransferStatusReserved && t.ReservedUntil != nil && t.ReservedUntil.Before(before) {
+			t.Status, t.BuyerID, t.ChatID, t.ReservedUntil = domain.TransferStatusAvailable, nil, nil, nil
+			out = append(out, *t)
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeTransferRepo) ListOverdueDeliveries(_ context.Context, now time.Time, _ int) ([]string, error) {
+	var ids []string
+	for _, t := range f.transfers {
+		if t.Status == domain.TransferStatusPaid && t.DeliveryDueAt != nil && t.DeliveryDueAt.Before(now) {
+			ids = append(ids, t.ID)
+		}
+	}
+	return ids, nil
+}
+
+func (f *fakeTransferRepo) CompleteDue(_ context.Context, now time.Time, _ int) ([]domain.Transfer, error) {
+	var out []domain.Transfer
+	for _, t := range f.transfers {
+		if t.Status == domain.TransferStatusTicketSent && t.AutoCompleteAt != nil && t.AutoCompleteAt.Before(now) {
+			t.Status = domain.TransferStatusCompleted
+			out = append(out, *t)
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeTransferRepo) ListReconcileCandidates(context.Context, time.Time, int) ([]domain.Transfer, error) {
+	var out []domain.Transfer
+	for _, t := range f.transfers {
+		if t.ServiceFee != nil {
+			out = append(out, *t)
+		}
+	}
+	return out, nil
+}
+
 func (f *fakeTransferRepo) MarkTicketSent(_ context.Context, id, sellerID string, key *string, autoComplete time.Time) (bool, error) {
 	t, ok := f.transfers[id]
 	if !ok || t.SellerID != sellerID || t.Status != domain.TransferStatusPaid {

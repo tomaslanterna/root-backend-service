@@ -52,6 +52,10 @@ func (f *fakePaymentProvider) Refund(context.Context, string, string, float64, s
 	return nil, errors.New("not used")
 }
 
+func (f *fakePaymentProvider) SearchPayments(context.Context, string, string) ([]ports.ProviderPaymentSummary, error) {
+	return nil, errors.New("not used")
+}
+
 type fakePaymentAccountRepo struct {
 	byUser   map[string]*domain.PaymentAccount
 	open     bool
@@ -114,6 +118,16 @@ func (f *fakePaymentAccountRepo) Revoke(_ context.Context, id string) error {
 	}
 	return nil
 }
+func (f *fakePaymentAccountRepo) ListExpiring(_ context.Context, _ string, before time.Time, _ int) ([]domain.PaymentAccount, error) {
+	var out []domain.PaymentAccount
+	for _, a := range f.byUser {
+		if a.Status == domain.PaymentAccountActive && a.RefreshTokenEnc != nil && a.ExpiresAt != nil && a.ExpiresAt.Before(before) {
+			out = append(out, *a)
+		}
+	}
+	return out, nil
+}
+
 func (f *fakePaymentAccountRepo) GetByProviderUserID(_ context.Context, _, providerUserID string) (*domain.PaymentAccount, error) {
 	for _, a := range f.byUser {
 		if a.ProviderUserID == providerUserID {
@@ -429,5 +443,59 @@ func TestReportRejectedTokenSkipsAnAccountReconnectedMeanwhile(t *testing.T) {
 	}
 	if got := f.repo.byUser["user-1"].Status; got != domain.PaymentAccountActive {
 		t.Fatalf("la cuenta reconectada no se toca, estado = %q", got)
+	}
+}
+
+func TestRefreshExpiringTokens(t *testing.T) {
+	f := newPaymentFixture(t)
+	f.connect(t)
+	notifier := &fakeTransferPublisher{}
+	WithPaymentAccountNotifications(f.svc, notifier)
+
+	// Le quedan 20 días: todavía no.
+	f.svc.now = func() time.Time { return paymentNow.Add(160 * 24 * time.Hour) }
+	if refreshed, expired, err := f.svc.RefreshExpiringTokens(context.Background()); err != nil || refreshed != 0 || expired != 0 {
+		t.Fatalf("%d %d %v", refreshed, expired, err)
+	}
+	// Le quedan 12: se renueva (SellerAccessToken esperaría a los 7).
+	f.svc.now = func() time.Time { return paymentNow.Add(168 * 24 * time.Hour) }
+	newExpiry := paymentNow.Add(348 * 24 * time.Hour)
+	f.provider.refreshed = &ports.PaymentAccountTokens{AccessToken: "APP_USR-new", RefreshToken: "TG-new", ProviderUserID: "555", ExpiresAt: newExpiry}
+	if refreshed, expired, err := f.svc.RefreshExpiringTokens(context.Background()); err != nil || refreshed != 1 || expired != 0 {
+		t.Fatalf("%d %d %v", refreshed, expired, err)
+	}
+	if !f.repo.byUser["user-1"].ExpiresAt.Equal(newExpiry) || len(notifier.published) != 0 {
+		t.Fatal("renovada sin avisos")
+	}
+}
+
+func TestRefreshExpiringTokensRejectedAsksToReconnect(t *testing.T) {
+	f := newPaymentFixture(t)
+	f.connect(t)
+	notifier := &fakeTransferPublisher{}
+	WithPaymentAccountNotifications(f.svc, notifier)
+	f.svc.now = func() time.Time { return paymentNow.Add(170 * 24 * time.Hour) }
+	f.provider.refreshErr = &ports.PaymentProviderError{Kind: ports.ErrPaymentProviderUnauthorized, Op: "refresh_token", Code: "invalid_grant"}
+	if refreshed, expired, err := f.svc.RefreshExpiringTokens(context.Background()); err != nil || refreshed != 0 || expired != 1 {
+		t.Fatalf("%d %d %v", refreshed, expired, err)
+	}
+	if f.repo.byUser["user-1"].Status != domain.PaymentAccountExpired {
+		t.Fatal("queda para volver a conectar")
+	}
+	if len(notifier.published) != 1 || notifier.published[0].UserID != "user-1" || notifier.published[0].Type != "payments.reconnect" {
+		t.Fatalf("aviso: %+v", notifier.published)
+	}
+}
+
+func TestRefreshExpiringTokensProviderDownChangesNothing(t *testing.T) {
+	f := newPaymentFixture(t)
+	f.connect(t)
+	f.svc.now = func() time.Time { return paymentNow.Add(170 * 24 * time.Hour) }
+	f.provider.refreshErr = &ports.PaymentProviderError{Kind: ports.ErrPaymentProviderUnavailable, Op: "refresh_token"}
+	if refreshed, expired, err := f.svc.RefreshExpiringTokens(context.Background()); err != nil || refreshed != 0 || expired != 0 {
+		t.Fatalf("%d %d %v", refreshed, expired, err)
+	}
+	if f.repo.byUser["user-1"].Status != domain.PaymentAccountActive {
+		t.Fatal("una caída no desconecta")
 	}
 }

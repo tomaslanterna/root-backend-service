@@ -29,6 +29,8 @@ type PaymentProvider interface {
 	GetPayment(ctx context.Context, sellerToken, paymentID string) (*ProviderPayment, error)
 	// Refund devuelve el pago desde la cuenta del vendedor. amount 0 = total. idempotencyKey evita reembolsar dos veces.
 	Refund(ctx context.Context, sellerToken, paymentID string, amount float64, idempotencyKey string) (*ProviderRefund, error)
+	// SearchPayments lista los pagos de la cuenta del vendedor con esa external_reference (la conciliación diaria).
+	SearchPayments(ctx context.Context, sellerToken, externalReference string) ([]ProviderPaymentSummary, error)
 }
 
 // PaymentAccountTokens es lo que devuelve OAuth al conectar o renovar la cuenta de un vendedor.
@@ -86,6 +88,14 @@ const (
 	PaymentStatusChargedBack = "charged_back"
 	PaymentStatusInMediation = "in_mediation"
 )
+
+// ProviderPaymentSummary es un pago tal como lo lista la búsqueda: alcanza para saber si falta o cambió de estado. El
+// detalle se consulta con GetPayment.
+type ProviderPaymentSummary struct {
+	ID                string
+	Status            string
+	ExternalReference string
+}
 
 type ProviderPayment struct {
 	ID                string
@@ -170,6 +180,8 @@ type PaymentAccountRepository interface {
 	// GetByProviderUserID busca la cuenta por el id de la pasarela (el user_id de las notificaciones del webhook).
 	// domain.ErrPaymentAccountNotFound si no hay una.
 	GetByProviderUserID(ctx context.Context, provider, providerUserID string) (*domain.PaymentAccount, error)
+	// ListExpiring: cuentas activas con refresh token cuyo token vence antes de `before` (B9 las renueva).
+	ListExpiring(ctx context.Context, provider string, before time.Time, limit int) ([]domain.PaymentAccount, error)
 }
 
 // PaymentRepository guarda las notificaciones del webhook, los pagos confirmados y los reembolsos.
@@ -189,6 +201,8 @@ type PaymentRepository interface {
 	// providerPaymentID (aprobado en approvedAt; empate por id). Con approvedAt nil, cualquier otro. Los pagos sin
 	// comprador en la metadata cuentan como de cualquiera.
 	HasEarlierApprovedPayment(ctx context.Context, transferID, providerPaymentID, buyerID string, approvedAt *time.Time) (bool, error)
+	// ListPayments: los pagos guardados de la transferencia.
+	ListPayments(ctx context.Context, transferID string) ([]domain.Payment, error)
 	// GetKeptPayment es el pago con el que se pagó la entrada: el primero aprobado que no se devolvió.
 	// domain.ErrPaymentNotFound si no hay.
 	GetKeptPayment(ctx context.Context, transferID string) (*domain.Payment, error)

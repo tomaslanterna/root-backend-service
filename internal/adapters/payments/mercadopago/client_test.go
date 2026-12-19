@@ -21,6 +21,7 @@ type recorded struct {
 	url    string
 	method string
 	path   string
+	query  url.Values
 	header http.Header
 	body   map[string]interface{}
 }
@@ -30,7 +31,7 @@ func fakeMP(t *testing.T, status int, body string) (*Client, *recorded) {
 	t.Helper()
 	rec := &recorded{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		rec.method, rec.path, rec.header = r.Method, r.URL.Path, r.Header.Clone()
+		rec.method, rec.path, rec.query, rec.header = r.Method, r.URL.Path, r.URL.Query(), r.Header.Clone()
 		raw, _ := io.ReadAll(r.Body)
 		rec.body = nil
 		if len(raw) > 0 {
@@ -454,5 +455,39 @@ func TestRefundTooOld(t *testing.T) {
 	_, err := client.Refund(context.Background(), "APP_USR-seller", "123", 0, "k")
 	if providerErr := assertKind(t, err, ports.ErrPaymentProviderRejected); providerErr.Code != "2024" {
 		t.Fatalf("detalle: %+v", providerErr)
+	}
+}
+
+func TestSearchPayments(t *testing.T) {
+	client, rec := fakeMP(t, http.StatusOK, `{"paging":{"total":3},"results":[
+		{"id":123,"status":"approved","external_reference":"t-1"},
+		{"id":"124","status":"rejected","external_reference":"t-1"},
+		{"id":125,"status":"approved","external_reference":"otra"}]}`)
+	payments, err := client.SearchPayments(context.Background(), "APP_USR-seller", "t-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.method != http.MethodGet || rec.path != "/v1/payments/search" || rec.query.Get("external_reference") != "t-1" ||
+		rec.header.Get("Authorization") != "Bearer APP_USR-seller" {
+		t.Fatalf("pedido: %s %s %v", rec.method, rec.path, rec.query)
+	}
+	want := []ports.ProviderPaymentSummary{{ID: "123", Status: "approved", ExternalReference: "t-1"}, {ID: "124", Status: "rejected", ExternalReference: "t-1"}}
+	if len(payments) != 2 || payments[0] != want[0] || payments[1] != want[1] {
+		t.Fatalf("pagos = %+v", payments)
+	}
+}
+
+func TestSearchPaymentsValidates(t *testing.T) {
+	client, rec := fakeMP(t, http.StatusOK, `{"results":[]}`)
+	for _, ref := range []string{"", "t-1&collector.id=9", strings.Repeat("a", 65)} {
+		if _, err := client.SearchPayments(context.Background(), "APP_USR-seller", ref); !errors.Is(err, ports.ErrPaymentProviderRejected) {
+			t.Errorf("%q: %v", ref, err)
+		}
+	}
+	if _, err := client.SearchPayments(context.Background(), "", "t-1"); !errors.Is(err, ports.ErrPaymentProviderRejected) {
+		t.Errorf("sin token: %v", err)
+	}
+	if rec.method != "" {
+		t.Fatal("no debería llamar con datos inválidos")
 	}
 }

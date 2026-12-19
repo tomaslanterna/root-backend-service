@@ -104,6 +104,16 @@ func (f *fakePaymentRepo) refunded(paymentID string) bool {
 	return false
 }
 
+func (f *fakePaymentRepo) ListPayments(_ context.Context, transferID string) ([]domain.Payment, error) {
+	var out []domain.Payment
+	for _, p := range f.payments {
+		if p.TransferID == transferID {
+			out = append(out, *p)
+		}
+	}
+	return out, nil
+}
+
 func (f *fakePaymentRepo) GetKeptPayment(_ context.Context, transferID string) (*domain.Payment, error) {
 	var kept *domain.Payment
 	for _, p := range f.payments {
@@ -160,6 +170,16 @@ func (f *fakePaymentRepo) FinishRefund(_ context.Context, id string, providerRef
 
 type fakeSellerAccounts struct{ accounts []domain.PaymentAccount }
 
+func (f *fakeSellerAccounts) GetByUser(_ context.Context, userID, _ string) (*domain.PaymentAccount, error) {
+	for _, a := range f.accounts {
+		if a.UserID == userID {
+			copied := a
+			return &copied, nil
+		}
+	}
+	return nil, domain.ErrPaymentAccountNotFound
+}
+
 func (f *fakeSellerAccounts) GetByProviderUserID(_ context.Context, _, providerUserID string) (*domain.PaymentAccount, error) {
 	for _, a := range f.accounts {
 		if a.ProviderUserID == providerUserID {
@@ -176,7 +196,19 @@ var (
 	webhookPaymentErrs = map[*checkoutProvider]error{}
 	webhookRefunds     = map[*checkoutProvider][]string{}
 	webhookRefundErrs  = map[*checkoutProvider]error{}
+	webhookSearch      = map[*checkoutProvider]map[string][]ports.ProviderPaymentSummary{}
+	webhookSearchErrs  = map[*checkoutProvider]error{}
 )
+
+func (p *checkoutProvider) SearchPayments(_ context.Context, token, externalReference string) ([]ports.ProviderPaymentSummary, error) {
+	if token != "seller-token" {
+		return nil, fmt.Errorf("token inesperado %q", token)
+	}
+	if err := webhookSearchErrs[p]; err != nil {
+		return nil, err
+	}
+	return webhookSearch[p][externalReference], nil
+}
 
 func (p *checkoutProvider) GetPayment(_ context.Context, token, id string) (*ports.ProviderPayment, error) {
 	if token != "seller-token" {
@@ -216,6 +248,8 @@ func newWebhookFixture(t *testing.T, transfers ...*domain.Transfer) *webhookFixt
 		delete(webhookPaymentErrs, f.provider)
 		delete(webhookRefunds, f.provider)
 		delete(webhookRefundErrs, f.provider)
+		delete(webhookSearch, f.provider)
+		delete(webhookSearchErrs, f.provider)
 	})
 	return f
 }

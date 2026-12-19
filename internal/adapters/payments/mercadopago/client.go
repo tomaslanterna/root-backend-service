@@ -429,6 +429,46 @@ func (c *Client) Refund(ctx context.Context, sellerToken, paymentID string, amou
 	return &ports.ProviderRefund{ID: string(resp.ID), Amount: resp.Amount, Status: resp.Status}, nil
 }
 
+// externalReferencePattern: las external_reference de root son ids de transferencias (UUID).
+var externalReferencePattern = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)
+
+// searchLimit: una transferencia tiene pocos pagos (los intentos de una reserva); más que esto es para revisar a mano.
+const searchLimit = 50
+
+func (c *Client) SearchPayments(ctx context.Context, sellerToken, externalReference string) ([]ports.ProviderPaymentSummary, error) {
+	const op = "search_payments"
+	switch {
+	case sellerToken == "":
+		return nil, rejected(op, "seller token is required")
+	case !externalReferencePattern.MatchString(externalReference):
+		return nil, rejected(op, "invalid external reference")
+	}
+	query := url.Values{}
+	query.Set("external_reference", externalReference)
+	query.Set("sort", "date_created")
+	query.Set("criteria", "desc")
+	query.Set("limit", fmt.Sprint(searchLimit))
+	var resp struct {
+		Results []struct {
+			ID                flexID `json:"id"`
+			Status            string `json:"status"`
+			ExternalReference string `json:"external_reference"`
+		} `json:"results"`
+	}
+	if _, err := c.do(ctx, op, http.MethodGet, "/v1/payments/search?"+query.Encode(), sellerToken, "", nil, &resp); err != nil {
+		return nil, err
+	}
+	payments := make([]ports.ProviderPaymentSummary, 0, len(resp.Results))
+	for _, r := range resp.Results {
+		// Mercado Pago filtra por la referencia; igual se descarta lo que no coincide.
+		if r.ID == "" || r.ExternalReference != externalReference {
+			continue
+		}
+		payments = append(payments, ports.ProviderPaymentSummary{ID: string(r.ID), Status: r.Status, ExternalReference: r.ExternalReference})
+	}
+	return payments, nil
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // HTTP
 

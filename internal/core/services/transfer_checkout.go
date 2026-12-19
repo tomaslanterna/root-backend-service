@@ -27,6 +27,7 @@ type TransferSellerTokens interface {
 // (ports.PaymentAccountRepository lo cumple).
 type TransferPaymentAccounts interface {
 	GetByProviderUserID(ctx context.Context, provider, providerUserID string) (*domain.PaymentAccount, error)
+	GetByUser(ctx context.Context, userID, provider string) (*domain.PaymentAccount, error)
 }
 
 // TransferCheckout es lo que hace falta para reservar, cobrar y confirmar pagos con Mercado Pago Split. Sin esto (o sin

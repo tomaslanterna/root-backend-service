@@ -21,6 +21,9 @@ const (
 	paymentConnectStateAAD = "payment_connect_state:" + domain.PaymentProviderMercadoPago
 	// paymentTokenRefreshMargin: el token dura 180 días; se renueva cuando le quedan menos de 7.
 	paymentTokenRefreshMargin = 7 * 24 * time.Hour
+	// paymentTokenRenewAhead: el trabajo de B9 renueva los que vencen en menos de 15 días, así el vendedor se entera
+	// con tiempo si hay que volver a conectar.
+	paymentTokenRenewAhead = 15 * 24 * time.Hour
 )
 
 // paymentConnectState viaja en el state de OAuth, cifrado y autenticado (AES-GCM): nadie lo puede leer ni armar sin la
@@ -32,10 +35,19 @@ type paymentConnectState struct {
 }
 
 type paymentAccountService struct {
-	repo     ports.PaymentAccountRepository
-	provider ports.PaymentProvider
-	sealer   ports.SecretSealer
-	now      func() time.Time
+	repo          ports.PaymentAccountRepository
+	provider      ports.PaymentProvider
+	sealer        ports.SecretSealer
+	now           func() time.Time
+	notifications ports.NotificationPublisher
+}
+
+// WithPaymentAccountNotifications avisa al vendedor cuando su cuenta queda para volver a conectar.
+func WithPaymentAccountNotifications(service ports.PaymentAccountService, publisher ports.NotificationPublisher) ports.PaymentAccountService {
+	if s, ok := service.(*paymentAccountService); ok {
+		s.notifications = publisher
+	}
+	return service
 }
 
 var _ ports.PaymentAccountService = (*paymentAccountService)(nil)
@@ -213,9 +225,27 @@ func (s *paymentAccountService) SellerAccessToken(ctx context.Context, userID st
 		return "", "", domain.ErrPaymentAccountReconnect
 	}
 
-	refreshed, err := s.repo.UpdateLocked(ctx, account.ID, func(current domain.PaymentAccount) (*domain.PaymentAccount, error) {
+	refreshed, err := s.refresh(ctx, account.ID, paymentTokenRefreshMargin)
+	if err != nil {
+		// Mercado Pago caído: si el token actual todavía sirve, se usa y se renueva en el próximo pedido.
+		if account.Usable(s.now()) {
+			log.Printf("payments: refreshing token of account %s failed, using the current one: %v", account.ID, err)
+			return s.accessToken(*account)
+		}
+		return "", "", err
+	}
+	if refreshed.Status != domain.PaymentAccountActive || !refreshed.Usable(s.now()) {
+		return "", "", domain.ErrPaymentAccountReconnect
+	}
+	return s.accessToken(*refreshed)
+}
+
+// refresh renueva el token de la cuenta si vence dentro de `margin`, con la fila bloqueada. Si Mercado Pago rechaza el
+// refresh token la deja "expired". Devuelve la cuenta como quedó.
+func (s *paymentAccountService) refresh(ctx context.Context, accountID string, margin time.Duration) (*domain.PaymentAccount, error) {
+	return s.repo.UpdateLocked(ctx, accountID, func(current domain.PaymentAccount) (*domain.PaymentAccount, error) {
 		// Otro pedido ya la renovó (o la desconectaron) mientras esperábamos el bloqueo.
-		if current.Status != domain.PaymentAccountActive || !s.needsRefresh(current) || current.RefreshTokenEnc == nil {
+		if current.Status != domain.PaymentAccountActive || !s.expiresWithin(current, margin) || current.RefreshTokenEnc == nil {
 			return nil, nil
 		}
 		refreshToken, err := s.sealer.Decrypt(*current.RefreshTokenEnc, paymentTokenAAD(current.UserID, current.Provider, "refresh_token"))
@@ -242,18 +272,6 @@ func (s *paymentAccountService) SellerAccessToken(ctx context.Context, userID st
 		}
 		return &next, nil
 	})
-	if err != nil {
-		// Mercado Pago caído: si el token actual todavía sirve, se usa y se renueva en el próximo pedido.
-		if account.Usable(s.now()) {
-			log.Printf("payments: refreshing token of account %s failed, using the current one: %v", account.ID, err)
-			return s.accessToken(*account)
-		}
-		return "", "", err
-	}
-	if refreshed.Status != domain.PaymentAccountActive || !refreshed.Usable(s.now()) {
-		return "", "", domain.ErrPaymentAccountReconnect
-	}
-	return s.accessToken(*refreshed)
 }
 
 // ReportRejectedToken: Mercado Pago rechazó un token que para nosotros servía (el vendedor quitó el permiso desde su
@@ -266,6 +284,7 @@ func (s *paymentAccountService) ReportRejectedToken(ctx context.Context, userID 
 	if err != nil {
 		return err
 	}
+	marked := false
 	_, err = s.repo.UpdateLocked(ctx, account.ID, func(current domain.PaymentAccount) (*domain.PaymentAccount, error) {
 		// Si mientras tanto la volvieron a conectar (otro token), no se toca.
 		if current.Status != domain.PaymentAccountActive || current.AccessTokenEnc != account.AccessTokenEnc {
@@ -273,13 +292,56 @@ func (s *paymentAccountService) ReportRejectedToken(ctx context.Context, userID 
 		}
 		next := current
 		next.Status = domain.PaymentAccountExpired
+		marked = true
 		return &next, nil
 	})
+	if err == nil && marked {
+		s.notifyReconnect(ctx, account.UserID)
+	}
 	return err
 }
 
 func (s *paymentAccountService) needsRefresh(account domain.PaymentAccount) bool {
-	return account.ExpiresAt != nil && !s.now().Add(paymentTokenRefreshMargin).Before(*account.ExpiresAt)
+	return s.expiresWithin(account, paymentTokenRefreshMargin)
+}
+
+func (s *paymentAccountService) expiresWithin(account domain.PaymentAccount, margin time.Duration) bool {
+	return account.ExpiresAt != nil && !s.now().Add(margin).Before(*account.ExpiresAt)
+}
+
+// RefreshExpiringTokens renueva los tokens que vencen en menos de 15 días (B9, cada hora). Si Mercado Pago rechaza el
+// refresh token, la cuenta queda "expired" y se le avisa al vendedor que la vuelva a conectar. Mercado Pago caído no
+// cambia nada: se reintenta en la próxima vuelta.
+func (s *paymentAccountService) RefreshExpiringTokens(ctx context.Context) (refreshed, expired int, err error) {
+	accounts, err := s.repo.ListExpiring(ctx, domain.PaymentProviderMercadoPago, s.now().Add(paymentTokenRenewAhead), 100)
+	if err != nil {
+		return 0, 0, err
+	}
+	for _, account := range accounts {
+		if ctx.Err() != nil {
+			return refreshed, expired, ctx.Err()
+		}
+		updated, err := s.refresh(ctx, account.ID, paymentTokenRenewAhead)
+		switch {
+		case err != nil:
+			log.Printf("payments: renewing token of account %s: %v", account.ID, err)
+		case updated.Status == domain.PaymentAccountExpired:
+			expired++
+			s.notifyReconnect(ctx, updated.UserID)
+		default:
+			refreshed++
+		}
+	}
+	return refreshed, expired, nil
+}
+
+func (s *paymentAccountService) notifyReconnect(ctx context.Context, userID string) {
+	if s.notifications == nil {
+		return
+	}
+	_ = s.notifications.Publish(ctx, domain.NotificationInput{UserID: userID, Type: "payments.reconnect", Category: domain.NotificationAccount,
+		Title: "Volvé a conectar Mercado Pago", Body: "Tu cuenta de Mercado Pago se desconectó de root. Conectala de nuevo para seguir vendiendo entradas.",
+		DedupeKey: "payments.reconnect:" + userID + ":" + s.now().UTC().Format("2006-01-02")})
 }
 
 func (s *paymentAccountService) accessToken(account domain.PaymentAccount) (string, string, error) {

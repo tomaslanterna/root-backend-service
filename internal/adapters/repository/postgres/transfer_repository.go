@@ -181,6 +181,84 @@ func (r *transferRepository) MarkTicketSent(ctx context.Context, transferID, sel
 		domain.TransferStatusTicketSent, ticketKey, autoCompleteAt, transferID, sellerID, domain.TransferStatusPaid)
 }
 
+func (r *transferRepository) queryTransfers(ctx context.Context, query string, args ...interface{}) ([]domain.Transfer, error) {
+	rows, err := r.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var transfers []domain.Transfer
+	for rows.Next() {
+		t, err := scanTransfer(rows)
+		if err != nil {
+			return nil, err
+		}
+		transfers = append(transfers, t)
+	}
+	return transfers, rows.Err()
+}
+
+// ReleaseExpiredReservations: la reserva venció y nadie pagó. Una reserva vencida ya se podía volver a reservar; esto la
+// muestra a la venta en la lista y le avisa al vendedor.
+func (r *transferRepository) ReleaseExpiredReservations(ctx context.Context, before time.Time, limit int) ([]domain.Transfer, error) {
+	return r.queryTransfers(ctx, `
+		UPDATE transfers
+		SET status = $1, buyer_id = NULL, chat_id = NULL, reserved_until = NULL, updated_at = NOW()
+		WHERE id IN (
+			SELECT id FROM transfers
+			WHERE status = $2 AND reserved_until IS NOT NULL AND reserved_until < $3
+			ORDER BY reserved_until
+			LIMIT $4
+			FOR UPDATE SKIP LOCKED)
+		AND status = $2 AND reserved_until < $3
+		RETURNING `+transferColumns,
+		domain.TransferStatusAvailable, domain.TransferStatusReserved, before, limit)
+}
+
+func (r *transferRepository) ListOverdueDeliveries(ctx context.Context, now time.Time, limit int) ([]string, error) {
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT id FROM transfers
+		WHERE status = $1 AND delivery_due_at IS NOT NULL AND delivery_due_at < $2
+		ORDER BY delivery_due_at
+		LIMIT $3`, domain.TransferStatusPaid, now, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+func (r *transferRepository) CompleteDue(ctx context.Context, now time.Time, limit int) ([]domain.Transfer, error) {
+	return r.queryTransfers(ctx, `
+		UPDATE transfers
+		SET status = $1, updated_at = NOW()
+		WHERE id IN (
+			SELECT id FROM transfers
+			WHERE status = $2 AND auto_complete_at IS NOT NULL AND auto_complete_at < $3
+			ORDER BY auto_complete_at
+			LIMIT $4
+			FOR UPDATE SKIP LOCKED)
+		AND status = $2
+		RETURNING `+transferColumns,
+		domain.TransferStatusCompleted, domain.TransferStatusTicketSent, now, limit)
+}
+
+func (r *transferRepository) ListReconcileCandidates(ctx context.Context, since time.Time, limit int) ([]domain.Transfer, error) {
+	return r.queryTransfers(ctx, `
+		SELECT `+transferColumns+` FROM transfers
+		WHERE service_fee IS NOT NULL AND updated_at >= $1
+		ORDER BY updated_at DESC
+		LIMIT $2`, since, limit)
+}
+
 // MarkPaymentPending: pago en efectivo iniciado. Ya no vence con la reserva: espera a que Mercado Pago lo apruebe o
 // lo rechace.
 func (r *transferRepository) MarkPaymentPending(ctx context.Context, transferID, buyerID string) (bool, error) {

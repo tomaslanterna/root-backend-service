@@ -110,6 +110,14 @@ func (f *fakeTransferService) RefundTransfer(context.Context, string, string, *s
 	return nil
 }
 
+func (f *fakeTransferService) ReleaseExpiredReservations(context.Context) (int, error) { return 0, nil }
+
+func (f *fakeTransferService) RefundOverdueDeliveries(context.Context) (int, error) { return 0, nil }
+
+func (f *fakeTransferService) CompleteDueTransfers(context.Context) (int, error) { return 0, nil }
+
+func (f *fakeTransferService) ReconcilePayments(context.Context) (int, error) { return 0, nil }
+
 func (f *fakeTransferService) RetryPaymentEvents(context.Context) (int, error) { return 0, nil }
 
 func transferRequest(method, target, body, userID, transferID string) *http.Request {

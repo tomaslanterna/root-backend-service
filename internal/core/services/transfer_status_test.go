@@ -53,6 +53,18 @@ func (f *statusTransferRepo) SetMarketplaceFee(context.Context, string, float64)
 
 func (f *statusTransferRepo) MarkPaid(context.Context, string, string, time.Time) (bool, error) { return false, nil }
 
+func (f *statusTransferRepo) ReleaseExpiredReservations(context.Context, time.Time, int) ([]domain.Transfer, error) {
+	return nil, nil
+}
+
+func (f *statusTransferRepo) ListOverdueDeliveries(context.Context, time.Time, int) ([]string, error) { return nil, nil }
+
+func (f *statusTransferRepo) CompleteDue(context.Context, time.Time, int) ([]domain.Transfer, error) { return nil, nil }
+
+func (f *statusTransferRepo) ListReconcileCandidates(context.Context, time.Time, int) ([]domain.Transfer, error) {
+	return nil, nil
+}
+
 func (f *statusTransferRepo) MarkTicketSent(_ context.Context, id, _ string, key *string, _ time.Time) (bool, error) {
 	return f.UpdateStatus(context.Background(), id, []domain.TransferStatus{domain.TransferStatusPaid}, domain.TransferStatusTicketSent, key)
 }
