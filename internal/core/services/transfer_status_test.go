@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"root-backend-service/internal/core/domain"
 )
@@ -13,9 +14,9 @@ type statusTransferRepo struct {
 	updates   int
 }
 
-func (f *statusTransferRepo) CreateTransfer(_ context.Context, t *domain.Transfer) error {
+func (f *statusTransferRepo) CreatePublished(_ context.Context, t *domain.Transfer, _ int) (bool, error) {
 	f.transfers[t.ID] = t
-	return nil
+	return true, nil
 }
 
 func (f *statusTransferRepo) GetTransferByID(_ context.Context, id string) (*domain.Transfer, error) {
@@ -42,7 +43,39 @@ func (f *statusTransferRepo) UpdateStatus(_ context.Context, id string, from []d
 	return false, nil
 }
 
-func (f *statusTransferRepo) UpdateStartDeal(context.Context, string, string, string) error { return nil }
+func (f *statusTransferRepo) Reserve(context.Context, string, string, string, time.Time, time.Time) (*domain.Transfer, error) {
+	return nil, nil
+}
+
+func (f *statusTransferRepo) ReleaseReservation(context.Context, string, string) (bool, error) { return false, nil }
+
+func (f *statusTransferRepo) SetMarketplaceFee(context.Context, string, float64) error { return nil }
+
+func (f *statusTransferRepo) MarkPaid(context.Context, string, string, time.Time) (bool, error) { return false, nil }
+
+func (f *statusTransferRepo) ReleaseExpiredReservations(context.Context, time.Time, int) ([]domain.Transfer, error) {
+	return nil, nil
+}
+
+func (f *statusTransferRepo) ListOverdueDeliveries(context.Context, time.Time, int) ([]string, error) { return nil, nil }
+
+func (f *statusTransferRepo) ListDeliveriesDueSoon(context.Context, time.Time, time.Time, time.Time, int) ([]domain.Transfer, error) {
+	return nil, nil
+}
+
+func (f *statusTransferRepo) CompleteDue(context.Context, time.Time, int) ([]domain.Transfer, error) { return nil, nil }
+
+func (f *statusTransferRepo) ListReconcileCandidates(context.Context, time.Time, int) ([]domain.Transfer, error) {
+	return nil, nil
+}
+
+func (f *statusTransferRepo) MarkTicketSent(_ context.Context, id, _ string, key *string, _ time.Time) (bool, error) {
+	return f.UpdateStatus(context.Background(), id, []domain.TransferStatus{domain.TransferStatusPaid}, domain.TransferStatusTicketSent, key)
+}
+
+func (f *statusTransferRepo) MarkPaymentPending(context.Context, string, string) (bool, error) { return false, nil }
+
+func (f *statusTransferRepo) ReleasePendingPayment(context.Context, string, string) (bool, error) { return false, nil }
 
 func (f *statusTransferRepo) GetTransfers(context.Context, *string, string) ([]domain.Transfer, error) {
 	out := make([]domain.Transfer, 0, len(f.transfers))
@@ -72,13 +105,15 @@ func TestUpdateTransferStatusBuyerCannotMarkPaid(t *testing.T) {
 	}
 }
 
+// Marcar la entrada como enviada por PATCH es la entrega nominal: un link cargado a mano ya no se guarda (la entrada se
+// sube con POST /deliver).
 func TestUpdateTransferStatusSellerSendsTicket(t *testing.T) {
 	repo, svc := newStatusTransferFixture(domain.TransferStatusPaid)
 	if err := svc.UpdateTransferStatus(context.Background(), "t1", "seller", domain.TransferStatusTicketSent, transferStrPtr("https://x/t.pdf")); err != nil {
 		t.Fatal(err)
 	}
 	got := repo.transfers["t1"]
-	if got.Status != domain.TransferStatusTicketSent || got.TicketFileURL == nil {
+	if got.Status != domain.TransferStatusTicketSent || got.TicketFileURL != nil {
 		t.Fatalf("unexpected transfer: %+v", got)
 	}
 }
@@ -116,23 +151,5 @@ func TestGetTransfersHidesTicketFromOthers(t *testing.T) {
 	list, _ = svc.GetTransfers(context.Background(), nil, "seller")
 	if list[0].TicketFileURL == nil {
 		t.Fatalf("seller should see own ticket url")
-	}
-}
-
-func TestCreateTransferValidates(t *testing.T) {
-	_, svc := newStatusTransferFixture(domain.TransferStatusAvailable)
-	if _, err := svc.CreateTransfer(context.Background(), "00000000-0000-0000-0000-000000000001", "seller", 0); !errors.Is(err, domain.ErrTransferInvalidInput) {
-		t.Fatalf("price 0 accepted: %v", err)
-	}
-	if _, err := svc.CreateTransfer(context.Background(), "nope", "seller", 10); !errors.Is(err, domain.ErrTransferInvalidInput) {
-		t.Fatalf("bad event id accepted: %v", err)
-	}
-}
-
-func TestStartDealRejectsSeller(t *testing.T) {
-	repo, svc := newStatusTransferFixture(domain.TransferStatusAvailable)
-	repo.transfers["t1"].BuyerID = nil
-	if err := svc.StartDeal(context.Background(), "t1", "seller"); !errors.Is(err, domain.ErrTransferInvalidInput) {
-		t.Fatalf("seller could buy own transfer: %v", err)
 	}
 }

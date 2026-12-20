@@ -19,9 +19,11 @@ import (
 // MaxPrivateURLExpiry es lo máximo que dura una URL firmada de un archivo privado (KYC).
 const MaxPrivateURLExpiry = 15 * time.Minute
 
-// IsPrivateKey indica si la key es de un archivo que nunca debe ser público (documentos y selfies de KYC).
+// IsPrivateKey indica si la key es de un archivo que nunca debe ser público: documentos y selfies de KYC, y los
+// archivos de las transferencias de entradas (comprobantes de compra y entradas).
 func IsPrivateKey(key string) bool {
-	return strings.HasPrefix(strings.TrimLeft(key, "/"), "kyc/")
+	key = strings.TrimLeft(key, "/")
+	return strings.HasPrefix(key, "kyc/") || strings.HasPrefix(key, "transfers/")
 }
 
 type S3Service interface {

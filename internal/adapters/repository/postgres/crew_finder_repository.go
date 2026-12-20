@@ -226,7 +226,7 @@ func (r *crewFinderRepository) PingTarget(ctx context.Context, crewID, actorID, 
 
 // crewFinderLocationUpsertSQL: una lectura más vieja que la guardada no la pisa (llegan fuera de orden con mala
 // señal), pero igual renueva updated_at. background es siempre el del último envío (la pantalla abierta o la app con
-// el teléfono bloqueado, migración 00015).
+// el teléfono bloqueado, migración 00017).
 const crewFinderLocationUpsertSQL = `ON CONFLICT (squad_id, user_id) DO UPDATE SET
 	latitude   = CASE WHEN crew_finder_locations.located_at IS NULL OR EXCLUDED.located_at >= crew_finder_locations.located_at THEN EXCLUDED.latitude ELSE crew_finder_locations.latitude END,
 	longitude  = CASE WHEN crew_finder_locations.located_at IS NULL OR EXCLUDED.located_at >= crew_finder_locations.located_at THEN EXCLUDED.longitude ELSE crew_finder_locations.longitude END,

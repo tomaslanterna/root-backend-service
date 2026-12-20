@@ -74,7 +74,7 @@ func TestCrewFinderPostgresIntegration(t *testing.T) {
 		gooseUp("00011_compartir_en_fiestas.sql"),
 		gooseUp("00013_compartir_en_todas_las_crews.sql"),
 		gooseUp("00014_buscar_con_el_telefono_bloqueado.sql"),
-		gooseUp("00015_gps_con_el_telefono_bloqueado.sql"),
+		gooseUp("00017_gps_con_el_telefono_bloqueado.sql"),
 	} {
 		if _, err := db.ExecContext(ctx, stmt); err != nil {
 			t.Fatalf("%s: %v", stmt, err)
@@ -363,7 +363,7 @@ func TestCrewFinderPostgresIntegration(t *testing.T) {
 	if state, err = repo.BackgroundShare(ctx, beto, nil, nil, lead, tail); err != nil || len(state.Peers) != 1 || state.Peers[0].SearchingYou {
 		t.Fatalf("after clearing searching: %+v %v", state, err)
 	}
-	// GPS con el teléfono bloqueado (00015): Beto manda su lectura desde segundo plano. La veo en la crew, como
+	// GPS con el teléfono bloqueado (00017): Beto manda su lectura desde segundo plano. La veo en la crew, como
 	// "reachable" y no como pantalla abierta.
 	betoFix := domain.CrewFinderFix{Latitude: -34.91, Longitude: -56.15, Accuracy: 15, ObservedAt: time.Now().Add(-20 * time.Second)}
 	state, err = repo.BackgroundShare(ctx, beto, &betoFix, nil, lead, tail)

@@ -70,7 +70,7 @@ func (r *crewFinderRepository) BackgroundShare(ctx context.Context, userID strin
 		return nil, fmt.Errorf("saving crew finder background: %w", err)
 	}
 	if fix != nil {
-		// La lectura de GPS con el teléfono bloqueado (00015), en las crews donde comparte en las fiestas. Marcada como
+		// La lectura de GPS con el teléfono bloqueado (00017), en las crews donde comparte en las fiestas. Marcada como
 		// de segundo plano: la crew la ve, pero no como pantalla abierta.
 		res, err := tx.ExecContext(ctx, `
 			INSERT INTO crew_finder_locations (squad_id, user_id, latitude, longitude, accuracy_m, located_at, updated_at, background)

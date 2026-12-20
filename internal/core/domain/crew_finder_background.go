@@ -9,7 +9,7 @@ import "time"
 // activado, avisa cada ~30 s que sigue ahí y manda el token UWB que generó para cada integrante. Así quien busca en la
 // pantalla abierta la encuentra con precisión aunque la otra persona tenga el teléfono bloqueado en el bolsillo.
 //
-// Desde la segunda etapa (migración 00015) también manda la última lectura de GPS: la app sigue leyendo la ubicación
+// Desde la segunda etapa (migración 00017) también manda la última lectura de GPS: la app sigue leyendo la ubicación
 // con el teléfono bloqueado solo durante esa ventana, con el permiso "Cuando se usa la app" (iOS muestra el indicador
 // azul) y nunca "Siempre". Se guarda en las mismas crews que "compartir en las fiestas", marcada como de segundo plano
 // (crew_finder_locations.background): la crew la ve en el radar, pero no cuenta como "live" (pantalla abierta), así que

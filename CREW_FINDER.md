@@ -121,7 +121,7 @@ nativa (no la página, que se congela al bloquear) avisa que sigue ahí y pasa s
   `nextPollMs` de 10 min. Anota a quien llama en `crew_finder_background` y guarda sus tokens con `background=TRUE`
   (viven `CrewFinderBackgroundWindow`, 90 s, en vez de 30 s). `peers`: integrantes de tus crews con el interruptor que
   tienen la pantalla abierta o también avisan desde segundo plano, sin bloqueos, quienes te buscan primero, máx. 8.
-  `nextPollMs`: 30 s, o 4 s mientras alguien te busca. Desde la migración 00015 también acepta la ubicación (ver
+  `nextPollMs`: 30 s, o 4 s mientras alguien te busca. Desde la migración 00017 también acepta la ubicación (ver
   "GPS con el teléfono bloqueado").
 - `PUT /v1/crews/{id}/finder` acepta `"searching": "<userId>"` (a quién localiza la pantalla; `""` = a nadie, sin el
   campo no cambia). A esa persona le llega `searchingYou` 30 s (`crew_finder_searching`).
@@ -131,7 +131,7 @@ nativa (no la página, que se congela al bloquear) avisa que sigue ahí y pasa s
   cerró a mano) para que reciba el token de quien busca.
 - "Dejar de compartir" y apagar el sí global también borran la búsqueda y el aviso de segundo plano.
 
-## GPS con el teléfono bloqueado (migración 00015, dic 2026)
+## GPS con el teléfono bloqueado (migración 00017, dic 2026)
 
 Segunda etapa, aprobada por Mathi el 18/12. Durante la misma ventana (fiesta con "voy", 2 h antes a 1 h después, y
 "compartir en las fiestas" activado) la app nativa de iOS sigue leyendo el GPS con el teléfono bloqueado: modo de
@@ -155,7 +155,7 @@ Arranca solo si la app se abre en la ventana y se corta sola al terminar.
 `domain/crew_finder.go`, `ports/crew_finder.go`, `services/crew_finder_service.go`,
 `postgres/crew_finder_repository.go`, `postgres/crew_finder_background_repository.go`, `handlers/crew_finder_handler.go`,
 migraciones `00010_buscar_a_la_crew.sql`, `00011_compartir_en_fiestas.sql`, `00013_compartir_en_todas_las_crews.sql`,
-`00014_buscar_con_el_telefono_bloqueado.sql` y `00015_gps_con_el_telefono_bloqueado.sql`.
+`00014_buscar_con_el_telefono_bloqueado.sql` y `00017_gps_con_el_telefono_bloqueado.sql`.
 Lo vencido se borra en cada `PUT` de la crew (sin job aparte).
 
 Tests: `crew_finder_service_test.go`, `crew_finder_handler_test.go` y opt-in
