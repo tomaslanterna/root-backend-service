@@ -59,6 +59,57 @@ func TestCrewFinderBackgroundSearchedFirstAndFast(t *testing.T) {
 	}
 }
 
+func TestCrewFinderBackgroundLocation(t *testing.T) {
+	now := time.Date(2026, 12, 18, 3, 0, 0, 0, time.UTC)
+	until := now.Add(4 * time.Hour)
+	repo := &crewFinderRepoFake{background: &domain.CrewFinderBackgroundState{Active: true, Until: &until, LocationSaved: true}}
+	svc := newFinderService(repo, nil, now)
+	lat, lng, accuracy := -34.9, -56.16, 12.0
+	observed := now.Add(-20 * time.Second)
+
+	state, err := svc.Background(context.Background(), finderMe, ports.CrewFinderBackgroundRequest{
+		Latitude: &lat, Longitude: &lng, Accuracy: &accuracy, ObservedAt: &observed,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repo.bgFix == nil || repo.bgFix.Latitude != lat || !repo.bgFix.ObservedAt.Equal(observed) {
+		t.Fatalf("expected the fix to reach the repository, got %+v", repo.bgFix)
+	}
+	if !state.LocationSaved {
+		t.Fatal("expected locationSaved")
+	}
+
+	// Una lectura vieja (o imprecisa) no frena el aviso: se ignora y los tokens siguen.
+	stale := now.Add(-domain.CrewFinderMaxFixAge - time.Minute)
+	state, err = svc.Background(context.Background(), finderMe, ports.CrewFinderBackgroundRequest{
+		Latitude: &lat, Longitude: &lng, Accuracy: &accuracy, ObservedAt: &stale,
+		UWB: []ports.CrewFinderUWBOffer{{UserID: finderPeer, Token: "dG9rZW4="}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repo.bgFix != nil || len(repo.bgTokens) != 1 || repo.bgCalls != 2 {
+		t.Fatalf("expected the stale fix dropped and the token kept, got fix %+v tokens %+v", repo.bgFix, repo.bgTokens)
+	}
+	imprecise := 900.0
+	if _, err := svc.Background(context.Background(), finderMe, ports.CrewFinderBackgroundRequest{
+		Latitude: &lat, Longitude: &lng, Accuracy: &imprecise,
+	}); err != nil || repo.bgFix != nil {
+		t.Fatalf("expected an imprecise fix ignored, got err %v fix %+v", err, repo.bgFix)
+	}
+
+	// Sin fiesta no se dice que se guardó.
+	repo.background = &domain.CrewFinderBackgroundState{LocationSaved: true}
+	state, err = svc.Background(context.Background(), finderMe, ports.CrewFinderBackgroundRequest{Latitude: &lat, Longitude: &lng, Accuracy: &accuracy})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.Active || state.LocationSaved {
+		t.Fatalf("expected inactive without location saved, got %+v", state)
+	}
+}
+
 func TestCrewFinderBackgroundRejectsBadTokens(t *testing.T) {
 	svc := newFinderService(&crewFinderRepoFake{}, nil, time.Now())
 	_, err := svc.Background(context.Background(), finderMe, ports.CrewFinderBackgroundRequest{

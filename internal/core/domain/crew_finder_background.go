@@ -9,8 +9,12 @@ import "time"
 // activado, avisa cada ~30 s que sigue ahí y manda el token UWB que generó para cada integrante. Así quien busca en la
 // pantalla abierta la encuentra con precisión aunque la otra persona tenga el teléfono bloqueado en el bolsillo.
 //
-// No manda ubicación (el GPS en segundo plano es otra etapa): solo dice "estoy" y pasa tokens. Mientras alguien de la
-// crew la está localizando (crew_finder_searching), el intervalo baja a ~4 s para que los tokens nuevos lleguen rápido.
+// Desde la segunda etapa (migración 00017) también manda la última lectura de GPS: la app sigue leyendo la ubicación
+// con el teléfono bloqueado solo durante esa ventana, con el permiso "Cuando se usa la app" (iOS muestra el indicador
+// azul) y nunca "Siempre". Se guarda en las mismas crews que "compartir en las fiestas", marcada como de segundo plano
+// (crew_finder_locations.background): la crew la ve en el radar, pero no cuenta como "live" (pantalla abierta), así que
+// sale como Reachable. Mientras alguien de la crew la está localizando (crew_finder_searching), el intervalo baja a
+// ~4 s para que los tokens nuevos lleguen rápido.
 const (
 	// CrewFinderBackgroundWindow: alguien que avisó desde segundo plano hace menos que esto se puede localizar
 	// ("reachable"); también es lo que vive un token mandado desde segundo plano.
@@ -45,6 +49,8 @@ type CrewFinderBackgroundState struct {
 	Active bool `json:"active"`
 	// Until: hasta cuándo sigue (fin de la fiesta + CrewFinderPartyTail). Null si no está activa.
 	Until *time.Time `json:"until"`
+	// LocationSaved: se guardó la lectura de GPS que vino en el pedido (en al menos una crew).
+	LocationSaved bool `json:"locationSaved"`
 	// NextPollMs: cada cuánto volver a avisar.
 	NextPollMs int64                      `json:"nextPollMs"`
 	Peers      []CrewFinderBackgroundPeer `json:"peers"`

@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -53,7 +54,8 @@ func (s *crewFinderService) State(ctx context.Context, crewID, userID string) (*
 	for i := range members {
 		m := &members[i]
 		m.Sharing = m.LastSeenAt != nil
-		m.Live = m.LastSeenAt != nil && now.Sub(*m.LastSeenAt) < domain.CrewFinderLiveWindow
+		// Una ubicación mandada con el teléfono bloqueado no es la pantalla abierta (ver crew_finder_background.go).
+		m.Live = m.LastSeenAt != nil && !m.SeenInBackground && now.Sub(*m.LastSeenAt) < domain.CrewFinderLiveWindow
 		// Reciprocidad: sin compartir la tuya no ves la de nadie (ni los tokens, que también dicen que está cerca, ni las
 		// claves para reconocerlo por Bluetooth).
 		if !viewer.Sharing {
@@ -266,7 +268,17 @@ func (s *crewFinderService) Background(ctx context.Context, userID string, req p
 	if err != nil {
 		return nil, err
 	}
-	state, err := s.repo.BackgroundShare(ctx, userID, tokens, domain.CrewFinderPartyLead, domain.CrewFinderPartyTail)
+	fix, err := s.finderFix(ports.CrewFinderShareRequest{Latitude: req.Latitude, Longitude: req.Longitude, Accuracy: req.Accuracy, ObservedAt: req.ObservedAt})
+	if err != nil {
+		var invalid *domain.ValidationError
+		if !errors.As(err, &invalid) {
+			return nil, err
+		}
+		// Con el teléfono bloqueado nadie ve el error: una lectura vieja o rota no frena el aviso ni los tokens UWB
+		// (la respuesta dice locationSaved false).
+		fix = nil
+	}
+	state, err := s.repo.BackgroundShare(ctx, userID, fix, tokens, domain.CrewFinderPartyLead, domain.CrewFinderPartyTail)
 	if err != nil {
 		return nil, fmt.Errorf("crew finder background: %w", err)
 	}
@@ -279,6 +291,7 @@ func (s *crewFinderService) Background(ctx context.Context, userID string, req p
 	}
 	if !state.Active {
 		state.Until = nil
+		state.LocationSaved = false
 		state.Peers = []domain.CrewFinderBackgroundPeer{}
 		state.NextPollMs = domain.CrewFinderBackgroundIdlePoll.Milliseconds()
 		return state, nil

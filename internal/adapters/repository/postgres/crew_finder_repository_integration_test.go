@@ -74,6 +74,7 @@ func TestCrewFinderPostgresIntegration(t *testing.T) {
 		gooseUp("00011_compartir_en_fiestas.sql"),
 		gooseUp("00013_compartir_en_todas_las_crews.sql"),
 		gooseUp("00014_buscar_con_el_telefono_bloqueado.sql"),
+		gooseUp("00017_gps_con_el_telefono_bloqueado.sql"),
 	} {
 		if _, err := db.ExecContext(ctx, stmt); err != nil {
 			t.Fatalf("%s: %v", stmt, err)
@@ -304,16 +305,16 @@ func TestCrewFinderPostgresIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Sin fiesta (alguien de otra crew) no se anota nada.
-	if state, err := repo.BackgroundShare(ctx, outsider, nil, lead, tail); err != nil || state.Active {
+	if state, err := repo.BackgroundShare(ctx, outsider, nil, nil, lead, tail); err != nil || state.Active {
 		t.Fatalf("outsider background: %+v %v", state, err)
 	}
 	// Beto avisa desde segundo plano con su token para mí; todavía no hay nadie más (yo no avisé).
-	state, err := repo.BackgroundShare(ctx, beto, []domain.CrewFinderToken{{ToUserID: me, Token: "YmV0by1tZQ=="}, {ToUserID: outsider, Token: "bm8="}}, lead, tail)
+	state, err := repo.BackgroundShare(ctx, beto, nil, []domain.CrewFinderToken{{ToUserID: me, Token: "YmV0by1tZQ=="}, {ToUserID: outsider, Token: "bm8="}}, lead, tail)
 	if err != nil || !state.Active || state.Until == nil || len(state.Peers) != 0 {
 		t.Fatalf("beto background: %+v %v", state, err)
 	}
 	// Yo aviso: veo a Beto con su token (Caro no: bloqueo y sin interruptor; Ana apagó el suyo).
-	state, err = repo.BackgroundShare(ctx, me, []domain.CrewFinderToken{{ToUserID: beto, Token: "bWUtYmV0bw=="}}, lead, tail)
+	state, err = repo.BackgroundShare(ctx, me, nil, []domain.CrewFinderToken{{ToUserID: beto, Token: "bWUtYmV0bw=="}}, lead, tail)
 	if err != nil || !state.Active || len(state.Peers) != 1 || state.Peers[0].UserID != beto ||
 		state.Peers[0].UWBToken == nil || *state.Peers[0].UWBToken != "YmV0by1tZQ==" || state.Peers[0].SearchingYou {
 		t.Fatalf("my background peers: %+v %v", state, err)
@@ -329,7 +330,7 @@ func TestCrewFinderPostgresIntegration(t *testing.T) {
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM crew_finder_searching WHERE searcher_id = $1 AND target_id = $2`, me, beto).Scan(&searchingRows); err != nil || searchingRows != 1 {
 		t.Fatalf("searching an outsider must keep beto (%d, %v)", searchingRows, err)
 	}
-	state, err = repo.BackgroundShare(ctx, beto, nil, lead, tail)
+	state, err = repo.BackgroundShare(ctx, beto, nil, nil, lead, tail)
 	if err != nil || len(state.Peers) != 1 || state.Peers[0].UserID != me || !state.Peers[0].SearchingYou ||
 		state.Peers[0].UWBToken == nil || *state.Peers[0].UWBToken != "bWUtYmV0bw==" {
 		t.Fatalf("beto sees me searching: %+v %v", state, err)
@@ -359,9 +360,59 @@ func TestCrewFinderPostgresIntegration(t *testing.T) {
 	if err := repo.SetSearching(ctx, crew, me, ""); err != nil {
 		t.Fatal(err)
 	}
-	if state, err = repo.BackgroundShare(ctx, beto, nil, lead, tail); err != nil || len(state.Peers) != 1 || state.Peers[0].SearchingYou {
+	if state, err = repo.BackgroundShare(ctx, beto, nil, nil, lead, tail); err != nil || len(state.Peers) != 1 || state.Peers[0].SearchingYou {
 		t.Fatalf("after clearing searching: %+v %v", state, err)
 	}
+	// GPS con el teléfono bloqueado (00017): Beto manda su lectura desde segundo plano. La veo en la crew, como
+	// "reachable" y no como pantalla abierta.
+	betoFix := domain.CrewFinderFix{Latitude: -34.91, Longitude: -56.15, Accuracy: 15, ObservedAt: time.Now().Add(-20 * time.Second)}
+	state, err = repo.BackgroundShare(ctx, beto, &betoFix, nil, lead, tail)
+	if err != nil || !state.Active || !state.LocationSaved {
+		t.Fatalf("beto background location: %+v %v", state, err)
+	}
+	located, tokenAfter = window()
+	members, _, err = repo.FinderMembers(ctx, crew, me, located, tokenAfter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	betoRow = nil
+	for i := range members {
+		if members[i].UserID == beto {
+			betoRow = &members[i]
+		}
+	}
+	if betoRow == nil || betoRow.Location == nil || betoRow.Location.Latitude != betoFix.Latitude || betoRow.LastSeenAt == nil ||
+		!betoRow.SeenInBackground || !betoRow.Reachable {
+		t.Fatalf("beto locked location on my screen: %+v", betoRow)
+	}
+	// Para mi app en segundo plano Beto no tiene la pantalla abierta.
+	state, err = repo.BackgroundShare(ctx, me, nil, nil, lead, tail)
+	if err != nil || len(state.Peers) != 1 || state.Peers[0].UserID != beto || state.Peers[0].Live || state.LocationSaved {
+		t.Fatalf("beto locked is not live for me: %+v %v", state, err)
+	}
+	// Abre la pantalla: vuelve a ser la pantalla abierta.
+	if err := repo.ShareFinder(ctx, crew, beto, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	members, _, _ = repo.FinderMembers(ctx, crew, me, located, tokenAfter)
+	for _, m := range members {
+		if m.UserID == beto && (m.SeenInBackground || m.Location == nil) {
+			t.Fatalf("beto opened the screen: %+v", m)
+		}
+	}
+	state, err = repo.BackgroundShare(ctx, me, nil, nil, lead, tail)
+	if err != nil || len(state.Peers) != 1 || !state.Peers[0].Live {
+		t.Fatalf("beto with the screen open is live: %+v %v", state, err)
+	}
+	// Alguien sin fiesta ni interruptor no guarda ubicación.
+	if state, err := repo.BackgroundShare(ctx, outsider, &betoFix, nil, lead, tail); err != nil || state.Active || state.LocationSaved {
+		t.Fatalf("outsider background location: %+v %v", state, err)
+	}
+	var outsiderRows int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM crew_finder_locations WHERE user_id = $1`, outsider).Scan(&outsiderRows); err != nil || outsiderRows != 0 {
+		t.Fatalf("outsider location rows: %d %v", outsiderRows, err)
+	}
+
 	// Apagar el sí global borra el aviso de segundo plano.
 	if err := repo.SetGlobalAutoShare(ctx, beto, false); err != nil {
 		t.Fatal(err)

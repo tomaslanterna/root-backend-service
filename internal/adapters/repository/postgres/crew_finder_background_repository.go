@@ -34,7 +34,7 @@ func (r *crewFinderRepository) SetSearching(ctx context.Context, crewID, userID,
 	return nil
 }
 
-func (r *crewFinderRepository) BackgroundShare(ctx context.Context, userID string, tokens []domain.CrewFinderToken, lead, tail time.Duration) (*domain.CrewFinderBackgroundState, error) {
+func (r *crewFinderRepository) BackgroundShare(ctx context.Context, userID string, fix *domain.CrewFinderFix, tokens []domain.CrewFinderToken, lead, tail time.Duration) (*domain.CrewFinderBackgroundState, error) {
 	state := &domain.CrewFinderBackgroundState{}
 	// La fiesta con "voy" en la ventana (viaje + fiesta + un rato después) y si comparte en alguna crew.
 	var (
@@ -69,6 +69,23 @@ func (r *crewFinderRepository) BackgroundShare(ctx context.Context, userID strin
 		ON CONFLICT (user_id) DO UPDATE SET updated_at = NOW()`, uuidArg(userID)); err != nil {
 		return nil, fmt.Errorf("saving crew finder background: %w", err)
 	}
+	if fix != nil {
+		// La lectura de GPS con el teléfono bloqueado (00017), en las crews donde comparte en las fiestas. Marcada como
+		// de segundo plano: la crew la ve, pero no como pantalla abierta.
+		res, err := tx.ExecContext(ctx, `
+			INSERT INTO crew_finder_locations (squad_id, user_id, latitude, longitude, accuracy_m, located_at, updated_at, background)
+			SELECT sm.squad_id, sm.user_id, $2, $3, $4, $5, NOW(), TRUE
+			FROM squad_members sm
+			WHERE sm.user_id = $1::uuid AND `+crewFinderAutoSQL("sm.squad_id", "sm.user_id")+`
+			`+crewFinderLocationUpsertSQL,
+			uuidArg(userID), fix.Latitude, fix.Longitude, fix.Accuracy, fix.ObservedAt.UTC())
+		if err != nil {
+			return nil, fmt.Errorf("saving crew finder background location: %w", err)
+		}
+		if n, err := res.RowsAffected(); err == nil && n > 0 {
+			state.LocationSaved = true
+		}
+	}
 	for _, token := range tokens {
 		// En cada crew que comparten y donde userID comparte en las fiestas; para otra persona no hace nada.
 		_, err := tx.ExecContext(ctx, `
@@ -87,13 +104,13 @@ func (r *crewFinderRepository) BackgroundShare(ctx context.Context, userID strin
 		return nil, err
 	}
 
-	// Con quién: integrantes de tus crews con "compartir en las fiestas" que tienen la pantalla abierta o cuya app
-	// también avisa desde segundo plano. Nunca con un bloqueo. Uno por persona (si comparten varias crews, la que tiene
+	// Con quién: integrantes de tus crews con "compartir en las fiestas" que tienen la pantalla abierta (una ubicación
+	// mandada con el teléfono bloqueado no cuenta) o cuya app también avisa desde segundo plano. Nunca con un bloqueo. Uno por persona (si comparten varias crews, la que tiene
 	// token o búsqueda primero).
 	rows, err := r.db.QueryContext(ctx, `
 		SELECT DISTINCT ON (sm.user_id)
 		       sm.user_id::text, COALESCE(NULLIF(u.name, ''), u.username, ''), sm.squad_id::text, t.token,
-		       COALESCE(l.updated_at > NOW() - $2::interval, FALSE),
+		       COALESCE(l.updated_at > NOW() - $2::interval AND NOT l.background, FALSE),
 		       EXISTS(SELECT 1 FROM crew_finder_searching s
 		              WHERE s.squad_id = sm.squad_id AND s.searcher_id = sm.user_id AND s.target_id = $1::uuid
 		                AND s.updated_at > NOW() - $4::interval) AS searching
@@ -108,7 +125,7 @@ func (r *crewFinderRepository) BackgroundShare(ctx context.Context, userID strin
 		WHERE me.user_id = $1::uuid
 		  AND `+crewFinderAutoSQL("me.squad_id", "me.user_id")+`
 		  AND NOT `+crewFinderBlockedSQL("me.user_id", "sm.user_id")+`
-		  AND (l.updated_at > NOW() - $2::interval
+		  AND ((l.updated_at > NOW() - $2::interval AND NOT l.background)
 		       OR (b.updated_at > NOW() - $3::interval AND `+crewFinderAutoSQL("sm.squad_id", "sm.user_id")+`))
 		ORDER BY sm.user_id, searching DESC, (t.token IS NULL), sm.squad_id`,
 		uuidArg(userID), pgInterval(domain.CrewFinderLiveWindow), pgInterval(domain.CrewFinderBackgroundWindow),

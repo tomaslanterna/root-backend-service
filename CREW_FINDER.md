@@ -121,7 +121,8 @@ nativa (no la página, que se congela al bloquear) avisa que sigue ahí y pasa s
   `nextPollMs` de 10 min. Anota a quien llama en `crew_finder_background` y guarda sus tokens con `background=TRUE`
   (viven `CrewFinderBackgroundWindow`, 90 s, en vez de 30 s). `peers`: integrantes de tus crews con el interruptor que
   tienen la pantalla abierta o también avisan desde segundo plano, sin bloqueos, quienes te buscan primero, máx. 8.
-  `nextPollMs`: 30 s, o 4 s mientras alguien te busca. No manda ubicación (el GPS en segundo plano es otra etapa).
+  `nextPollMs`: 30 s, o 4 s mientras alguien te busca. Desde la migración 00017 también acepta la ubicación (ver
+  "GPS con el teléfono bloqueado").
 - `PUT /v1/crews/{id}/finder` acepta `"searching": "<userId>"` (a quién localiza la pantalla; `""` = a nadie, sin el
   campo no cambia). A esa persona le llega `searchingYou` 30 s (`crew_finder_searching`).
 - Los integrantes del estado suman `reachable` (no tiene la pantalla abierta pero su app avisó desde segundo plano hace
@@ -130,10 +131,31 @@ nativa (no la página, que se congela al bloquear) avisa que sigue ahí y pasa s
   cerró a mano) para que reciba el token de quien busca.
 - "Dejar de compartir" y apagar el sí global también borran la búsqueda y el aviso de segundo plano.
 
+## GPS con el teléfono bloqueado (migración 00017, dic 2026)
+
+Segunda etapa, aprobada por Mathi el 18/12. Durante la misma ventana (fiesta con "voy", 2 h antes a 1 h después, y
+"compartir en las fiestas" activado) la app nativa de iOS sigue leyendo el GPS con el teléfono bloqueado: modo de
+segundo plano `location` con el permiso **"Cuando se usa la app"** (iOS muestra el indicador azul), nunca "Siempre".
+Arranca solo si la app se abre en la ventana y se corta sola al terminar.
+
+- `POST /v1/finder/background` acepta `"lat","lng","accuracy","observedAt"` (opcionales, van juntos, mismas reglas que
+  el `PUT`). La app los manda solo con el teléfono bloqueado o en segundo plano; con la app abierta la ubicación sigue
+  yendo por `POST /v1/finder/auto-share` y el `PUT` de la pantalla.
+- Se guarda en `crew_finder_locations` de cada crew donde comparte en las fiestas, con `background = TRUE`. El `PUT` y
+  `auto-share` la vuelven a `FALSE` (siempre manda el último envío).
+- La crew la ve en el radar como cualquier ubicación compartida, pero la persona **no** sale `live` (no tiene la
+  pantalla abierta): sale `reachable`, y para las apps en segundo plano tampoco es `live` (no arman sesiones UWB entre
+  dos teléfonos bloqueados). Lo mismo dura 30 min visible.
+- Una lectura vieja (> 10 min), imprecisa (> 250 m) o incompleta no frena el aviso: se ignora y la respuesta trae
+  `"locationSaved": false` (`true` si se guardó en al menos una crew).
+- Apagar el interruptor o "Dejar de compartir" la borra como siempre; con `active:false` la app deja de leer el GPS.
+
 ## Código
 
 `domain/crew_finder.go`, `ports/crew_finder.go`, `services/crew_finder_service.go`,
-`postgres/crew_finder_repository.go`, `handlers/crew_finder_handler.go`, migraciones `00010_buscar_a_la_crew.sql` y `00011_compartir_en_fiestas.sql`.
+`postgres/crew_finder_repository.go`, `postgres/crew_finder_background_repository.go`, `handlers/crew_finder_handler.go`,
+migraciones `00010_buscar_a_la_crew.sql`, `00011_compartir_en_fiestas.sql`, `00013_compartir_en_todas_las_crews.sql`,
+`00014_buscar_con_el_telefono_bloqueado.sql` y `00017_gps_con_el_telefono_bloqueado.sql`.
 Lo vencido se borra en cada `PUT` de la crew (sin job aparte).
 
 Tests: `crew_finder_service_test.go`, `crew_finder_handler_test.go` y opt-in

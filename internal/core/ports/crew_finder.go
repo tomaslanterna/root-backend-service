@@ -37,8 +37,9 @@ type CrewFinderRepository interface {
 	SetSearching(ctx context.Context, crewID, userID, targetID string) error
 	// BackgroundShare: la app de userID sigue viva (por ejemplo con el teléfono bloqueado). Si tiene una fiesta con
 	// "voy" entre lead antes del inicio y tail después del fin y alguna crew con "compartir en las fiestas", lo anota,
-	// guarda sus tokens UWB y devuelve con quién puede armar sesiones. Si no, Active false y no guarda nada.
-	BackgroundShare(ctx context.Context, userID string, tokens []domain.CrewFinderToken, lead, tail time.Duration) (*domain.CrewFinderBackgroundState, error)
+	// guarda sus tokens UWB y la lectura de GPS (si fix != nil, marcada como de segundo plano en esas crews) y devuelve
+	// con quién puede armar sesiones. Si no, Active false y no guarda nada.
+	BackgroundShare(ctx context.Context, userID string, fix *domain.CrewFinderFix, tokens []domain.CrewFinderToken, lead, tail time.Duration) (*domain.CrewFinderBackgroundState, error)
 	// PingTarget devuelve el nombre de actorID si actorID y targetID son de la crew y no hay bloqueo entre ellos.
 	// domain.ErrCrewFinderNotMember si actorID no es parte; domain.ErrCrewFinderPeer si targetID no está disponible.
 	PingTarget(ctx context.Context, crewID, actorID, targetID string) (actorName string, err error)
@@ -64,9 +65,14 @@ type CrewFinderService interface {
 	Background(ctx context.Context, userID string, req CrewFinderBackgroundRequest) (*domain.CrewFinderBackgroundState, error)
 }
 
-// CrewFinderBackgroundRequest es el body de POST /v1/finder/background.
+// CrewFinderBackgroundRequest es el body de POST /v1/finder/background. lat/lng/accuracy/observedAt son opcionales
+// (van juntos, como en CrewFinderShareRequest): la última lectura de GPS de la app con el teléfono bloqueado.
 type CrewFinderBackgroundRequest struct {
-	UWB []CrewFinderUWBOffer `json:"uwb"`
+	Latitude   *float64             `json:"lat"`
+	Longitude  *float64             `json:"lng"`
+	Accuracy   *float64             `json:"accuracy"`
+	ObservedAt *time.Time           `json:"observedAt"`
+	UWB        []CrewFinderUWBOffer `json:"uwb"`
 }
 
 // CrewFinderShareRequest es el body de PUT /v1/crews/{id}/finder. Sin lat/lng/accuracy solo renueva los tokens
