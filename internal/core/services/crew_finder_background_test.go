@@ -149,3 +149,69 @@ func TestCrewFinderShareSavesSearching(t *testing.T) {
 		t.Fatal("expected an error searching yourself")
 	}
 }
+
+func TestCrewFinderBackgroundNearbyKeysOnlyWhenAsked(t *testing.T) {
+	now := time.Date(2026, 12, 20, 3, 0, 0, 0, time.UTC)
+	until := now.Add(4 * time.Hour)
+	repo := &crewFinderRepoFake{
+		background:  &domain.CrewFinderBackgroundState{Active: true, Until: &until},
+		nearbyPeers: []string{finderPeer, finderOther},
+	}
+	svc := newFinderService(repo, nil, now)
+
+	state, err := svc.Background(context.Background(), finderMe, ports.CrewFinderBackgroundRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.Nearby != nil || repo.nearbyCalls != 0 {
+		t.Fatalf("keys only when the app asks for them: %+v (%d calls)", state.Nearby, repo.nearbyCalls)
+	}
+
+	state, err = svc.Background(context.Background(), finderMe, ports.CrewFinderBackgroundRequest{Nearby: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.Nearby == nil || repo.nearbyLimit != domain.CrewFinderNearbyMaxPeers {
+		t.Fatalf("expected keys with the peer limit, got %+v (limit %d)", state.Nearby, repo.nearbyLimit)
+	}
+	mine := domain.CrewFinderNearbyKeys([]byte("test-secret"), finderMe, now)
+	if len(state.Nearby.Keys) != 2 || state.Nearby.Keys[0] != mine[0] || state.Nearby.Keys[1] != mine[1] {
+		t.Fatalf("your keys for today and tomorrow: %+v", state.Nearby.Keys)
+	}
+	if len(state.Nearby.Peers) != 2 || state.Nearby.Peers[0].UserID != finderPeer {
+		t.Fatalf("expected both peers, got %+v", state.Nearby.Peers)
+	}
+	peerKeys := domain.CrewFinderNearbyKeys([]byte("test-secret"), finderPeer, now)
+	if got := state.Nearby.Peers[0].Keys; len(got) != 2 || got[0] != peerKeys[0] {
+		t.Fatalf("the peer's keys: %+v", got)
+	}
+
+	// Sin secreto no hay Bluetooth directo, y sin fiesta tampoco (ni se consulta).
+	svc.nearbySecret = nil
+	if state, err = svc.Background(context.Background(), finderMe, ports.CrewFinderBackgroundRequest{Nearby: true}); err != nil || state.Nearby != nil {
+		t.Fatalf("without a secret there are no keys: %+v %v", state, err)
+	}
+	svc.nearbySecret = []byte("test-secret")
+	repo.background = nil
+	calls := repo.nearbyCalls
+	if state, err = svc.Background(context.Background(), finderMe, ports.CrewFinderBackgroundRequest{Nearby: true}); err != nil || state.Nearby != nil || repo.nearbyCalls != calls {
+		t.Fatalf("outside a party there are no keys: %+v %v", state, err)
+	}
+}
+
+func TestCrewFinderNearbyKeysForAutoShareMembers(t *testing.T) {
+	now := time.Date(2026, 12, 20, 3, 0, 0, 0, time.UTC)
+	repo := &crewFinderRepoFake{viewerSharing: true, members: []domain.CrewFinderMember{{UserID: finderPeer, AutoShare: true}, {UserID: finderOther}}}
+	svc := newFinderService(repo, nil, now)
+
+	state, err := svc.State(context.Background(), finderCrew, finderMe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(state.Members[0].NearbyKeys) != 2 {
+		t.Fatalf("someone with \"share at parties\" can be recognised by Bluetooth: %+v", state.Members[0])
+	}
+	if state.Members[1].NearbyKeys != nil {
+		t.Fatal("someone who neither shares nor has the switch has no keys")
+	}
+}

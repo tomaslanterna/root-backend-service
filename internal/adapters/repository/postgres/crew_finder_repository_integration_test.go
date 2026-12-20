@@ -404,6 +404,17 @@ func TestCrewFinderPostgresIntegration(t *testing.T) {
 	if err != nil || len(state.Peers) != 1 || !state.Peers[0].Live {
 		t.Fatalf("beto with the screen open is live: %+v %v", state, err)
 	}
+	// Claves del Bluetooth directo (tercera etapa): reconozco a Beto; Caro no (bloqueo) y Ana tampoco (lo apagó y ya
+	// no comparte). Fuera de la crew, nadie.
+	if ids, err := repo.NearbyPeers(ctx, me, domain.CrewFinderNearbyMaxPeers); err != nil || len(ids) != 1 || ids[0] != beto {
+		t.Fatalf("my nearby peers: %v %v", ids, err)
+	}
+	if ids, err := repo.NearbyPeers(ctx, beto, domain.CrewFinderNearbyMaxPeers); err != nil || len(ids) != 1 || ids[0] != me {
+		t.Fatalf("beto nearby peers: %v %v", ids, err)
+	}
+	if ids, err := repo.NearbyPeers(ctx, outsider, domain.CrewFinderNearbyMaxPeers); err != nil || len(ids) != 0 {
+		t.Fatalf("outsider nearby peers: %v %v", ids, err)
+	}
 	// Alguien sin fiesta ni interruptor no guarda ubicación.
 	if state, err := repo.BackgroundShare(ctx, outsider, &betoFix, nil, lead, tail); err != nil || state.Active || state.LocationSaved {
 		t.Fatalf("outsider background location: %+v %v", state, err)

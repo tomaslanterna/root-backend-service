@@ -153,3 +153,37 @@ func (r *crewFinderRepository) BackgroundShare(ctx context.Context, userID strin
 	}
 	return state, nil
 }
+
+// NearbyPeers: ver ports.CrewFinderRepository. Las claves del Bluetooth directo para el teléfono bloqueado (tercera
+// etapa): quien te puede buscar tiene que poder ser reconocido aunque en la fiesta no haya datos.
+func (r *crewFinderRepository) NearbyPeers(ctx context.Context, userID string, limit int) ([]string, error) {
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT DISTINCT sm.user_id::text
+		FROM squad_members me
+		JOIN squad_members sm ON sm.squad_id = me.squad_id AND sm.user_id <> me.user_id
+		WHERE me.user_id = $1::uuid
+		  AND `+crewFinderAutoSQL("me.squad_id", "me.user_id")+`
+		  AND NOT `+crewFinderBlockedSQL("me.user_id", "sm.user_id")+`
+		  AND (`+crewFinderAutoSQL("sm.squad_id", "sm.user_id")+`
+		       OR EXISTS(SELECT 1 FROM crew_finder_locations l
+		                 WHERE l.squad_id = sm.squad_id AND l.user_id = sm.user_id AND l.updated_at > NOW() - $2::interval))
+		ORDER BY 1
+		LIMIT $3`,
+		uuidArg(userID), pgInterval(domain.CrewFinderLocationTTL), limit)
+	if err != nil {
+		return nil, fmt.Errorf("listing crew finder nearby peers: %w", err)
+	}
+	defer rows.Close()
+	ids := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scanning crew finder nearby peer: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("listing crew finder nearby peers: %w", err)
+	}
+	return ids, nil
+}

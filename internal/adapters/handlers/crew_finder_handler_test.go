@@ -42,6 +42,10 @@ func (s *crewFinderRepoStub) BackgroundShare(context.Context, string, *domain.Cr
 	return &domain.CrewFinderBackgroundState{}, nil
 }
 
+func (s *crewFinderRepoStub) NearbyPeers(context.Context, string, int) ([]string, error) {
+	return nil, nil
+}
+
 func (s *crewFinderRepoStub) member(id string) bool { return id == finderUserID || id == finderPeerID }
 
 func (s *crewFinderRepoStub) FinderMembers(_ context.Context, crewID, viewerID string, _, _ time.Time) ([]domain.CrewFinderMember, domain.CrewFinderViewer, error) {

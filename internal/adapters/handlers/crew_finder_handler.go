@@ -200,8 +200,9 @@ func (h *CrewFinderHandler) SetGlobalAutoShare(w http.ResponseWriter, r *http.Re
 	respondWithJSON(w, http.StatusOK, map[string]bool{"enabled": enabled})
 }
 
-// Background: POST /v1/finder/background {"uwb":[{"userId","token"}]} → CrewFinderBackgroundState. Lo llama la app
-// nativa de iOS durante una fiesta, también con el teléfono bloqueado (ver domain/crew_finder_background.go).
+// Background: POST /v1/finder/background {"uwb":[{"userId","token"}], "lat"?, "lng"?, "accuracy"?, "observedAt"?,
+// "nearby"?} → CrewFinderBackgroundState. Lo llama la app nativa de iOS durante una fiesta, también con el teléfono
+// bloqueado (ver domain/crew_finder_background.go). Con "nearby": true trae las claves del Bluetooth directo.
 func (h *CrewFinderHandler) Background(w http.ResponseWriter, r *http.Request) {
 	userID, ok := apiUser(w, r)
 	if !ok {
