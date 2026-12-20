@@ -203,6 +203,10 @@ func NewRouter(cfg RouterConfig) http.Handler {
 		r.With(OptionalAuthMiddleware).Get("/events", cfg.EventHandler.GetEvents)
 		// Sesión opcional: con sesión, los destacados vienen ordenados según los intereses musicales.
 		r.With(OptionalAuthMiddleware).Get("/events/featured", cfg.EventHandler.GetFeaturedEvents)
+		// "No me interesa": ocultar un evento de la home en todos los dispositivos (y bajar los parecidos en destacados).
+		r.With(AuthMiddleware).Get("/events/dismissed", cfg.EventHandler.ListDismissedEvents)
+		r.With(AuthMiddleware, visible).Post("/events/{id}/dismiss", cfg.EventHandler.DismissEvent)
+		r.With(AuthMiddleware, visible).Delete("/events/{id}/dismiss", cfg.EventHandler.UndoDismissEvent)
 		// Opciones del filtro de ubicación de un país (zonas con eventos próximos).
 		r.Get("/events/filters", cfg.EventHandler.GetEventFilters)
 		r.With(AuthMiddleware).Get("/events/live-status", cfg.EventHandler.GetLiveEventStatus)

@@ -445,6 +445,7 @@ func main() {
 	communityHandler := handlers.NewCommunityHandler(communityService).WithStorage(s3Service)
 	postHandler := handlers.NewPostHandler(postService, s3Service)
 	eventHandler := handlers.NewEventHandler(eventService, s3Service, userRepo)
+	eventHandler.UseDismissals(postgres.NewEventDismissalRepository(db))
 	eventHandler.SetTempCrewService(tempCrewService)
 	eventHandler.SetEventRRPPService(coreServices.NewEventRRPPService(eventRRPPRepo))
 	searchHandler := handlers.NewSearchHandler(searchService, s3Service)

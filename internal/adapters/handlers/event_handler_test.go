@@ -34,13 +34,14 @@ type eventServiceStub struct {
 	clearErr         error
 	featuredCountry  string
 	zonesCountry     string
+	featured         []domain.Event
 	zonesErr         error
 }
 
 func (s *eventServiceStub) GetFeaturedEvents(_ context.Context, country string) ([]domain.Event, error) {
 	s.featuredCountry = country
 	s.serviceCalls++
-	return nil, nil
+	return s.featured, nil
 }
 
 func (s *eventServiceStub) GetEventZones(_ context.Context, country string) ([]domain.EventZone, error) {
