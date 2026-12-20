@@ -38,6 +38,15 @@ type crewFinderRepoFake struct {
 	bgTokens      []domain.CrewFinderToken
 	bgFix         *domain.CrewFinderFix
 	bgCalls       int
+	nearbyPeers   []string
+	nearbyLimit   int
+	nearbyCalls   int
+}
+
+func (f *crewFinderRepoFake) NearbyPeers(_ context.Context, _ string, limit int) ([]string, error) {
+	f.nearbyCalls++
+	f.nearbyLimit = limit
+	return append([]string(nil), f.nearbyPeers...), nil
 }
 
 func (f *crewFinderRepoFake) SetSearching(_ context.Context, _, _ string, targetID string) error {

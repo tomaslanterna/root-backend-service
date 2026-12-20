@@ -51,8 +51,8 @@ Respuesta (también de `GET`):
 ```
 
 `live` = mandó algo hace menos de un minuto (tiene la pantalla abierta). Primero quienes comparten, del más reciente.
-`nearby` (tus claves) y `nearbyKeys` (las de cada integrante que comparte) vienen solo si vos compartís: ver
-"Bluetooth directo".
+`nearby` (tus claves) y `nearbyKeys` (las de cada integrante que comparte o tiene "compartir en las fiestas") vienen
+solo si vos compartís: ver "Bluetooth directo".
 
 ### `DELETE /v1/crews/{id}/finder` → 204
 
@@ -97,9 +97,11 @@ backend solo da las claves; no ve nada de lo que pasa por Bluetooth.
   guardan. El secreto es `CREW_FINDER_NEARBY_SECRET` o, si no está, uno derivado de `JWT_SECRET`
   (`domain.CrewFinderNearbySecret`). Cambiar cualquiera de los dos cambia todas las claves (no rompe nada: la app
   las recibe en cada `PUT`).
-- **Quién recibe qué:** las mismas reglas que los tokens. Tus claves y las de cada integrante que comparte, solo si
-  vos compartís; nunca con un bloqueo.
-- **Protocolo (`RootFinder.swift`, app):** servicio `D2B12E02-D90E-427E-8A76-99D3916C4245`, solo con la app abierta.
+- **Quién recibe qué:** las mismas reglas que los tokens. Tus claves y las de cada integrante que comparte o activó
+  "compartir en las fiestas" en esa crew (desde la tercera etapa: así se lo reconoce aunque tenga el teléfono
+  bloqueado y en la fiesta no haya datos para pedir el estado otra vez), solo si vos compartís; nunca con un bloqueo.
+- **Protocolo (`RootFinder.swift`, app):** servicio `D2B12E02-D90E-427E-8A76-99D3916C4245`, con la pantalla abierta y,
+  desde la tercera etapa, también con el teléfono bloqueado (ver "Bluetooth directo con el teléfono bloqueado").
   - Etiqueta: `HMAC-SHA256(clave del día, "root-hello" || ventana)` (16 bytes), ventana = segundos Unix / 300 en 8
     bytes big endian. Cambia cada 5 min y sin la clave no dice de quién es.
   - Característica `A28071C6-ED83-4DA6-9BE8-862DB12912EB` (lectura): `0x01 || etiqueta`.
@@ -109,6 +111,12 @@ backend solo da las claves; no ve nada de lo que pasa por Bluetooth.
   - Quien recibe reconoce la etiqueta con las claves de la crew (ventana actual ± 1), verifica la mac y le pasa el
     token a la página como si hubiera llegado del backend. Alguien de afuera de la crew no puede mandar un token
     válido ni saber quién es quién.
+  - Respuesta (tercera etapa, dic 2026): característica `3F6FEBCA-38FB-450A-8E9B-9F2351DC7EE6` (notificación). Quien
+    escribe se suscribe; cuando su token es válido, quien lo recibe le notifica el suyo con el mismo formato
+    (`0x01 || su etiqueta || mac || token`, firmado para la etiqueta de quien escribió), en partes con el mismo byte
+    de inicio/fin. Así alcanza con que uno encuentre al otro: quien busca con la pantalla abierta encuentra al que tiene
+    el teléfono bloqueado y los dos tokens viajan en esa conexión. Los builds anteriores no la tienen y siguen solo con
+    la escritura.
 
 ## Con el teléfono bloqueado (migración 00014, dic 2026)
 
@@ -130,6 +138,22 @@ nativa (no la página, que se congela al bloquear) avisa que sigue ahí y pasa s
 - El push `crew.finder_ping` va con `content-available: 1`: además del aviso, despierta la app unos segundos (si no se
   cerró a mano) para que reciba el token de quien busca.
 - "Dejar de compartir" y apagar el sí global también borran la búsqueda y el aviso de segundo plano.
+
+## Bluetooth directo con el teléfono bloqueado (tercera etapa, dic 2026, sin migración)
+
+Pedido por Mathi el 20/12. En la misma ventana (fiesta con "voy" y "compartir en las fiestas") la app de iOS sigue
+anunciándose y buscando a la crew por Bluetooth con el teléfono bloqueado (modos `bluetooth-central` y
+`bluetooth-peripheral`): quien busca con la pantalla abierta se conecta, le escribe su token y recibe el del otro en
+la misma conexión (ver "Respuesta" en "Bluetooth directo"), sin esperar el aviso de 30 s ni el push, y también sin
+datos.
+
+- `POST /v1/finder/background` acepta `"nearby": true` (la app no tiene claves o son de hace más de ~10 min) y, si está
+  `active`, responde además `"nearby": {"keys": [{"day","key"}], "peers": [{"userId", "keys": [{"day","key"}]}]}`: tus
+  claves de hoy y mañana UTC y las de quienes te pueden buscar (integrantes de las crews donde tenés el interruptor que
+  también lo tienen en esa crew o comparten su ubicación ahora, sin bloqueos, máx. 64, `NearbyPeers`). Sin el campo,
+  sin `active` o sin secreto no viene. La consulta extra corre solo cuando se pide.
+- La app las guarda (por cuenta, hasta `until`) y prende el Bluetooth en segundo plano con ellas; al volver
+  `active:false`, al cerrar sesión o al terminar la ventana las borra y lo apaga.
 
 ## GPS con el teléfono bloqueado (migración 00017, dic 2026)
 

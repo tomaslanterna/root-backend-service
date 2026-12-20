@@ -15,6 +15,10 @@ import "time"
 // (crew_finder_locations.background): la crew la ve en el radar, pero no cuenta como "live" (pantalla abierta), así que
 // sale como Reachable. Mientras alguien de la crew la está localizando (crew_finder_searching), el intervalo baja a
 // ~4 s para que los tokens nuevos lleguen rápido.
+//
+// Desde la tercera etapa (sin migración) el aviso también puede traer las claves del Bluetooth directo
+// (CrewFinderBackgroundNearby): con el teléfono bloqueado la app sigue anunciándose y buscando a la crew por Bluetooth y
+// se pasan los tokens UWB sin servidor, también sin datos en la fiesta.
 const (
 	// CrewFinderBackgroundWindow: alguien que avisó desde segundo plano hace menos que esto se puede localizar
 	// ("reachable"); también es lo que vive un token mandado desde segundo plano.
@@ -27,7 +31,25 @@ const (
 	CrewFinderBackgroundIdlePoll = 10 * time.Minute
 	// CrewFinderBackgroundMaxPeers: con cuántas personas arma sesiones UWB un teléfono (las que buscan primero).
 	CrewFinderBackgroundMaxPeers = 8
+	// CrewFinderNearbyMaxPeers: de cuántas personas de tus crews van las claves del Bluetooth directo en el aviso.
+	CrewFinderNearbyMaxPeers = 64
 )
+
+// CrewFinderBackgroundNearby: las claves del Bluetooth directo para el teléfono bloqueado (tercera etapa, dic 2026).
+// Van solo si la app las pide ("nearby": true, como mucho cada ~10 min) y solo con Active: la app las guarda y sigue
+// pasándose tokens UWB por Bluetooth con la crew aunque en la fiesta no haya datos. Peers son quienes te pueden
+// buscar: integrantes de tus crews con "compartir en las fiestas" que tienen activado lo mismo en esa crew o comparten
+// su ubicación ahora, nunca con un bloqueo.
+type CrewFinderBackgroundNearby struct {
+	Keys  []CrewFinderNearbyKey      `json:"keys"`
+	Peers []CrewFinderNearbyPeerKeys `json:"peers"`
+}
+
+// CrewFinderNearbyPeerKeys: con qué claves se identifica una persona de tus crews por Bluetooth.
+type CrewFinderNearbyPeerKeys struct {
+	UserID string                `json:"userId"`
+	Keys   []CrewFinderNearbyKey `json:"keys"`
+}
 
 // CrewFinderBackgroundPeer: alguien de tus crews con "compartir en las fiestas" que se puede localizar ahora.
 type CrewFinderBackgroundPeer struct {
@@ -54,5 +76,7 @@ type CrewFinderBackgroundState struct {
 	// NextPollMs: cada cuánto volver a avisar.
 	NextPollMs int64                      `json:"nextPollMs"`
 	Peers      []CrewFinderBackgroundPeer `json:"peers"`
-	ServerAt   time.Time                  `json:"serverTime"`
+	// Nearby: las claves del Bluetooth directo, solo si se pidieron (ver CrewFinderBackgroundNearby).
+	Nearby   *CrewFinderBackgroundNearby `json:"nearby,omitempty"`
+	ServerAt time.Time                   `json:"serverTime"`
 }

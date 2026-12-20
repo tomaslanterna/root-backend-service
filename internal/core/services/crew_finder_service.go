@@ -63,7 +63,9 @@ func (s *crewFinderService) State(ctx context.Context, crewID, userID string) (*
 			m.UWBToken = nil
 			continue
 		}
-		if m.Sharing {
+		// También quien activó "compartir en las fiestas" sin compartir ahora: con el teléfono bloqueado se lo puede
+		// reconocer por Bluetooth aunque en la fiesta no haya datos para pedir el estado de nuevo.
+		if m.Sharing || m.AutoShare {
 			m.NearbyKeys = domain.CrewFinderNearbyKeys(s.nearbySecret, m.UserID, now)
 		}
 	}
@@ -314,5 +316,30 @@ func (s *crewFinderService) Background(ctx context.Context, userID string, req p
 			break
 		}
 	}
+	if req.Nearby {
+		nearby, err := s.backgroundNearby(ctx, userID)
+		if err != nil {
+			return nil, err
+		}
+		state.Nearby = nearby
+	}
 	return state, nil
+}
+
+// backgroundNearby: tus claves del Bluetooth directo y las de quienes te pueden buscar (nil sin secreto).
+func (s *crewFinderService) backgroundNearby(ctx context.Context, userID string) (*domain.CrewFinderBackgroundNearby, error) {
+	now := s.now()
+	keys := domain.CrewFinderNearbyKeys(s.nearbySecret, userID, now)
+	if keys == nil {
+		return nil, nil
+	}
+	ids, err := s.repo.NearbyPeers(ctx, userID, domain.CrewFinderNearbyMaxPeers)
+	if err != nil {
+		return nil, fmt.Errorf("crew finder nearby peers: %w", err)
+	}
+	nearby := &domain.CrewFinderBackgroundNearby{Keys: keys, Peers: make([]domain.CrewFinderNearbyPeerKeys, 0, len(ids))}
+	for _, id := range ids {
+		nearby.Peers = append(nearby.Peers, domain.CrewFinderNearbyPeerKeys{UserID: id, Keys: domain.CrewFinderNearbyKeys(s.nearbySecret, id, now)})
+	}
+	return nearby, nil
 }

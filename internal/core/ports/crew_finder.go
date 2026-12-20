@@ -40,6 +40,10 @@ type CrewFinderRepository interface {
 	// guarda sus tokens UWB y la lectura de GPS (si fix != nil, marcada como de segundo plano en esas crews) y devuelve
 	// con quién puede armar sesiones. Si no, Active false y no guarda nada.
 	BackgroundShare(ctx context.Context, userID string, fix *domain.CrewFinderFix, tokens []domain.CrewFinderToken, lead, tail time.Duration) (*domain.CrewFinderBackgroundState, error)
+	// NearbyPeers: quiénes de las crews de userID lo pueden buscar por Bluetooth (como mucho limit, ordenados por id):
+	// integrantes de las crews donde userID tiene "compartir en las fiestas" que también lo tienen en esa crew o
+	// comparten su ubicación ahora. Nunca con un bloqueo en cualquier sentido.
+	NearbyPeers(ctx context.Context, userID string, limit int) ([]string, error)
 	// PingTarget devuelve el nombre de actorID si actorID y targetID son de la crew y no hay bloqueo entre ellos.
 	// domain.ErrCrewFinderNotMember si actorID no es parte; domain.ErrCrewFinderPeer si targetID no está disponible.
 	PingTarget(ctx context.Context, crewID, actorID, targetID string) (actorName string, err error)
@@ -73,6 +77,8 @@ type CrewFinderBackgroundRequest struct {
 	Accuracy   *float64             `json:"accuracy"`
 	ObservedAt *time.Time           `json:"observedAt"`
 	UWB        []CrewFinderUWBOffer `json:"uwb"`
+	// Nearby: la app quiere las claves del Bluetooth directo (no las tiene o son de hace más de ~10 min).
+	Nearby bool `json:"nearby"`
 }
 
 // CrewFinderShareRequest es el body de PUT /v1/crews/{id}/finder. Sin lat/lng/accuracy solo renueva los tokens
