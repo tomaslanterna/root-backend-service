@@ -20,6 +20,7 @@ espera y después no encuentra nada pendiente.
 | 12 | `sql/00012_links_de_rrpp.sql` | Links de RRPP: `rrpp_event_referrals` (qué RRPP trajo cada "voy"; gana el primero) y `rrpp_signup_referrals` (qué RRPP trajo cada cuenta nueva). |
 | 15 | `sql/00015_transferencias_mercado_pago.sql` | Reventa con Mercado Pago Split: estados y columnas nuevas en `transfers` (moneda, precio original, cargos, plazos), `payment_accounts` (cuenta de Mercado Pago de cada vendedor, tokens cifrados), `payments`, `refunds`, `payment_webhook_events` y `transfer_disputes`. Solo agrega. |
 | 16 | `sql/00016_tope_por_comprobante.sql` | Tope por comprobante en `transfers`: `proof_order_key` (la compra del comprobante) y `proof_quantity` (entradas de la tanda), con el índice `transfers_proof_order_idx`. Solo agrega. |
+| 19 | `sql/00019_link_de_entradas_por_rrpp.sql` | Link de entradas por RRPP: `event_rrpps.ticket_url` (nullable, solo `https://` y hasta 2048 caracteres, con un CHECK `NOT VALID`). Solo agrega. |
 
 Las tablas base (`users`, `events`, `squads`, `chats`, `messages`, `posts`, `communities`, …) se crearon
 a mano antes de que el esquema viviera en el código, así que el baseline asume que existen. Para poder

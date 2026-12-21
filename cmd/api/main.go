@@ -447,7 +447,8 @@ func main() {
 	eventHandler := handlers.NewEventHandler(eventService, s3Service, userRepo)
 	eventHandler.UseDismissals(postgres.NewEventDismissalRepository(db))
 	eventHandler.SetTempCrewService(tempCrewService)
-	eventHandler.SetEventRRPPService(coreServices.NewEventRRPPService(eventRRPPRepo))
+	eventRRPPService := coreServices.NewEventRRPPService(eventRRPPRepo)
+	eventHandler.SetEventRRPPService(eventRRPPService)
 	searchHandler := handlers.NewSearchHandler(searchService, s3Service)
 	kycHandler := handlers.NewKycHandler(s3Service, kycProvider, kycRepo, userRepo, notificationService)
 
@@ -558,6 +559,8 @@ func main() {
 		CrewFinderHandler: handlers.NewCrewFinderHandler(coreServices.NewCrewFinderService(postgres.NewCrewFinderRepository(db), notificationService, domain.CrewFinderNearbySecret(os.Getenv("CREW_FINDER_NEARBY_SECRET"), os.Getenv("JWT_SECRET"))), s3Service),
 		// Links de RRPP (?rp=): quién trajo cada "voy" y cada cuenta, panel del RRPP y ranking por evento (migración 00012).
 		RRPPReferralHandler: handlers.NewRRPPReferralHandler(coreServices.NewRRPPReferralService(postgres.NewRRPPReferralRepository(db)), s3Service),
+		// Link de entradas de cada RRPP oficial por evento, desde Ajustes de la app (migración 00019).
+		RRPPTicketLinkHandler: handlers.NewRRPPTicketLinkHandler(eventRRPPService, s3Service),
 		// Deadline por pedido: la espera de una conexión del pool termina en 503 en vez de colgar el pedido.
 		// No aplica a WebSocket, subidas multipart ni a /kyc/.../submit y /ai/enhance-text (ver request_timeout.go).
 		RequestTimeout: requestTimeout,

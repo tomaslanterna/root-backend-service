@@ -29,14 +29,16 @@ var eventRRPPSchema = []string{
 		user_id    UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
 		position   SMALLINT NOT NULL DEFAULT 0 CHECK (position >= 0),
 		created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+		ticket_url TEXT CONSTRAINT event_rrpps_ticket_url_check
+			CHECK (ticket_url IS NULL OR (ticket_url LIKE 'https://%' AND char_length(ticket_url) <= 2048)),
 		PRIMARY KEY (event_id, user_id)
 	)`,
 	// La PK cubre las búsquedas por evento; este índice cubre el FK a users (borrado en cascada).
 	`CREATE INDEX IF NOT EXISTS event_rrpps_user_idx ON event_rrpps (user_id)`,
 }
 
-// InitSchema lo usan los tests de integración; en el arranque la tabla la crea
-// migrations/sql/00002_event_rrpps.sql. Si cambia una, cambiar la otra.
+// InitSchema lo usan los tests de integración; en el arranque la tabla la crean
+// migrations/sql/00002_event_rrpps.sql y 00019_link_de_entradas_por_rrpp.sql (ticket_url). Si cambia una, cambiar la otra.
 func (r *EventRRPPRepository) InitSchema(ctx context.Context) error {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -58,7 +60,8 @@ func (r *EventRRPPRepository) InitSchema(ctx context.Context) error {
 // aunque la fila siga en event_rrpps.
 func (r *EventRRPPRepository) ListForEvent(ctx context.Context, eventID string) ([]domain.EventRRPP, error) {
 	rows, err := r.db.QueryContext(ctx, `
-		SELECT u.id::text, COALESCE(u.name, ''), COALESCE(u.username, ''), NULLIF(u.avatar_url, ''), er.position
+		SELECT u.id::text, COALESCE(u.name, ''), COALESCE(u.username, ''), NULLIF(u.avatar_url, ''), er.position,
+		       NULLIF(er.ticket_url, '')
 		FROM event_rrpps er
 		JOIN users u ON u.id = er.user_id
 		WHERE er.event_id = $1 AND UPPER(COALESCE(u.role, '')) = 'RRPP'
@@ -71,12 +74,15 @@ func (r *EventRRPPRepository) ListForEvent(ctx context.Context, eventID string) 
 	rrpps := make([]domain.EventRRPP, 0)
 	for rows.Next() {
 		var item domain.EventRRPP
-		var avatar sql.NullString
-		if err := rows.Scan(&item.UserID, &item.Name, &item.Username, &avatar, &item.Position); err != nil {
+		var avatar, ticketURL sql.NullString
+		if err := rows.Scan(&item.UserID, &item.Name, &item.Username, &avatar, &item.Position, &ticketURL); err != nil {
 			return nil, fmt.Errorf("scanning event rrpp: %w", err)
 		}
 		if avatar.Valid {
 			item.AvatarURL = &avatar.String
+		}
+		if ticketURL.Valid {
+			item.TicketURL = &ticketURL.String
 		}
 		rrpps = append(rrpps, item)
 	}
@@ -133,4 +139,79 @@ func (r *EventRRPPRepository) Remove(ctx context.Context, eventID, userID string
 		return false, fmt.Errorf("counting removed event rrpps: %w", err)
 	}
 	return affected > 0, nil
+}
+
+func (r *EventRRPPRepository) ViewerRole(ctx context.Context, userID string) (string, error) {
+	var role sql.NullString
+	err := r.db.QueryRowContext(ctx, `SELECT role FROM users WHERE id = $1 AND deleted_at IS NULL`, userID).Scan(&role)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("loading viewer role: %w", err)
+	}
+	return role.String, nil
+}
+
+// ListAssignedEvents usa el mismo fin de la fiesta que live-status (danceEventEndSQL: end_date o inicio + 7 h).
+// Usa el índice event_rrpps_user_idx.
+func (r *EventRRPPRepository) ListAssignedEvents(ctx context.Context, userID string, limit int) ([]domain.RRPPAssignedEvent, error) {
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT e.id::text, COALESCE(e.title, ''), COALESCE(e.slug, ''), e.date, e.end_date, COALESCE(e.location, ''),
+		       COALESCE(e.cinematic_banner_url, ''), NULLIF(e.ticket_url, ''), NULLIF(er.ticket_url, '')
+		FROM event_rrpps er
+		JOIN events e ON e.id = er.event_id
+		WHERE er.user_id = $1 AND NOT COALESCE(e.test_only, false) AND `+danceEventEndSQL+` > NOW()
+		ORDER BY e.date ASC, e.id
+		LIMIT $2`, userID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("listing rrpp assigned events: %w", err)
+	}
+	defer rows.Close()
+	events := make([]domain.RRPPAssignedEvent, 0)
+	for rows.Next() {
+		var (
+			ev                    domain.RRPPAssignedEvent
+			end                   sql.NullTime
+			eventTicket, rrppLink sql.NullString
+		)
+		if err := rows.Scan(&ev.EventID, &ev.Title, &ev.Slug, &ev.Date, &end, &ev.Location, &ev.FlyerURL,
+			&eventTicket, &rrppLink); err != nil {
+			return nil, fmt.Errorf("scanning rrpp assigned event: %w", err)
+		}
+		if end.Valid {
+			ev.EndDate = &end.Time
+		}
+		if eventTicket.Valid {
+			ev.EventTicketURL = &eventTicket.String
+		}
+		if rrppLink.Valid {
+			ev.TicketURL = &rrppLink.String
+		}
+		events = append(events, ev)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading rrpp assigned events: %w", err)
+	}
+	return events, nil
+}
+
+func (r *EventRRPPRepository) SetTicketURL(ctx context.Context, eventID, userID string, ticketURL *string) error {
+	var value sql.NullString
+	if ticketURL != nil {
+		value = sql.NullString{String: *ticketURL, Valid: true}
+	}
+	result, err := r.db.ExecContext(ctx, `UPDATE event_rrpps SET ticket_url = $3 WHERE event_id = $1 AND user_id = $2`,
+		eventID, userID, value)
+	if err != nil {
+		return fmt.Errorf("saving rrpp ticket url: %w", err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("counting rrpp ticket url updates: %w", err)
+	}
+	if affected == 0 {
+		return domain.ErrRRPPNotAssigned
+	}
+	return nil
 }
