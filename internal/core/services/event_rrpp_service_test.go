@@ -17,6 +17,12 @@ type fakeEventRRPPRepo struct {
 	roles    map[string]string
 	events   []domain.RRPPAssignedEvent
 	saved    []*string
+	all      []domain.RRPPEventTicketLinks
+}
+
+func (f *fakeEventRRPPRepo) ListAllTicketLinks(context.Context, int) ([]domain.RRPPEventTicketLinks, error) {
+	f.calls++
+	return f.all, f.err
 }
 
 func (f *fakeEventRRPPRepo) ViewerRole(_ context.Context, userID string) (string, error) {
@@ -182,5 +188,21 @@ func TestMyTicketLinksOnlyForRRPPs(t *testing.T) {
 	repo.calls = 0
 	if links, err = NewEventRRPPService(repo).MyTicketLinks(context.Background(), admin); err != nil || len(links.Events) != 0 || repo.calls != 0 {
 		t.Fatalf("someone without the RRPP role is not an official RRPP: %+v %v", links, err)
+	}
+}
+
+func TestAllTicketLinksOnlyForAdmins(t *testing.T) {
+	admin, rrpp := uuid.NewString(), uuid.NewString()
+	repo := &fakeEventRRPPRepo{roles: map[string]string{admin: " admin ", rrpp: "RRPP"}}
+	links, err := NewEventRRPPService(repo).AllTicketLinks(context.Background(), admin)
+	if err != nil || links.Events == nil || len(links.Events) != 0 || repo.calls != 1 {
+		t.Fatalf("admin gets an empty non-nil list: %+v %v", links, err)
+	}
+	repo.calls = 0
+	if _, err := NewEventRRPPService(repo).AllTicketLinks(context.Background(), rrpp); !errors.Is(err, domain.ErrRRPPTicketLinkForbidden) || repo.calls != 0 {
+		t.Fatalf("rrpp must be forbidden: %v (calls=%d)", err, repo.calls)
+	}
+	if _, err := NewEventRRPPService(repo).AllTicketLinks(context.Background(), "x"); !errors.Is(err, domain.ErrInvalidID) {
+		t.Fatalf("invalid viewer: %v", err)
 	}
 }

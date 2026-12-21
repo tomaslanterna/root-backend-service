@@ -19,7 +19,7 @@ var (
 	ErrInvalidRRPPPosition = errors.New("invalid RRPP position")
 	// ErrRRPPNotAssigned: la persona no es RRPP oficial de ese evento (o el evento no existe).
 	ErrRRPPNotAssigned = errors.New("user is not an official RRPP of the event")
-	// ErrRRPPTicketLinkForbidden: el link de un RRPP lo cambia ese RRPP o un ADMIN.
+	// ErrRRPPTicketLinkForbidden: el link de un RRPP lo cambia ese RRPP o un ADMIN; el listado de todos, solo un ADMIN.
 	ErrRRPPTicketLinkForbidden = errors.New("rrpp ticket link forbidden")
 )
 
@@ -59,6 +59,26 @@ type RRPPAssignedEvent struct {
 // RRPPTicketLinks: GET /v1/rrpp/me/ticket-links.
 type RRPPTicketLinks struct {
 	Events []RRPPAssignedEvent `json:"events"`
+}
+
+// RRPPTicketLinkRRPP: un RRPP oficial con su link, en el listado de ADMIN.
+type RRPPTicketLinkRRPP struct {
+	UserID    string  `json:"userId"`
+	Name      string  `json:"name"`
+	Username  string  `json:"username"`
+	AvatarURL *string `json:"avatarUrl,omitempty"`
+	TicketURL *string `json:"ticketUrl,omitempty"`
+}
+
+// RRPPEventTicketLinks: un evento próximo o en curso con sus RRPP oficiales y el link de cada uno (listado de ADMIN).
+type RRPPEventTicketLinks struct {
+	RRPPAssignedEvent
+	RRPPs []RRPPTicketLinkRRPP `json:"rrpps"`
+}
+
+// RRPPAllTicketLinks: GET /v1/rrpp/ticket-links (solo ADMIN).
+type RRPPAllTicketLinks struct {
+	Events []RRPPEventTicketLinks `json:"events"`
 }
 
 // RRPPTicketLink: lo que devuelve PUT /v1/events/{id}/rrpps/{userId}/ticket-url.

@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"log"
@@ -19,6 +20,7 @@ import (
 // "Ir a la ticketera" en la hoja del RRPP en el detalle del evento (`rrpps[].ticketUrl`).
 //
 //	GET    /v1/rrpp/me/ticket-links                       → RRPPTicketLinks: eventos próximos o en curso donde soy RRPP oficial
+//	GET    /v1/rrpp/ticket-links                          → RRPPAllTicketLinks: los de todos los RRPP oficiales (solo ADMIN)
 //	PUT    /v1/events/{id}/rrpps/{userId}/ticket-url      {"ticketUrl"} → RRPPTicketLink
 //	DELETE /v1/events/{id}/rrpps/{userId}/ticket-url      → 204 (vuelve a usarse el link del evento)
 //
@@ -61,19 +63,63 @@ func (h *RRPPTicketLinkHandler) MyTicketLinks(w http.ResponseWriter, r *http.Req
 		return
 	}
 	for i := range links.Events {
-		flyer := links.Events[i].FlyerURL
-		if flyer == "" || strings.HasPrefix(flyer, "http") {
-			continue
+		h.signFlyer(r.Context(), &links.Events[i])
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	respondWithJSON(w, http.StatusOK, links)
+}
+
+func (h *RRPPTicketLinkHandler) AllTicketLinks(w http.ResponseWriter, r *http.Request) {
+	userID := viewerID(r)
+	if userID == "" {
+		respondWithAPIError(w, http.StatusUnauthorized, "unauthorized", "Usuario no autenticado")
+		return
+	}
+	links, err := h.service.AllTicketLinks(r.Context(), userID)
+	if err != nil {
+		if errors.Is(err, domain.ErrRRPPTicketLinkForbidden) {
+			respondWithAPIError(w, http.StatusForbidden, "forbidden", "Solo un administrador puede ver los links de todos los RRPP")
+			return
 		}
-		links.Events[i].FlyerURL = ""
-		if h.s3 != nil {
-			if url, err := h.s3.GenerateViewUrl(r.Context(), flyer, 7*24*time.Hour); err == nil {
-				links.Events[i].FlyerURL = url
-			}
+		writeRRPPTicketLinkError(w, err)
+		return
+	}
+	for i := range links.Events {
+		h.signFlyer(r.Context(), &links.Events[i].RRPPAssignedEvent)
+		for j := range links.Events[i].RRPPs {
+			h.signAvatar(r.Context(), &links.Events[i].RRPPs[j].AvatarURL)
 		}
 	}
 	w.Header().Set("Cache-Control", "private, no-store")
 	respondWithJSON(w, http.StatusOK, links)
+}
+
+// signFlyer cambia la clave de S3 del flyer por una URL firmada ("" si no se puede firmar).
+func (h *RRPPTicketLinkHandler) signFlyer(ctx context.Context, event *domain.RRPPAssignedEvent) {
+	flyer := event.FlyerURL
+	if flyer == "" || strings.HasPrefix(flyer, "http") {
+		return
+	}
+	event.FlyerURL = ""
+	if h.s3 != nil {
+		if url, err := h.s3.GenerateViewUrl(ctx, flyer, 7*24*time.Hour); err == nil {
+			event.FlyerURL = url
+		}
+	}
+}
+
+// signAvatar cambia la clave de S3 del avatar por una URL firmada (nil si no se puede firmar).
+func (h *RRPPTicketLinkHandler) signAvatar(ctx context.Context, avatar **string) {
+	if *avatar == nil || **avatar == "" || strings.HasPrefix(**avatar, "http") {
+		return
+	}
+	raw := **avatar
+	*avatar = nil
+	if h.s3 != nil {
+		if url, err := h.s3.GenerateViewUrl(ctx, raw, avatarURLExpiry); err == nil {
+			*avatar = &url
+		}
+	}
 }
 
 // target devuelve quién pide y de qué RRPP es el link ("me" es quien pide).

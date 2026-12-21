@@ -403,6 +403,7 @@ func NewRouter(cfg RouterConfig) http.Handler {
 		}
 		if cfg.RRPPTicketLinkHandler != nil {
 			r.With(AuthMiddleware).Get("/rrpp/me/ticket-links", cfg.RRPPTicketLinkHandler.MyTicketLinks)
+			r.With(AuthMiddleware).Get("/rrpp/ticket-links", cfg.RRPPTicketLinkHandler.AllTicketLinks)
 			r.With(AuthMiddleware, visible).Put("/events/{id}/rrpps/{userId}/ticket-url", cfg.RRPPTicketLinkHandler.SetTicketURL)
 			r.With(AuthMiddleware, visible).Delete("/events/{id}/rrpps/{userId}/ticket-url", cfg.RRPPTicketLinkHandler.ClearTicketURL)
 		}
