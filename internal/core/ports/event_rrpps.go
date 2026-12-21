@@ -20,6 +20,9 @@ type EventRRPPRepository interface {
 	// ListAssignedEvents: los eventos próximos o en curso (no de prueba) donde userID es RRPP oficial, del más cercano
 	// al más lejano, con su link de entradas; nunca nil.
 	ListAssignedEvents(ctx context.Context, userID string, limit int) ([]domain.RRPPAssignedEvent, error)
+	// ListAllTicketLinks: los eventos próximos o en curso (no de prueba) con al menos un RRPP oficial con rol RRPP, del
+	// más cercano al más lejano, cada uno con sus RRPP (por posición y nombre) y el link de cada uno; nunca nil.
+	ListAllTicketLinks(ctx context.Context, limit int) ([]domain.RRPPEventTicketLinks, error)
 	// SetTicketURL guarda (o borra, con nil) el link de entradas del RRPP en el evento. domain.ErrRRPPNotAssigned si
 	// no hay asignación.
 	SetTicketURL(ctx context.Context, eventID, userID string, ticketURL *string) error
@@ -33,6 +36,9 @@ type EventRRPPService interface {
 	Remove(ctx context.Context, eventID, userID string) (bool, error)
 	// MyTicketLinks: los eventos próximos o en curso donde viewerID es RRPP oficial (vacío si no es RRPP).
 	MyTicketLinks(ctx context.Context, viewerID string) (*domain.RRPPTicketLinks, error)
+	// AllTicketLinks: los links de todos los RRPP oficiales en los eventos próximos o en curso. Solo ADMIN; si no,
+	// domain.ErrRRPPTicketLinkForbidden.
+	AllTicketLinks(ctx context.Context, viewerID string) (*domain.RRPPAllTicketLinks, error)
 	// SetTicketURL valida y guarda el link de rrppID en el evento. Lo puede cambiar el propio RRPP (con rol RRPP) o un
 	// ADMIN; si no, domain.ErrRRPPTicketLinkForbidden. domain.ErrRRPPNotAssigned si no es RRPP oficial del evento.
 	SetTicketURL(ctx context.Context, viewerID, eventID, rrppID, rawURL string) (*domain.RRPPTicketLink, error)

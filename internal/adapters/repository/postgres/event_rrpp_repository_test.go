@@ -258,6 +258,32 @@ func TestEventRRPPPostgresIntegration(t *testing.T) {
 	if mine, _ = repo.ListAssignedEvents(ctx, bruno, 10); mine[1].TicketURL != nil {
 		t.Fatalf("clearing the link: %+v", mine[1])
 	}
+	// Listado de ADMIN: eventos próximos o en curso con RRPP oficiales vigentes, cada uno con sus RRPP y links.
+	if err := repo.SetTicketURL(ctx, ongoing, bruno, strPtrTest("https://tickets.test/bruno-ongoing")); err != nil {
+		t.Fatal(err)
+	}
+	all, err := repo.ListAllTicketLinks(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all) != 2 || all[0].EventID != ongoing || all[1].EventID != withRRPPs {
+		t.Fatalf("all ticket links events: %+v", all)
+	}
+	if len(all[0].RRPPs) != 1 || all[0].RRPPs[0].UserID != bruno || all[0].RRPPs[0].TicketURL == nil ||
+		*all[0].RRPPs[0].TicketURL != "https://tickets.test/bruno-ongoing" {
+		t.Fatalf("ongoing rrpps: %+v", all[0].RRPPs)
+	}
+	// withRRPPs: bruno (posición 0) y ana (2); valentina se quitó.
+	if len(all[1].RRPPs) != 2 || all[1].RRPPs[0].UserID != bruno || all[1].RRPPs[1].UserID != ana || all[1].RRPPs[0].TicketURL != nil ||
+		all[1].EventTicketURL == nil || all[1].FlyerURL != "events/1.jpg" {
+		t.Fatalf("event with rrpps: %+v", all[1])
+	}
+	mustExec(`UPDATE users SET role = 'USER' WHERE id = $1`, bruno)
+	if all, _ = repo.ListAllTicketLinks(ctx, 10); len(all) != 1 || all[0].EventID != withRRPPs || len(all[0].RRPPs) != 1 {
+		t.Fatalf("events without a current RRPP are left out: %+v", all)
+	}
+	mustExec(`UPDATE users SET role = 'RRPP' WHERE id = $1`, bruno)
+
 	if none, err := repo.ListAssignedEvents(ctx, regular, 10); err != nil || none == nil || len(none) != 0 {
 		t.Fatalf("no assignments: %#v %v", none, err)
 	}

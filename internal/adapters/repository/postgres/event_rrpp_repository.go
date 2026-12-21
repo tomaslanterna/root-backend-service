@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/lib/pq"
+
 	"root-backend-service/internal/core/domain"
 	"root-backend-service/internal/core/ports"
 )
@@ -192,6 +194,90 @@ func (r *EventRRPPRepository) ListAssignedEvents(ctx context.Context, userID str
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("reading rrpp assigned events: %w", err)
+	}
+	return events, nil
+}
+
+// ListAllTicketLinks trae primero los eventos (con al menos un RRPP oficial vigente) y después sus RRPP en una sola
+// consulta, sin una por evento.
+func (r *EventRRPPRepository) ListAllTicketLinks(ctx context.Context, limit int) ([]domain.RRPPEventTicketLinks, error) {
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT e.id::text, COALESCE(e.title, ''), COALESCE(e.slug, ''), e.date, e.end_date, COALESCE(e.location, ''),
+		       COALESCE(e.cinematic_banner_url, ''), NULLIF(e.ticket_url, '')
+		FROM events e
+		WHERE EXISTS (
+			SELECT 1 FROM event_rrpps er JOIN users u ON u.id = er.user_id
+			WHERE er.event_id = e.id AND UPPER(COALESCE(u.role, '')) = 'RRPP'
+		) AND NOT COALESCE(e.test_only, false) AND `+danceEventEndSQL+` > NOW()
+		ORDER BY e.date ASC, e.id
+		LIMIT $1`, limit)
+	if err != nil {
+		return nil, fmt.Errorf("listing rrpp ticket link events: %w", err)
+	}
+	events := make([]domain.RRPPEventTicketLinks, 0)
+	index := map[string]int{}
+	ids := make([]string, 0)
+	for rows.Next() {
+		var (
+			ev          domain.RRPPEventTicketLinks
+			end         sql.NullTime
+			eventTicket sql.NullString
+		)
+		if err := rows.Scan(&ev.EventID, &ev.Title, &ev.Slug, &ev.Date, &end, &ev.Location, &ev.FlyerURL, &eventTicket); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("scanning rrpp ticket link event: %w", err)
+		}
+		if end.Valid {
+			ev.EndDate = &end.Time
+		}
+		if eventTicket.Valid {
+			ev.EventTicketURL = &eventTicket.String
+		}
+		ev.RRPPs = []domain.RRPPTicketLinkRRPP{}
+		index[ev.EventID] = len(events)
+		ids = append(ids, ev.EventID)
+		events = append(events, ev)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, fmt.Errorf("reading rrpp ticket link events: %w", err)
+	}
+	rows.Close()
+	if len(ids) == 0 {
+		return events, nil
+	}
+	rrppRows, err := r.db.QueryContext(ctx, `
+		SELECT er.event_id::text, u.id::text, COALESCE(u.name, ''), COALESCE(u.username, ''), NULLIF(u.avatar_url, ''),
+		       NULLIF(er.ticket_url, '')
+		FROM event_rrpps er
+		JOIN users u ON u.id = er.user_id
+		WHERE er.event_id = ANY($1::uuid[]) AND UPPER(COALESCE(u.role, '')) = 'RRPP'
+		ORDER BY er.event_id, er.position ASC, LOWER(COALESCE(u.name, '')) ASC, u.id ASC`, pq.Array(ids))
+	if err != nil {
+		return nil, fmt.Errorf("listing rrpp ticket links: %w", err)
+	}
+	defer rrppRows.Close()
+	for rrppRows.Next() {
+		var (
+			eventID           string
+			item              domain.RRPPTicketLinkRRPP
+			avatar, ticketURL sql.NullString
+		)
+		if err := rrppRows.Scan(&eventID, &item.UserID, &item.Name, &item.Username, &avatar, &ticketURL); err != nil {
+			return nil, fmt.Errorf("scanning rrpp ticket link: %w", err)
+		}
+		if avatar.Valid {
+			item.AvatarURL = &avatar.String
+		}
+		if ticketURL.Valid {
+			item.TicketURL = &ticketURL.String
+		}
+		if i, ok := index[eventID]; ok {
+			events[i].RRPPs = append(events[i].RRPPs, item)
+		}
+	}
+	if err := rrppRows.Err(); err != nil {
+		return nil, fmt.Errorf("reading rrpp ticket links: %w", err)
 	}
 	return events, nil
 }

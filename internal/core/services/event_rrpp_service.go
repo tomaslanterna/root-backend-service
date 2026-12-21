@@ -69,6 +69,27 @@ func (s *eventRRPPService) MyTicketLinks(ctx context.Context, viewerID string) (
 	return links, nil
 }
 
+func (s *eventRRPPService) AllTicketLinks(ctx context.Context, viewerID string) (*domain.RRPPAllTicketLinks, error) {
+	if err := validID(viewerID); err != nil {
+		return nil, err
+	}
+	role, err := s.repo.ViewerRole(ctx, viewerID)
+	if err != nil {
+		return nil, err
+	}
+	if !strings.EqualFold(strings.TrimSpace(role), "ADMIN") {
+		return nil, domain.ErrRRPPTicketLinkForbidden
+	}
+	events, err := s.repo.ListAllTicketLinks(ctx, domain.RRPPAssignedEventLimit)
+	if err != nil {
+		return nil, err
+	}
+	if events == nil {
+		events = []domain.RRPPEventTicketLinks{}
+	}
+	return &domain.RRPPAllTicketLinks{Events: events}, nil
+}
+
 func (s *eventRRPPService) SetTicketURL(ctx context.Context, viewerID, eventID, rrppID, rawURL string) (*domain.RRPPTicketLink, error) {
 	if err := s.checkTicketLinkAccess(ctx, viewerID, eventID, rrppID); err != nil {
 		return nil, err

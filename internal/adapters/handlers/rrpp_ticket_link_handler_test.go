@@ -18,6 +18,7 @@ import (
 type ticketLinkServiceStub struct {
 	ports.EventRRPPService
 	links                       *domain.RRPPTicketLinks
+	all                         *domain.RRPPAllTicketLinks
 	err                         error
 	viewer, event, rrpp, rawURL string
 	cleared                     bool
@@ -26,6 +27,10 @@ type ticketLinkServiceStub struct {
 func (s *ticketLinkServiceStub) MyTicketLinks(_ context.Context, viewer string) (*domain.RRPPTicketLinks, error) {
 	s.viewer = viewer
 	return s.links, s.err
+}
+func (s *ticketLinkServiceStub) AllTicketLinks(_ context.Context, viewer string) (*domain.RRPPAllTicketLinks, error) {
+	s.viewer = viewer
+	return s.all, s.err
 }
 func (s *ticketLinkServiceStub) SetTicketURL(_ context.Context, viewer, event, rrpp, raw string) (*domain.RRPPTicketLink, error) {
 	s.viewer, s.event, s.rrpp, s.rawURL = viewer, event, rrpp, raw
@@ -127,5 +132,53 @@ func TestMyTicketLinksSignsFlyersAndShape(t *testing.T) {
 	}
 	if _, ok := body.Events[0]["ticketUrl"]; ok {
 		t.Fatalf("without an own link, ticketUrl is omitted: %v", body.Events[0])
+	}
+}
+
+func TestAllTicketLinksForAdminsSignsFlyersAndAvatars(t *testing.T) {
+	avatar, signed := "avatars/u1.jpg", "https://cdn.test/a.jpg"
+	svc := &ticketLinkServiceStub{all: &domain.RRPPAllTicketLinks{Events: []domain.RRPPEventTicketLinks{{
+		RRPPAssignedEvent: domain.RRPPAssignedEvent{EventID: "e1", Title: "Fiesta", FlyerURL: "events/e1.jpg"},
+		RRPPs: []domain.RRPPTicketLinkRRPP{
+			{UserID: "u1", Name: "Vale", Username: "vale", AvatarURL: &avatar, TicketURL: strPtr("https://t.com/vale")},
+			{UserID: "u2", Name: "Bruno", Username: "bruno", AvatarURL: &signed},
+		},
+	}}}}
+	rec := httptest.NewRecorder()
+	NewRRPPTicketLinkHandler(svc, &avatarStorage{url: "https://cdn.test/"}).AllTicketLinks(rec, ticketLinkRequest(http.MethodGet, "", "admin", "", ""))
+	if rec.Code != http.StatusOK || svc.viewer != "admin" {
+		t.Fatalf("status %d body %s", rec.Code, rec.Body)
+	}
+	var body struct {
+		Events []struct {
+			EventID  string           `json:"eventId"`
+			FlyerURL string           `json:"flyerUrl"`
+			RRPPs    []map[string]any `json:"rrpps"`
+		} `json:"events"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || len(body.Events) != 1 || len(body.Events[0].RRPPs) != 2 {
+		t.Fatalf("body %s (%v)", rec.Body, err)
+	}
+	ev := body.Events[0]
+	if ev.FlyerURL != "https://cdn.test/events/e1.jpg" || ev.RRPPs[0]["avatarUrl"] != "https://cdn.test/avatars/u1.jpg" ||
+		ev.RRPPs[1]["avatarUrl"] != signed || ev.RRPPs[0]["ticketUrl"] != "https://t.com/vale" {
+		t.Fatalf("event %+v", ev)
+	}
+	if _, ok := ev.RRPPs[1]["ticketUrl"]; ok {
+		t.Fatalf("without a link, ticketUrl is omitted: %v", ev.RRPPs[1])
+	}
+}
+
+func TestAllTicketLinksForbiddenForNonAdmins(t *testing.T) {
+	rec := httptest.NewRecorder()
+	NewRRPPTicketLinkHandler(&ticketLinkServiceStub{err: domain.ErrRRPPTicketLinkForbidden}, nil).
+		AllTicketLinks(rec, ticketLinkRequest(http.MethodGet, "", "u1", "", ""))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("status %d", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	NewRRPPTicketLinkHandler(&ticketLinkServiceStub{}, nil).AllTicketLinks(rec, ticketLinkRequest(http.MethodGet, "", "", "", ""))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("no session: %d", rec.Code)
 	}
 }
