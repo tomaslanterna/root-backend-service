@@ -47,6 +47,9 @@ type RouterConfig struct {
 	CrewFinderHandler *CrewFinderHandler
 	// Links de RRPP (?rp=): atribución, panel y ranking por evento. Opcional: sin él no se montan sus rutas.
 	RRPPReferralHandler *RRPPReferralHandler
+	// Link de entradas de cada RRPP oficial (/v1/rrpp/me/ticket-links, /v1/events/{id}/rrpps/{userId}/ticket-url).
+	// Opcional: sin él no se montan sus rutas.
+	RRPPTicketLinkHandler *RRPPTicketLinkHandler
 	// EventVisibility oculta los eventos de prueba a quien no es tester en las rutas /events/{id}/... (404). Sin él
 	// esas rutas no filtran: main.go siempre lo configura.
 	EventVisibility ports.EventVisibilityChecker
@@ -397,6 +400,11 @@ func NewRouter(cfg RouterConfig) http.Handler {
 			r.With(AuthMiddleware).Post("/rrpp/referrals", cfg.RRPPReferralHandler.Claim)
 			r.With(AuthMiddleware).Get("/rrpp/me", cfg.RRPPReferralHandler.Panel)
 			r.With(AuthMiddleware, visible).Get("/events/{id}/rrpp-ranking", cfg.RRPPReferralHandler.EventRanking)
+		}
+		if cfg.RRPPTicketLinkHandler != nil {
+			r.With(AuthMiddleware).Get("/rrpp/me/ticket-links", cfg.RRPPTicketLinkHandler.MyTicketLinks)
+			r.With(AuthMiddleware, visible).Put("/events/{id}/rrpps/{userId}/ticket-url", cfg.RRPPTicketLinkHandler.SetTicketURL)
+			r.With(AuthMiddleware, visible).Delete("/events/{id}/rrpps/{userId}/ticket-url", cfg.RRPPTicketLinkHandler.ClearTicketURL)
 		}
 		r.Route("/crews", func(r chi.Router) {
 			r.With(OptionalAuthMiddleware).Get("/", cfg.DanceHandler.GetMyCrews)

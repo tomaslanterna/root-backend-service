@@ -144,3 +144,19 @@ func TestEventListAndFeaturedDoNotIncludeRRPPs(t *testing.T) {
 		t.Fatalf("listing endpoints must not query rrpps (calls=%d)", service.calls)
 	}
 }
+
+func TestEventDetailIncludesTheRRPPOwnTicketURL(t *testing.T) {
+	service := &eventRRPPServiceStub{rrpps: []domain.EventRRPP{
+		{UserID: "u-1", Name: "Vale", Username: "vale", Position: 0, TicketURL: strPtr("https://tickets.test/vale")},
+	}}
+	handler := NewEventHandler(&eventServiceStub{}, nil, nil)
+	handler.SetEventRRPPService(service)
+	response, body := getEventDetail(t, handler, "")
+	if response.Code != http.StatusOK {
+		t.Fatalf("status %d", response.Code)
+	}
+	want := `[{"userId":"u-1","name":"Vale","username":"vale","avatarUrl":null,"position":0,"ticketUrl":"https://tickets.test/vale"}]`
+	if got := string(body["rrpps"]); got != want {
+		t.Fatalf("rrpps JSON mismatch\n got: %s\nwant: %s", got, want)
+	}
+}

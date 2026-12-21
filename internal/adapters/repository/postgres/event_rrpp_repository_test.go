@@ -93,8 +93,9 @@ func TestEventRRPPPostgresIntegration(t *testing.T) {
 		}
 	}
 	mustExec(`CREATE TABLE users(id UUID PRIMARY KEY, email TEXT, password_hash TEXT, document_id TEXT, name TEXT,
- username TEXT UNIQUE, role VARCHAR(20), avatar_url TEXT, is_kyc_verified BOOLEAN DEFAULT FALSE)`)
-	mustExec(`CREATE TABLE events(id UUID PRIMARY KEY, title TEXT NOT NULL, date TIMESTAMP NOT NULL, lineup TEXT[])`)
+ username TEXT UNIQUE, role VARCHAR(20), avatar_url TEXT, is_kyc_verified BOOLEAN DEFAULT FALSE, deleted_at TIMESTAMPTZ)`)
+	mustExec(`CREATE TABLE events(id UUID PRIMARY KEY, title TEXT NOT NULL, date TIMESTAMP NOT NULL, lineup TEXT[],
+ end_date TIMESTAMPTZ, slug TEXT, location TEXT, cinematic_banner_url TEXT, ticket_url TEXT, test_only BOOLEAN NOT NULL DEFAULT FALSE)`)
 
 	newUser := func(name, role string, avatar *string) string {
 		t.Helper()
@@ -202,9 +203,70 @@ func TestEventRRPPPostgresIntegration(t *testing.T) {
 		t.Fatalf("second remove must report nothing removed: %v %v", removed, err)
 	}
 
+	// Link de entradas propio (migración 00019).
+	if err := repo.SetTicketURL(ctx, withRRPPs, bruno, strPtrTest("https://tickets.test/bruno")); err != nil {
+		t.Fatal(err)
+	}
+	mustExec(`UPDATE users SET role = 'RRPP' WHERE id = $1`, ana)
+	if rrpps, _ = repo.ListForEvent(ctx, withRRPPs); len(rrpps) != 2 || rrpps[0].UserID != bruno || rrpps[0].TicketURL == nil ||
+		*rrpps[0].TicketURL != "https://tickets.test/bruno" || rrpps[1].TicketURL != nil {
+		t.Fatalf("ticket url must be listed for its rrpp only: %+v", rrpps)
+	}
+	if err := repo.SetTicketURL(ctx, withoutRRPPs, bruno, strPtrTest("https://tickets.test/x")); !errors.Is(err, domain.ErrRRPPNotAssigned) {
+		t.Fatalf("not assigned: %v", err)
+	}
+	if err := repo.SetTicketURL(ctx, withRRPPs, bruno, strPtrTest("javascript:alert(1)")); err == nil {
+		t.Fatal("the CHECK constraint must reject non-https links")
+	}
+	if role, err := repo.ViewerRole(ctx, bruno); err != nil || role != "rrpp" {
+		t.Fatalf("viewer role: %q %v", role, err)
+	}
+	if role, err := repo.ViewerRole(ctx, uuid.NewString()); err != nil || role != "" {
+		t.Fatalf("missing viewer: %q %v", role, err)
+	}
+
+	// Mis eventos como RRPP: próximos y en curso, sin los terminados ni los de prueba.
+	mustExec(`UPDATE events SET slug = 'con-rrpps', ticket_url = 'https://tickets.test/general', cinematic_banner_url = 'events/1.jpg' WHERE id = $1`, withRRPPs)
+	past := newEvent("Pasado")
+	mustExec(`UPDATE events SET date = NOW() - INTERVAL '3 days', end_date = NOW() - INTERVAL '2 days' WHERE id = $1`, past)
+	hidden := newEvent("De prueba")
+	mustExec(`UPDATE events SET test_only = TRUE WHERE id = $1`, hidden)
+	ongoing := newEvent("En curso")
+	mustExec(`UPDATE events SET date = NOW() - INTERVAL '30 hours', end_date = NOW() + INTERVAL '2 hours' WHERE id = $1`, ongoing)
+	for _, id := range []string{past, hidden, ongoing} {
+		if err := repo.Assign(ctx, id, bruno, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mine, err := repo.ListAssignedEvents(ctx, bruno, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(mine) != 2 || mine[0].EventID != ongoing || mine[1].EventID != withRRPPs {
+		t.Fatalf("assigned events: %+v", mine)
+	}
+	if got := mine[1]; got.Slug != "con-rrpps" || got.FlyerURL != "events/1.jpg" || got.EventTicketURL == nil ||
+		*got.EventTicketURL != "https://tickets.test/general" || got.TicketURL == nil || *got.TicketURL != "https://tickets.test/bruno" {
+		t.Fatalf("assigned event fields: %+v", got)
+	}
+	if mine[0].TicketURL != nil || mine[0].EndDate == nil {
+		t.Fatalf("ongoing event: %+v", mine[0])
+	}
+	if err := repo.SetTicketURL(ctx, withRRPPs, bruno, nil); err != nil {
+		t.Fatal(err)
+	}
+	if mine, _ = repo.ListAssignedEvents(ctx, bruno, 10); mine[1].TicketURL != nil {
+		t.Fatalf("clearing the link: %+v", mine[1])
+	}
+	if none, err := repo.ListAssignedEvents(ctx, regular, 10); err != nil || none == nil || len(none) != 0 {
+		t.Fatalf("no assignments: %#v %v", none, err)
+	}
+
 	mustExec(`DELETE FROM events WHERE id = $1`, withRRPPs)
 	var left int
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM event_rrpps WHERE event_id = $1`, withRRPPs).Scan(&left); err != nil || left != 0 {
 		t.Fatalf("deleting the event cascades to event_rrpps: %d %v", left, err)
 	}
 }
+
+func strPtrTest(v string) *string { return &v }
