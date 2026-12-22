@@ -3,8 +3,7 @@ package domain
 import "sort"
 
 // Posiciones patrocinadas en Destacados (dic 2026). Un evento con events.sponsored_position ocupa siempre ese lugar
-// del carrusel (1 = primero), para todos y sin importar el orden por intereses ni "No me interesa": es lo que se
-// vende. El resto de los destacados se ordena como siempre (RankFeatured) y llena los huecos.
+// del carrusel (1 = primero), para todos y sin importar el orden por intereses: es lo que se vende. El resto de los destacados se ordena como siempre (RankFeatured) y llena los huecos.
 //
 // Si dos patrocinados piden el mismo lugar, va primero el que empieza antes y el otro queda justo después. Un lugar
 // más allá del final de la lista queda al final.
@@ -14,9 +13,9 @@ func (e Event) IsSponsored() bool {
 	return e.SponsoredPosition != nil && *e.SponsoredPosition >= 1
 }
 
-// ArrangeFeatured arma Destacados para una persona: los no patrocinados pasan por RankFeatured (sin los que descartó,
-// ordenados por intereses) y los patrocinados se ubican en su lugar fijo. Sin sesión, interests y signals van vacíos.
-func ArrangeFeatured(events []Event, interests []string, signals DismissalSignals) []Event {
+// ArrangeFeatured arma Destacados para una persona: los no patrocinados pasan por RankFeatured (ordenados por
+// intereses) y los patrocinados se ubican en su lugar fijo. Sin sesión, interests va vacío.
+func ArrangeFeatured(events []Event, interests []string) []Event {
 	organic := make([]Event, 0, len(events))
 	sponsored := make([]Event, 0)
 	for _, event := range events {
@@ -26,7 +25,7 @@ func ArrangeFeatured(events []Event, interests []string, signals DismissalSignal
 			organic = append(organic, event)
 		}
 	}
-	organic = RankFeatured(organic, interests, signals)
+	organic = RankFeatured(organic, interests)
 	if len(sponsored) == 0 {
 		return organic
 	}
