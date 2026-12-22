@@ -36,14 +36,17 @@ type Event struct {
 	Price                *float64      `json:"price,omitempty"`
 	IsFree               bool          `json:"isFree"`
 	IsFeatured           bool          `json:"isFeatured"`
-	GoingCount           int           `json:"goingCount"`
-	NotGoingCount        int           `json:"notGoingCount"`
-	UserRSVP             *string       `json:"userRsvp,omitempty"` // 'going' | 'not_going' | null
-	TicketTiers          []TicketTier  `json:"ticketTiers,omitempty"`
-	TicketSource         *string       `json:"ticketSource,omitempty"`
-	TicketURL            *string       `json:"ticketUrl,omitempty"`
-	TicketInfoFetched    *time.Time    `json:"ticketInfoFetchedAt,omitempty"`
-	CreatedAt            time.Time     `json:"createdAt"`
+	// SponsoredPosition: lugar fijo (1 = primero) del evento patrocinado en Destacados. nil = no es patrocinado.
+	// Ver ArrangeFeatured (event_sponsored.go).
+	SponsoredPosition *int         `json:"sponsoredPosition,omitempty"`
+	GoingCount        int          `json:"goingCount"`
+	NotGoingCount     int          `json:"notGoingCount"`
+	UserRSVP          *string      `json:"userRsvp,omitempty"` // 'going' | 'not_going' | null
+	TicketTiers       []TicketTier `json:"ticketTiers,omitempty"`
+	TicketSource      *string      `json:"ticketSource,omitempty"`
+	TicketURL         *string      `json:"ticketUrl,omitempty"`
+	TicketInfoFetched *time.Time   `json:"ticketInfoFetchedAt,omitempty"`
+	CreatedAt         time.Time    `json:"createdAt"`
 	// Slug para la URL (/events/danzeria-presenta-greggio). Lo arma la base al crear el evento y no cambia.
 	Slug string `json:"slug,omitempty"`
 	// Afters solo viene en el detalle (GET /v1/events/:id), cargado en la misma consulta del evento.
@@ -87,7 +90,9 @@ type EventFilter struct {
 	StartDate    *time.Time
 	EndDate      *time.Time
 	FeaturedOnly *bool
-	Query        string
-	Limit        int
-	Offset       int
+	// SponsoredOnly: solo los patrocinados (events.sponsored_position). Lo usa GetFeaturedEvents, no la API.
+	SponsoredOnly bool
+	Query         string
+	Limit         int
+	Offset        int
 }

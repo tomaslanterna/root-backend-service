@@ -135,7 +135,25 @@ func (r *EventRepository) GetFeaturedEvents(ctx context.Context, country string)
 	isFeatured := true
 	filter := domain.EventFilter{FeaturedOnly: &isFeatured, Country: country, Limit: 20}
 	events, _, err := r.GetEvents(ctx, filter, "")
-	return events, err
+	if err != nil {
+		return nil, err
+	}
+	// Los patrocinados salen siempre, aunque por fecha queden fuera de los 20 primeros (y aunque no estén marcados
+	// como destacados): el orden final lo arma domain.ArrangeFeatured.
+	sponsored, _, err := r.GetEvents(ctx, domain.EventFilter{SponsoredOnly: true, Country: country, Limit: 20}, "")
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[string]bool, len(events))
+	for _, event := range events {
+		seen[event.ID] = true
+	}
+	for _, event := range sponsored {
+		if !seen[event.ID] {
+			events = append(events, event)
+		}
+	}
+	return events, nil
 }
 
 func buildEventWhere(filter domain.EventFilter, startArg int) (string, []interface{}) {
@@ -157,6 +175,9 @@ func buildEventWhere(filter domain.EventFilter, startArg int) (string, []interfa
 
 	if filter.FeaturedOnly != nil {
 		add("e.is_featured = $%d", *filter.FeaturedOnly)
+	}
+	if filter.SponsoredOnly {
+		clauses = append(clauses, "e.sponsored_position IS NOT NULL")
 	}
 	if filter.Genre != "" && !strings.EqualFold(filter.Genre, "all") && !strings.EqualFold(filter.Genre, "todos") {
 		add("e.genre ILIKE $%d", "%"+filter.Genre+"%")
@@ -229,7 +250,7 @@ func (r *EventRepository) GetEvents(ctx context.Context, filter domain.EventFilt
 			COALESCE(e.lineup, '{}'), e.genre, e.price,
 			COALESCE(e.is_featured, false), COALESCE(e.created_at, NOW()),
 			COALESCE(counts.going_count, 0), COALESCE(counts.not_going_count, 0), ur.status,
-			e.ticket_tiers, e.ticket_source, e.ticket_url, e.ticket_info_fetched_at, e.slug
+			e.ticket_tiers, e.ticket_source, e.ticket_url, e.ticket_info_fetched_at, e.slug, e.sponsored_position
 		FROM events e
 		LEFT JOIN LATERAL (
 			SELECT COUNT(*) FILTER (WHERE status = 'going') AS going_count,
@@ -660,6 +681,7 @@ func scanEvents(rows *sql.Rows) ([]domain.Event, error) {
 			&ticketTiers, &ticketSource, &ticketUrl, &ticketInfoFetchedAt,
 		}
 		var slug, country, department sql.NullString
+		var sponsoredPosition sql.NullInt64
 		var testOnly sql.NullBool
 		var aftersRaw []byte
 		for i := 22; i < len(cols); i++ {
@@ -674,6 +696,8 @@ func scanEvents(rows *sql.Rows) ([]domain.Event, error) {
 				dest = append(dest, &country)
 			case cols[i] == "department":
 				dest = append(dest, &department)
+			case cols[i] == "sponsored_position":
+				dest = append(dest, &sponsoredPosition)
 			case i == 22:
 				dest = append(dest, &geofenceRadius)
 			default:
@@ -685,6 +709,10 @@ func scanEvents(rows *sql.Rows) ([]domain.Event, error) {
 			return nil, fmt.Errorf("scanning event: %w", err)
 		}
 
+		if sponsoredPosition.Valid {
+			position := int(sponsoredPosition.Int64)
+			event.SponsoredPosition = &position
+		}
 		if geofenceRadius.Valid {
 			r := int(geofenceRadius.Int64)
 			event.GeofenceRadiusMeters = &r

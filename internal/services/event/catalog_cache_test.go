@@ -347,7 +347,7 @@ func TestEventsCacheKeyCoversEveryFilter(t *testing.T) {
 		{Limit: 12, Genre: "techno"}, {Limit: 12, Location: "UY"}, {Limit: 12, Country: "UY"}, {Limit: 12, Country: "AR"}, {Limit: 12, Zone: "UY"}, {Limit: 12, Query: "fiesta"},
 		{Limit: 12, MinPrice: &price}, {Limit: 12, MaxPrice: &other}, {Limit: 12, IsFree: &free},
 		{Limit: 12, StartDate: &start}, {Limit: 12, EndDate: &start}, {Limit: 12, FeaturedOnly: &free},
-		{Limit: 24}, {Limit: 12, Offset: 12},
+		{Limit: 12, SponsoredOnly: true}, {Limit: 24}, {Limit: 12, Offset: 12},
 	}
 	seen := map[string]bool{eventsCacheKey(base): true}
 	for _, filter := range variants {
