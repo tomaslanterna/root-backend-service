@@ -202,6 +202,20 @@ func TestGetFeaturedEventsFiltersByCountryInsteadOfText(t *testing.T) {
 	}
 }
 
+func TestGetFeaturedEventsAlsoAsksForSponsored(t *testing.T) {
+	repository, state := newEventRepositoryForTest(t)
+	if _, err := repository.GetFeaturedEvents(context.Background(), "UY"); err != nil {
+		t.Fatal(err)
+	}
+	queries := strings.Join(state.queries, "\n")
+	if !strings.Contains(queries, "e.is_featured = $") || !strings.Contains(queries, "e.sponsored_position IS NOT NULL") {
+		t.Fatalf("featured must also load the sponsored events: %s", queries)
+	}
+	if where, _ := buildEventWhere(domain.EventFilter{}, 1); strings.Contains(where, "sponsored_position") {
+		t.Fatalf("the regular list does not filter by sponsorship: %s", where)
+	}
+}
+
 func TestGetEventZonesGroupsUpcomingEventsOfTheCountry(t *testing.T) {
 	repository, state := newEventRepositoryForTest(t)
 	zones, err := repository.GetEventZones(context.Background(), "UY")

@@ -135,11 +135,11 @@ func (c *catalogCache) invalidate() {
 
 // eventsCacheKey identifica una consulta de GET /v1/events: todos los filtros y la paginación.
 func eventsCacheKey(filter domain.EventFilter) string {
-	return fmt.Sprintf("events|c=%q|z=%q|g=%q|l=%q|q=%q|min=%s|max=%s|free=%s|from=%s|to=%s|feat=%s|limit=%d|offset=%d",
+	return fmt.Sprintf("events|c=%q|z=%q|g=%q|l=%q|q=%q|min=%s|max=%s|free=%s|from=%s|to=%s|feat=%s|spons=%t|limit=%d|offset=%d",
 		filter.Country, filter.Zone, filter.Genre, filter.Location, filter.Query,
 		optionalFloat(filter.MinPrice), optionalFloat(filter.MaxPrice), optionalBool(filter.IsFree),
 		optionalTime(filter.StartDate), optionalTime(filter.EndDate), optionalBool(filter.FeaturedOnly),
-		filter.Limit, filter.Offset)
+		filter.SponsoredOnly, filter.Limit, filter.Offset)
 }
 
 func featuredCacheKey(country string) string {
