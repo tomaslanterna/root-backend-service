@@ -35,8 +35,6 @@ type EventHandler struct {
 	userRepo     ports.UserRepository
 	tempCrews    ports.TempCrewService
 	rrpps        ports.EventRRPPService
-	// "No me interesa" (opcional, UseDismissals).
-	dismissals ports.EventDismissalRepository
 }
 
 // SetTempCrewService habilita el resumen de crews temporales en el detalle del evento (`tempCrews`).
@@ -229,29 +227,21 @@ func (h *EventHandler) GetFeaturedEvents(w http.ResponseWriter, r *http.Request)
 		respondWithError(w, http.StatusInternalServerError, "Error obteniendo eventos destacados")
 		return
 	}
-	// Con sesión: sin los que marcó "No me interesa", primero los que coinciden con sus intereses musicales y abajo
-	// los parecidos a lo que descartó (domain.RankFeatured). Si algo no se puede leer, se sigue sin esa parte.
+	// Con sesión: primero los que coinciden con sus intereses musicales (domain.RankFeatured). Nunca se saca ninguno.
+	// Si los intereses no se pueden leer, se sigue sin esa parte.
 	// Los patrocinados quedan siempre en su lugar fijo, con o sin sesión (domain.ArrangeFeatured).
 	var interests []string
-	signals := domain.NewDismissalSignals(nil, nil)
 	if userID, _ := r.Context().Value(UserIDKey).(string); userID != "" {
 		if h.userRepo != nil {
 			if list, _, err := h.userRepo.GetInterests(r.Context(), userID); err == nil {
 				interests = list
 			}
 		}
-		if h.dismissals != nil {
-			if read, err := h.dismissals.Signals(r.Context(), userID); err == nil {
-				signals = read
-			} else {
-				log.Printf("featured dismissal signals: %v", err)
-			}
-		}
 		// La respuesta depende de quien pide.
 		w.Header().Add("Vary", "Authorization")
 		w.Header().Set("Cache-Control", "private, no-store")
 	}
-	events = domain.ArrangeFeatured(events, interests, signals)
+	events = domain.ArrangeFeatured(events, interests)
 
 	h.enrichEventImages(r.Context(), events)
 
