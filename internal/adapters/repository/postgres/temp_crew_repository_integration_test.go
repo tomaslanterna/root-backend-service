@@ -76,7 +76,7 @@ func TestTempCrewPostgresIntegration(t *testing.T) {
 	for _, statement := range []string{
 		`CREATE TABLE users(id UUID PRIMARY KEY DEFAULT gen_random_uuid(), name TEXT, username TEXT UNIQUE, avatar_url TEXT,
  is_kyc_verified BOOLEAN DEFAULT FALSE, followers TEXT[] DEFAULT '{}', following TEXT[] DEFAULT '{}')`,
-		`CREATE TABLE events(test_only BOOLEAN NOT NULL DEFAULT false, id UUID PRIMARY KEY DEFAULT gen_random_uuid(), title TEXT NOT NULL, date TIMESTAMP NOT NULL,
+		`CREATE TABLE events(test_only BOOLEAN NOT NULL DEFAULT false, id UUID PRIMARY KEY DEFAULT gen_random_uuid(), title TEXT NOT NULL, slug TEXT, date TIMESTAMP NOT NULL,
  end_date TIMESTAMPTZ, location TEXT NOT NULL DEFAULT 'Montevideo', cinematic_banner_url TEXT, created_at TIMESTAMP DEFAULT now())`,
 		`CREATE TABLE squads(id UUID PRIMARY KEY DEFAULT gen_random_uuid(), event_id UUID REFERENCES events(id) ON DELETE CASCADE,
  name VARCHAR NOT NULL, chat_room_id UUID, status VARCHAR NOT NULL DEFAULT 'forming', created_at TIMESTAMP DEFAULT now(),
@@ -571,6 +571,42 @@ func TestTempCrewPostgresIntegration(t *testing.T) {
 	anaCrews, err := dance.GetUserCrews(ctx, ana)
 	if err != nil || len(anaCrews) != 1 || anaCrews[0]["topSteps"] != 50 || anaCrews[0]["totalSteps"] != 80 || anaCrews[0]["userRank"] != 1 {
 		t.Fatalf("crew totals use the same rule: %v %v", anaCrews, err)
+	}
+	if top, _ := anaCrews[0]["topMember"].(map[string]interface{}); top["userId"] != ana || top["steps"] != float64(50) {
+		t.Fatalf("the crew leader is who has most steps since joining: %v", anaCrews[0]["topMember"])
+	}
+	// Próxima fiesta: solo las asociadas a la crew que no terminaron; ni pasadas, ni de prueba, ni un "voy" suelto.
+	nextEvent := func(user string) map[string]interface{} {
+		t.Helper()
+		crews, err := dance.GetUserCrews(ctx, user)
+		if err != nil || len(crews) != 1 {
+			t.Fatalf("crews: %v %v", crews, err)
+		}
+		next, _ := crews[0]["nextEvent"].(map[string]interface{})
+		return next
+	}
+	soon, later, hidden, onlyGoing := newEvent("Pronto", 48), newEvent("Más adelante", 96), newEvent("De prueba", 5), newEvent("Voy suelto", 6)
+	mustExec(`UPDATE events SET test_only = true WHERE id = $1`, hidden)
+	mustExec(`UPDATE events SET slug = 'pronto' WHERE id = $1`, soon)
+	mustExec(`INSERT INTO event_rsvps(user_id, event_id, status) VALUES($1,$2,'going')`, ana, onlyGoing)
+	mustExec(`INSERT INTO squad_events(squad_id, event_id) VALUES($1,$2), ($1,$3)`, perm, ev2, hidden)
+	if next := nextEvent(ana); next != nil {
+		t.Fatalf("no upcoming associated event: %v", next)
+	}
+	mustExec(`INSERT INTO squad_events(squad_id, event_id) VALUES($1,$2), ($1,$3)`, perm, later, soon)
+	if next := nextEvent(beto); next["id"] != soon || next["slug"] != "pronto" || next["title"] != "Pronto" {
+		t.Fatalf("the closest associated event, for every member: %v", next)
+	}
+	mustExec(`INSERT INTO squad_events(squad_id, event_id) VALUES($1,$2)`, perm, ev3)
+	if next := nextEvent(ana); next["id"] != ev3 {
+		t.Fatalf("an event in progress is still the next one: %v", next)
+	}
+	// Una crew sin pasos no tiene líder.
+	carla, quiet := newUser("Carla"), uuid.NewString()
+	mustExec(`INSERT INTO squads(id, name, status, type) VALUES($1,'Nueva','active','permanent')`, quiet)
+	mustExec(`INSERT INTO squad_members(squad_id, user_id, role) VALUES($1,$2,'host')`, quiet, carla)
+	if crews, err := dance.GetUserCrews(ctx, carla); err != nil || len(crews) != 1 || crews[0]["topMember"].(map[string]interface{}) != nil {
+		t.Fatalf("a crew without steps has no leader: %v %v", crews, err)
 	}
 	// Las temporales no se mezclan en la lista de crews normales.
 	if soph, _ := dance.GetUserCrews(ctx, sofia); len(soph) != 0 {
