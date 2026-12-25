@@ -106,4 +106,17 @@ func TestListUpcomingGoingEventsPostgres(t *testing.T) {
 	if strings.Join(got, ",") != "en-curso,despues-de-medianoche" {
 		t.Fatalf("fiestas = %v", got)
 	}
+
+	// La cuenta regresiva sale con 4 h o menos, aunque la fiesta empiece después de medianoche.
+	soonUser, soonID := uuid.NewString(), uuid.NewString()
+	if _, err := db.ExecContext(ctx, `INSERT INTO events (id, title, date, location, slug)
+		VALUES ($1, 'en-3h30', (NOW() AT TIME ZONE 'America/Montevideo') + INTERVAL '3 hours 30 minutes', 'x', 'en-3h30')`, soonID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO event_rsvps VALUES ($1, $2, 'going')`, soonUser, soonID); err != nil {
+		t.Fatal(err)
+	}
+	if today, err := repo.GetTodayGoingEvent(ctx, soonUser); err != nil || today.ID != soonID {
+		t.Fatalf("GetTodayGoingEvent a 3 h 30 del inicio: %+v %v", today, err)
+	}
 }

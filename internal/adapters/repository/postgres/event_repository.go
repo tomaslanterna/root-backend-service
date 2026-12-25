@@ -1073,7 +1073,8 @@ func (r *EventRepository) GetTodayGoingEvent(ctx context.Context, userID string)
 		  END
 		  AND (
 		      e.date::date = (NOW() AT TIME ZONE 'America/Montevideo')::date
-		      OR (NOW() AT TIME ZONE 'America/Montevideo') >= e.date - INTERVAL '2 hours'
+		      -- Las que empiezan después de medianoche todavía no son "de hoy": la cuenta regresiva sale 4 h antes.
+		      OR (NOW() AT TIME ZONE 'America/Montevideo') >= e.date - INTERVAL '4 hours'
 		  )
 		ORDER BY e.date ASC
 		LIMIT 1
