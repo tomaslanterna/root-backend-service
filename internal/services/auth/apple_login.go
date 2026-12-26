@@ -116,6 +116,7 @@ func (s *authService) appleAccount(ctx context.Context, claims domain.AppleClaim
 		usernameBase = strings.ReplaceAll(strings.ToLower(name), " ", ".")
 	}
 	now := time.Now()
+	// IsPrivate: las cuentas nuevas nacen privadas (Emil, 26/12); se cambia en Configuración.
 	user := &domain.User{
 		ID:           uuid.NewString(),
 		Email:        email,
@@ -125,6 +126,7 @@ func (s *authService) appleAccount(ctx context.Context, claims domain.AppleClaim
 		Role:         "USER",
 		Followers:    []string{},
 		Following:    []string{},
+		IsPrivate:    true,
 		CreatedAt:    now,
 		UpdatedAt:    now,
 	}

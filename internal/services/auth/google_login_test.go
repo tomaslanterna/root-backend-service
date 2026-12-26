@@ -66,7 +66,7 @@ func TestGoogleUserDatabaseErrorDoesNotCreateAccount(t *testing.T) {
 func TestGoogleUserCreatesNewAccount(t *testing.T) {
 	repo := &googleTestRepo{}
 	u, err := NewAuthService(repo).googleUser(context.Background(), map[string]interface{}{"email": "Nuevo.Raver@gmail.com", "name": "N"})
-	if err != nil || repo.created == nil || u.Username != "nuevo.raver" {
+	if err != nil || repo.created == nil || u.Username != "nuevo.raver" || !u.IsPrivate {
 		t.Fatalf("unexpected: user=%+v err=%v", u, err)
 	}
 }

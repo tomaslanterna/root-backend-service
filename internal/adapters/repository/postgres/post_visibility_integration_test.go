@@ -84,6 +84,18 @@ func TestPostVisibilityPostgres(t *testing.T) {
 
 	repo := &postRepository{db: db}
 
+	// La cantidad de la cabecera del perfil es la de la grilla: sin los ocultos ni los de comunidades.
+	mustExec(`INSERT INTO posts(id, author_id, community_id, content) VALUES ($1, $2, $3, 'muro')`, uuid.NewString(), public, uuid.NewString())
+	for name, want := range map[string]int{public: 1, private: 1, suspended: 0, viewer: 0} {
+		grid, err := repo.GetUserPosts(ctx, name, 50, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if count, err := (&userRepository{db: db}).CountUserPosts(ctx, name); err != nil || count != want || count != len(grid) {
+			t.Errorf("CountUserPosts = %d (%v), want %d, grid %d", count, err, want, len(grid))
+		}
+	}
+
 	ids := func(feed string, viewerID string) map[string]bool {
 		t.Helper()
 		var got []struct{ ID string }
