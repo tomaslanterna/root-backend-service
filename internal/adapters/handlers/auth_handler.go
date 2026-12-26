@@ -3,6 +3,7 @@ package handlers
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"root-backend-service/internal/core/domain"
@@ -178,6 +179,8 @@ func profileRuleError(err error) (string, int, bool) {
 		return "Ese alias ya está en uso.", http.StatusConflict, true
 	case errors.Is(err, domain.ErrInvalidEmail):
 		return "Ingresá un email válido.", http.StatusBadRequest, true
+	case errors.Is(err, domain.ErrBioTooLong):
+		return fmt.Sprintf("La bio puede tener hasta %d caracteres.", domain.MaxBioLength), http.StatusBadRequest, true
 	case errors.Is(err, domain.ErrInvalidDob):
 		return "Ingresá una fecha de nacimiento válida.", http.StatusBadRequest, true
 	case errors.Is(err, domain.ErrIdentityLocked):

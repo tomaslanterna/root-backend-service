@@ -35,6 +35,8 @@ type User struct {
 	Following     []string  `json:"following"`
 	IsKycVerified bool      `json:"isKycVerified"`
 	Country       *string   `json:"country"`
+	// Bio: texto corto del perfil (nil = sin bio).
+	Bio           *string   `json:"bio"`
 	// IsPrivate: solo quienes lo siguen ven sus posts, insignias, eventos y listas; seguir requiere aceptar.
 	IsPrivate     bool      `json:"isPrivate"`
 	// TermsAcceptedAt: cuándo aceptó los Términos y la Política de privacidad (nil si todavía no).

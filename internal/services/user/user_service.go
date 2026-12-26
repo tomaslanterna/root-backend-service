@@ -26,7 +26,7 @@ func UseBlocks(service ports.UserService, blocks ports.BlockRepository) {
 	}
 }
 
-// UseModerator revisa el nombre de perfil con el moderador de contenido antes de guardarlo.
+// UseModerator revisa el nombre y la bio del perfil con el moderador de contenido antes de guardarlo.
 func UseModerator(service ports.UserService, moderator ports.ContentModerationService) {
 	if s, ok := service.(*userService); ok {
 		s.moderator = moderator
@@ -326,7 +326,7 @@ func lockedChange(current *string, requested string) bool {
 	return requested != "" && current != nil && strings.TrimSpace(*current) != "" && !strings.EqualFold(strings.TrimSpace(*current), requested)
 }
 
-func (s *userService) UpdateUser(ctx context.Context, userID, name, newUsername, dob, documentID, country string) (*domain.User, error) {
+func (s *userService) UpdateUser(ctx context.Context, userID, name, newUsername, dob, documentID, country string, bio *string) (*domain.User, error) {
 	// 1. Get current user
 	user, err := s.userRepo.GetUserByID(ctx, userID)
 	if err != nil {
@@ -379,6 +379,22 @@ func (s *userService) UpdateUser(ctx context.Context, userID, name, newUsername,
 			}
 		}
 		user.Name = name
+	}
+	if bio != nil {
+		clean, err := domain.NormalizeBio(*bio)
+		if err != nil {
+			return nil, err
+		}
+		if clean == "" {
+			user.Bio = nil
+		} else {
+			if s.moderator != nil && (user.Bio == nil || clean != *user.Bio) {
+				if err := s.moderator.ValidateContent(ctx, clean); err != nil {
+					return nil, err
+				}
+			}
+			user.Bio = &clean
+		}
 	}
 	if dob != "" {
 		user.Dob = &dob
