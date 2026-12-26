@@ -211,8 +211,12 @@ func (h *UserHandler) GetUser(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		followStatus = domain.FollowStatusNone
 	}
-	// Perfil privado: quien no lo sigue ve nombre, foto y cantidades, pero no el contenido.
+	// Perfil privado: quien no lo sigue ve nombre, foto y cantidades, pero no el contenido ni la bio.
 	canView := !isBlocked && (!user.IsPrivate || currentUserID == user.ID || followStatus == domain.FollowStatusFollowing)
+
+	if !canView {
+		user.Bio = nil
+	}
 
 	// Only the owner sees their private fields (email, dob, document, country).
 	var body interface{} = user.PublicProfile()
@@ -482,6 +486,8 @@ func (h *UserHandler) UpdateMe(w http.ResponseWriter, r *http.Request) {
 		Dob        string `json:"dob"`
 		DocumentID string `json:"documentId"`
 		Country    string `json:"country"`
+		// Bio: ausente o null no la toca; "" la borra.
+		Bio *string `json:"bio"`
 		// AcceptedTerms: true cuando completa el perfil aceptando los Términos y la Política de privacidad.
 		AcceptedTerms bool `json:"acceptedTerms"`
 	}
@@ -502,7 +508,7 @@ func (h *UserHandler) UpdateMe(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	user, err := h.userService.UpdateUser(r.Context(), currentUserID, req.Name, req.Username, req.Dob, req.DocumentID, req.Country)
+	user, err := h.userService.UpdateUser(r.Context(), currentUserID, req.Name, req.Username, req.Dob, req.DocumentID, req.Country, req.Bio)
 	if err != nil {
 		if errors.Is(err, domain.ErrInvalidFullName) {
 			respondWithJSON(w, http.StatusBadRequest, map[string]string{"message": "Ingresá tu nombre y apellido."})

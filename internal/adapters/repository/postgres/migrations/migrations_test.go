@@ -171,7 +171,7 @@ var newSchemaObjects = []string{
 	"crew_finder_locations", "crew_finder_uwb_tokens", "crew_finder_auto_share",
 	"rrpp_event_referrals", "rrpp_signup_referrals",
 	"transfers.", "transfers_", "payment_accounts", "payments", "refunds", "payment_webhook_events", "transfer_disputes",
-	"event_submissions.country", "event_submissions_country_check",
+	"users.bio", "users_bio_check", "event_submissions.country", "event_submissions_country_check",
 	"dance_sessions_event_idx", "event_attendance_event_idx", "post_comments_target_time_idx",
 	"posts_global_feed_idx", "posts_author_profile_idx", "chat_participants_user_idx", "user_blocks_blocked_idx",
 }

@@ -13,7 +13,7 @@ import (
 
 // userColumns son las columnas que se leen de users, en el orden que esperan los Scan de este archivo.
 const userColumns = `id, email, password_hash, name, username, role, avatar_url, dob, document_id, followers, following,
-	is_kyc_verified, country, COALESCE(is_private, false), accepted_terms_at, terms_version, deleted_at, suspended_at, created_at, updated_at`
+	is_kyc_verified, country, bio, COALESCE(is_private, false), accepted_terms_at, terms_version, deleted_at, suspended_at, created_at, updated_at`
 
 type userRepository struct {
 	db *sql.DB
@@ -33,7 +33,7 @@ func (r *userRepository) GetUserByEmail(ctx context.Context, email string) (*dom
 	user := &domain.User{}
 	err := r.db.QueryRowContext(ctx, query, email).Scan(
 		&user.ID, &user.Email, &user.PasswordHash, &user.Name, &user.Username,
-		&user.Role, &user.AvatarURL, &user.Dob, &user.DocumentID, pq.Array(&user.Followers), pq.Array(&user.Following), &user.IsKycVerified, &user.Country, &user.IsPrivate,
+		&user.Role, &user.AvatarURL, &user.Dob, &user.DocumentID, pq.Array(&user.Followers), pq.Array(&user.Following), &user.IsKycVerified, &user.Country, &user.Bio, &user.IsPrivate,
 		&user.TermsAcceptedAt, &user.TermsVersion, &user.DeletedAt, &user.SuspendedAt, &user.CreatedAt, &user.UpdatedAt,
 	)
 	
@@ -53,7 +53,7 @@ func (r *userRepository) GetUserByUsername(ctx context.Context, username string)
 	user := &domain.User{}
 	err := r.db.QueryRowContext(ctx, query, username).Scan(
 		&user.ID, &user.Email, &user.PasswordHash, &user.Name, &user.Username,
-		&user.Role, &user.AvatarURL, &user.Dob, &user.DocumentID, pq.Array(&user.Followers), pq.Array(&user.Following), &user.IsKycVerified, &user.Country, &user.IsPrivate,
+		&user.Role, &user.AvatarURL, &user.Dob, &user.DocumentID, pq.Array(&user.Followers), pq.Array(&user.Following), &user.IsKycVerified, &user.Country, &user.Bio, &user.IsPrivate,
 		&user.TermsAcceptedAt, &user.TermsVersion, &user.DeletedAt, &user.SuspendedAt, &user.CreatedAt, &user.UpdatedAt,
 	)
 	if err != nil {
@@ -74,7 +74,7 @@ func (r *userRepository) GetUserByID(ctx context.Context, id string) (*domain.Us
 	`
 	err := r.db.QueryRowContext(ctx, sqlQuery, id).Scan(
 		&user.ID, &user.Email, &user.PasswordHash, &user.Name, &user.Username,
-		&user.Role, &user.AvatarURL, &user.Dob, &user.DocumentID, pq.Array(&user.Followers), pq.Array(&user.Following), &user.IsKycVerified, &user.Country, &user.IsPrivate,
+		&user.Role, &user.AvatarURL, &user.Dob, &user.DocumentID, pq.Array(&user.Followers), pq.Array(&user.Following), &user.IsKycVerified, &user.Country, &user.Bio, &user.IsPrivate,
 		&user.TermsAcceptedAt, &user.TermsVersion, &user.DeletedAt, &user.SuspendedAt, &user.CreatedAt, &user.UpdatedAt,
 	)
 	if err != nil {
@@ -105,10 +105,10 @@ func (r *userRepository) CreateUser(ctx context.Context, user *domain.User) erro
 func (r *userRepository) UpdateUser(ctx context.Context, user *domain.User) error {
 	sqlQuery := `
 		UPDATE users 
-		SET username = $1, dob = $2, document_id = $3, country = $4, name = $5, updated_at = NOW()
-		WHERE id = $6
+		SET username = $1, dob = $2, document_id = $3, country = $4, name = $5, bio = $6, updated_at = NOW()
+		WHERE id = $7
 	`
-	_, err := r.db.ExecContext(ctx, sqlQuery, user.Username, user.Dob, user.DocumentID, user.Country, user.Name, user.ID)
+	_, err := r.db.ExecContext(ctx, sqlQuery, user.Username, user.Dob, user.DocumentID, user.Country, user.Name, user.Bio, user.ID)
 	return err
 }
 
@@ -359,7 +359,7 @@ func (r *userRepository) SearchUsers(ctx context.Context, query string, currentU
 		var user domain.User
 		err := rows.Scan(
 			&user.ID, &user.Email, &user.PasswordHash, &user.Name, &user.Username,
-			&user.Role, &user.AvatarURL, &user.Dob, &user.DocumentID, pq.Array(&user.Followers), pq.Array(&user.Following), &user.IsKycVerified, &user.Country, &user.IsPrivate,
+			&user.Role, &user.AvatarURL, &user.Dob, &user.DocumentID, pq.Array(&user.Followers), pq.Array(&user.Following), &user.IsKycVerified, &user.Country, &user.Bio, &user.IsPrivate,
 		&user.TermsAcceptedAt, &user.TermsVersion, &user.DeletedAt, &user.SuspendedAt, &user.CreatedAt, &user.UpdatedAt,
 		)
 		if err != nil {

@@ -86,7 +86,12 @@ func (s *profileUserService) GetUserByUsername(context.Context, string, string) 
 
 func getProfile(t *testing.T, viewerID string) map[string]interface{} {
 	t.Helper()
-	h := NewUserHandler(&profileUserService{user: sampleUser()}, nil)
+	return getProfileOf(t, sampleUser(), viewerID)
+}
+
+func getProfileOf(t *testing.T, user domain.User, viewerID string) map[string]interface{} {
+	t.Helper()
+	h := NewUserHandler(&profileUserService{user: user}, nil)
 	req := httptest.NewRequest(http.MethodGet, "/v1/users/ana", nil)
 	rctx := chi.NewRouteContext()
 	rctx.URLParams.Add("username", "ana")
@@ -130,5 +135,31 @@ func TestGetUserShowsOwnerTheirPrivateFields(t *testing.T) {
 	}
 	if _, ok := got["passwordHash"]; ok {
 		t.Error("password hash must never be serialized")
+	}
+}
+
+// La bio la ve quien puede ver el perfil; en uno privado, solo el dueño y sus seguidores.
+func TestGetUserBioFollowsProfilePrivacy(t *testing.T) {
+	bio := "Techno y mate"
+	for name, c := range map[string]struct {
+		private bool
+		viewer  string
+		visible bool
+	}{
+		"público sin sesión": {false, "", true},
+		"privado, otro":      {true, "u9", false},
+		"privado, el dueño":  {true, "u1", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			user := sampleUser()
+			user.Bio, user.IsPrivate = &bio, c.private
+			got, present := getProfileOf(t, user, c.viewer)["bio"]
+			if !present {
+				t.Fatal("bio must always be in the response")
+			}
+			if (got == bio) != c.visible {
+				t.Fatalf("bio = %v, visible = %v", got, c.visible)
+			}
+		})
 	}
 }

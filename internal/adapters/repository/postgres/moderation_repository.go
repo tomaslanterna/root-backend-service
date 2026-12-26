@@ -316,9 +316,9 @@ func (r *ModerationRepository) DeleteAccount(ctx context.Context, userID string,
 	defer tx.Rollback()
 
 	var snapshot domain.DeletedAccountSnapshot
-	err = tx.QueryRowContext(ctx, `SELECT email, COALESCE(name, ''), username, dob, document_id, country, avatar_url
+	err = tx.QueryRowContext(ctx, `SELECT email, COALESCE(name, ''), username, dob, document_id, country, avatar_url, bio
 		FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`, userID).
-		Scan(&snapshot.Email, &snapshot.Name, &snapshot.Username, &snapshot.Dob, &snapshot.DocumentID, &snapshot.Country, &snapshot.AvatarURL)
+		Scan(&snapshot.Email, &snapshot.Name, &snapshot.Username, &snapshot.Dob, &snapshot.DocumentID, &snapshot.Country, &snapshot.AvatarURL, &snapshot.Bio)
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.ErrUserNotFound
 	}
@@ -362,7 +362,7 @@ func (r *ModerationRepository) DeleteAccount(ctx context.Context, userID string,
 		{`UPDATE users SET name = 'Usuario eliminado',
 			username = 'eliminado_' || left(replace(id::text, '-', ''), 12),
 			email = 'deleted+' || id::text || '@invalid.root',
-			password_hash = '!deleted', avatar_url = NULL, dob = NULL, document_id = NULL,
+			password_hash = '!deleted', avatar_url = NULL, bio = NULL, dob = NULL, document_id = NULL,
 			followers = '{}', following = '{}', favorite_genres = '{}', is_private = TRUE, is_kyc_verified = FALSE,
 			deleted_at = NOW(), session_version = session_version + 1, updated_at = NOW()
 			WHERE id = $1`, []any{userID}},

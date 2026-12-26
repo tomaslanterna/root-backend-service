@@ -19,6 +19,7 @@ type PublicProfile struct {
 	Username       string   `json:"username"`
 	Role           string   `json:"role"`
 	AvatarURL      *string  `json:"avatarUrl"`
+	Bio            *string  `json:"bio"`
 	IsKycVerified  bool     `json:"isKycVerified"`
 	IsPrivate      bool     `json:"isPrivate"`
 	Followers      []string `json:"followers"`
@@ -59,6 +60,7 @@ func (u User) PublicProfile() PublicProfile {
 		Username:       u.Username,
 		Role:           u.Role,
 		AvatarURL:      u.AvatarURL,
+		Bio:            u.Bio,
 		IsKycVerified:  u.IsKycVerified,
 		IsPrivate:      u.IsPrivate,
 		Followers:      followers,

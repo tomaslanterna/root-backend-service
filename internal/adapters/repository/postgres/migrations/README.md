@@ -21,6 +21,7 @@ espera y después no encuentra nada pendiente.
 | 15 | `sql/00015_transferencias_mercado_pago.sql` | Reventa con Mercado Pago Split: estados y columnas nuevas en `transfers` (moneda, precio original, cargos, plazos), `payment_accounts` (cuenta de Mercado Pago de cada vendedor, tokens cifrados), `payments`, `refunds`, `payment_webhook_events` y `transfer_disputes`. Solo agrega. |
 | 16 | `sql/00016_tope_por_comprobante.sql` | Tope por comprobante en `transfers`: `proof_order_key` (la compra del comprobante) y `proof_quantity` (entradas de la tanda), con el índice `transfers_proof_order_idx`. Solo agrega. |
 | 19 | `sql/00019_link_de_entradas_por_rrpp.sql` | Link de entradas por RRPP: `event_rrpps.ticket_url` (nullable, solo `https://` y hasta 2048 caracteres, con un CHECK `NOT VALID`). Solo agrega. |
+| 21 | `sql/00021_bio_del_perfil.sql` | Bio del perfil: `users.bio` (nullable, hasta 150 caracteres con un CHECK `NOT VALID`). Solo agrega. |
 
 Las tablas base (`users`, `events`, `squads`, `chats`, `messages`, `posts`, `communities`, …) se crearon
 a mano antes de que el esquema viviera en el código, así que el baseline asume que existen. Para poder
@@ -32,10 +33,10 @@ crear una base desde cero hace falta agregar su definición (a partir de un `pg_
 
    ```sql
    -- +goose Up
-   ALTER TABLE users ADD COLUMN IF NOT EXISTS bio TEXT;
+   ALTER TABLE users ADD COLUMN IF NOT EXISTS apodo TEXT;
 
    -- +goose Down
-   ALTER TABLE users DROP COLUMN IF EXISTS bio;
+   ALTER TABLE users DROP COLUMN IF EXISTS apodo;
    ```
 
 2. Cada archivo corre una sola vez y dentro de una transacción. Para algo que no puede ir en una

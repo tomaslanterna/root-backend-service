@@ -107,6 +107,7 @@ type DeletedAccountSnapshot struct {
 	DocumentID *string `json:"documentId,omitempty"`
 	Country    *string `json:"country,omitempty"`
 	AvatarURL  *string `json:"avatarUrl,omitempty"`
+	Bio        *string `json:"bio,omitempty"`
 	// ObjectKeys son las claves de S3 (avatar, posts y verificación de identidad) que se borran en la purga.
 	ObjectKeys []string `json:"objectKeys"`
 }

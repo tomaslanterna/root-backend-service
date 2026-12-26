@@ -3,6 +3,7 @@ package user
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"root-backend-service/internal/core/domain"
@@ -71,14 +72,14 @@ func TestUpdateUserLowercasesAndChecksUsername(t *testing.T) {
 	repo := newProfileUsers(ana, bruno)
 	svc := NewUserService(repo)
 
-	if _, err := svc.UpdateUser(context.Background(), "ana", "", "BRUNO", "", "", ""); err == nil || err.Error() != "username is already taken" {
+	if _, err := svc.UpdateUser(context.Background(), "ana", "", "BRUNO", "", "", "", nil); err == nil || err.Error() != "username is already taken" {
 		t.Fatalf("se esperaba username ocupado, vino %v", err)
 	}
 	if repo.saved != nil {
 		t.Fatal("no debería guardar")
 	}
 
-	user, err := svc.UpdateUser(context.Background(), "ana", "", "AnaBaila", "", "", "")
+	user, err := svc.UpdateUser(context.Background(), "ana", "", "AnaBaila", "", "", "", nil)
 	if err != nil {
 		t.Fatalf("UpdateUser: %v", err)
 	}
@@ -87,7 +88,7 @@ func TestUpdateUserLowercasesAndChecksUsername(t *testing.T) {
 	}
 
 	// Mismo username en otra capitalización: no es "ocupado" por sí mismo.
-	if _, err := svc.UpdateUser(context.Background(), "ana", "", "ANA", "", "", ""); err != nil {
+	if _, err := svc.UpdateUser(context.Background(), "ana", "", "ANA", "", "", "", nil); err != nil {
 		t.Fatalf("volver a mandar el propio username no debería fallar: %v", err)
 	}
 }
@@ -99,16 +100,16 @@ func TestUpdateUserValidatesAndModeratesName(t *testing.T) {
 	svc := NewUserService(repo)
 	UseModerator(svc, moderator)
 
-	if _, err := svc.UpdateUser(context.Background(), "ana", "Ana", "", "", "", ""); !errors.Is(err, domain.ErrInvalidFullName) {
+	if _, err := svc.UpdateUser(context.Background(), "ana", "Ana", "", "", "", "", nil); !errors.Is(err, domain.ErrInvalidFullName) {
 		t.Fatalf("un nombre sin apellido debería fallar: %v", err)
 	}
-	if _, err := svc.UpdateUser(context.Background(), "ana", "Ana Pérez", "", "", "", ""); err != nil {
+	if _, err := svc.UpdateUser(context.Background(), "ana", "Ana Pérez", "", "", "", "", nil); err != nil {
 		t.Fatal(err)
 	}
 	if moderator.calls != 0 {
 		t.Fatalf("un nombre sin cambios no pasa por el moderador (llamadas: %d)", moderator.calls)
 	}
-	if _, err := svc.UpdateUser(context.Background(), "ana", "Ana Gómez", "", "", "", ""); err != nil {
+	if _, err := svc.UpdateUser(context.Background(), "ana", "Ana Gómez", "", "", "", "", nil); err != nil {
 		t.Fatal(err)
 	}
 	if moderator.calls != 1 || repo.saved.Name != "Ana Gómez" {
@@ -117,7 +118,7 @@ func TestUpdateUserValidatesAndModeratesName(t *testing.T) {
 
 	moderator.err = domain.ErrContentPolicyViolation
 	repo.saved = nil
-	if _, err := svc.UpdateUser(context.Background(), "ana", "Nombre Feo", "", "", "", ""); !errors.Is(err, domain.ErrContentPolicyViolation) || repo.saved != nil {
+	if _, err := svc.UpdateUser(context.Background(), "ana", "Nombre Feo", "", "", "", "", nil); !errors.Is(err, domain.ErrContentPolicyViolation) || repo.saved != nil {
 		t.Fatalf("nombre bloqueado: err=%v guardado=%v", err, repo.saved)
 	}
 }
@@ -128,7 +129,7 @@ func TestUpdateUserOnlyOverwritesFieldsThatCome(t *testing.T) {
 	repo := newProfileUsers(ana)
 	svc := NewUserService(repo)
 
-	if _, err := svc.UpdateUser(context.Background(), "ana", "", "", "", "", "AR"); err != nil {
+	if _, err := svc.UpdateUser(context.Background(), "ana", "", "", "", "", "AR", nil); err != nil {
 		t.Fatal(err)
 	}
 	saved := repo.saved
@@ -140,11 +141,11 @@ func TestUpdateUserOnlyOverwritesFieldsThatCome(t *testing.T) {
 func TestUpdateUserErrors(t *testing.T) {
 	repo := newProfileUsers(&domain.User{ID: "ana", Username: "ana"})
 	svc := NewUserService(repo)
-	if _, err := svc.UpdateUser(context.Background(), "nadie", "", "", "", "", ""); !errors.Is(err, domain.ErrUserNotFound) {
+	if _, err := svc.UpdateUser(context.Background(), "nadie", "", "", "", "", "", nil); !errors.Is(err, domain.ErrUserNotFound) {
 		t.Fatalf("usuario inexistente: %v", err)
 	}
 	repo.saveErr = errors.New("db down")
-	if _, err := svc.UpdateUser(context.Background(), "ana", "", "", "", "", "UY"); err == nil {
+	if _, err := svc.UpdateUser(context.Background(), "ana", "", "", "", "", "UY", nil); err == nil {
 		t.Fatal("se esperaba el error al guardar")
 	}
 }
@@ -231,21 +232,21 @@ func TestUpdateUserLocksVerifiedIdentity(t *testing.T) {
 	repo := newProfileUsers(ana)
 	svc := NewUserService(repo)
 	for _, c := range [][3]string{{"1990-01-01", "", ""}, {"", "87654321", ""}, {"", "", "AR"}} {
-		if _, err := svc.UpdateUser(context.Background(), "ana", "", "", c[0], c[1], c[2]); !errors.Is(err, domain.ErrIdentityLocked) {
+		if _, err := svc.UpdateUser(context.Background(), "ana", "", "", c[0], c[1], c[2], nil); !errors.Is(err, domain.ErrIdentityLocked) {
 			t.Fatalf("change %v: expected ErrIdentityLocked, got %v", c, err)
 		}
 	}
 	// Mandar los mismos datos (la app reenvía el formulario completo) no es un cambio.
-	if _, err := svc.UpdateUser(context.Background(), "ana", "", "", dob, doc, "uy"); err != nil {
+	if _, err := svc.UpdateUser(context.Background(), "ana", "", "", dob, doc, "uy", nil); err != nil {
 		t.Fatalf("same data should pass: %v", err)
 	}
 	// Sin KYC se puede cambiar, pero la fecha tiene que ser válida.
 	bruno := &domain.User{ID: "bruno", Username: "bruno", Name: "Bruno Díaz"}
 	svc = NewUserService(newProfileUsers(bruno))
-	if _, err := svc.UpdateUser(context.Background(), "bruno", "", "", "17/05/2000", "", ""); !errors.Is(err, domain.ErrInvalidDob) {
+	if _, err := svc.UpdateUser(context.Background(), "bruno", "", "", "17/05/2000", "", "", nil); !errors.Is(err, domain.ErrInvalidDob) {
 		t.Fatalf("expected ErrInvalidDob, got %v", err)
 	}
-	if _, err := svc.UpdateUser(context.Background(), "bruno", "", "me", "", "", ""); !errors.Is(err, domain.ErrInvalidUsername) {
+	if _, err := svc.UpdateUser(context.Background(), "bruno", "", "me", "", "", "", nil); !errors.Is(err, domain.ErrInvalidUsername) {
 		t.Fatalf("expected ErrInvalidUsername, got %v", err)
 	}
 }
@@ -263,5 +264,40 @@ func TestRemoveAvatarClearsPhotoAndReturnsPrevious(t *testing.T) {
 	}
 	if _, _, err := NewUserService(repo).RemoveAvatar(context.Background(), "nadie"); !errors.Is(err, domain.ErrUserNotFound) {
 		t.Fatalf("usuario inexistente: err = %v", err)
+	}
+}
+
+func TestUpdateUserBio(t *testing.T) {
+	old := "Techno"
+	ana := &domain.User{ID: "ana", Username: "ana", Name: "Ana Pérez", Bio: &old}
+	repo := newProfileUsers(ana)
+	svc := NewUserService(repo)
+	moderator := &countingModerator{}
+	UseModerator(svc, moderator)
+	update := func(bio *string) (*domain.User, error) {
+		repo.saved = nil
+		return svc.UpdateUser(context.Background(), "ana", "", "", "", "", "", bio)
+	}
+	text := func(s string) *string { return &s }
+
+	// Sin bio en el pedido, o igual a la guardada, queda como estaba y no se vuelve a moderar.
+	for _, bio := range []*string{nil, text(" Techno ")} {
+		if user, err := update(bio); err != nil || user.Bio == nil || *user.Bio != old || moderator.calls != 0 {
+			t.Fatalf("bio = %v, err = %v, moderaciones = %d", user, err, moderator.calls)
+		}
+	}
+	if user, err := update(text("  House   y mate ")); err != nil || *user.Bio != "House y mate" || moderator.calls != 1 {
+		t.Fatalf("bio nueva: %v, %v, moderaciones = %d", user, err, moderator.calls)
+	}
+	// Vacía la borra, sin moderar.
+	if user, err := update(text("  ")); err != nil || user.Bio != nil || repo.saved == nil || moderator.calls != 1 {
+		t.Fatalf("bio vacía: %v, %v", user, err)
+	}
+	if _, err := update(text(strings.Repeat("a", domain.MaxBioLength+1))); !errors.Is(err, domain.ErrBioTooLong) || repo.saved != nil {
+		t.Fatalf("larga: err = %v", err)
+	}
+	moderator.err = domain.ErrContentPolicyViolation
+	if _, err := update(text("algo feo")); !errors.Is(err, domain.ErrContentPolicyViolation) || repo.saved != nil {
+		t.Fatalf("moderada: err = %v", err)
 	}
 }

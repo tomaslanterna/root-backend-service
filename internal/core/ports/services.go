@@ -30,7 +30,8 @@ type UserService interface {
 	UnfollowUser(ctx context.Context, currentUserID, targetUsername string) error
 	GetFollowers(ctx context.Context, targetUsername, viewerID string, limit, offset int) ([]domain.FollowListUser, int, error)
 	GetFollowing(ctx context.Context, targetUsername, viewerID string, limit, offset int) ([]domain.FollowListUser, int, error)
-	UpdateUser(ctx context.Context, userID, name, newUsername, dob, documentID, country string) (*domain.User, error)
+	// UpdateUser cambia solo lo que viene: un texto vacío no toca el dato. bio nil no la toca; vacía la borra.
+	UpdateUser(ctx context.Context, userID, name, newUsername, dob, documentID, country string, bio *string) (*domain.User, error)
 	UpdateAvatar(ctx context.Context, userID, avatar string) (*domain.User, error)
 	// RemoveAvatar deja al usuario sin foto de perfil y devuelve la foto que tenía (vacía si no tenía).
 	RemoveAvatar(ctx context.Context, userID string) (user *domain.User, previous string, err error)
