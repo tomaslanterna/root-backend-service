@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -66,7 +67,8 @@ func TestSearchUsersExposesOnlyPublicFields(t *testing.T) {
 
 type profileUserService struct {
 	ports.UserService
-	user domain.User
+	user     domain.User
+	countErr error
 }
 
 // Sin bloqueos entre quien mira y el perfil.
@@ -78,6 +80,8 @@ func (s *profileUserService) BlockState(context.Context, string, string) (bool, 
 func (s *profileUserService) FollowStatus(context.Context, string, *domain.User) (string, error) {
 	return domain.FollowStatusNone, nil
 }
+
+func (s *profileUserService) PostsCount(context.Context, string) (int, error) { return 41, s.countErr }
 
 func (s *profileUserService) GetUserByUsername(context.Context, string, string) (*domain.User, bool, error) {
 	u := s.user
@@ -91,7 +95,13 @@ func getProfile(t *testing.T, viewerID string) map[string]interface{} {
 
 func getProfileOf(t *testing.T, user domain.User, viewerID string) map[string]interface{} {
 	t.Helper()
-	h := NewUserHandler(&profileUserService{user: user}, nil)
+	profile, _ := getProfileResponse(t, &profileUserService{user: user}, viewerID)["user"].(map[string]interface{})
+	return profile
+}
+
+func getProfileResponse(t *testing.T, service *profileUserService, viewerID string) map[string]interface{} {
+	t.Helper()
+	h := NewUserHandler(service, nil)
 	req := httptest.NewRequest(http.MethodGet, "/v1/users/ana", nil)
 	rctx := chi.NewRouteContext()
 	rctx.URLParams.Add("username", "ana")
@@ -104,13 +114,42 @@ func getProfileOf(t *testing.T, user domain.User, viewerID string) map[string]in
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
 	}
-	var body struct {
-		User map[string]interface{} `json:"user"`
-	}
+	var body map[string]interface{}
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
 	}
-	return body.User
+	return body
+}
+
+// Perfil privado sin seguirlo: se ven las cantidades (fotos, seguidores, seguidos), pero no quiénes son.
+func TestGetUserPrivateProfileShowsOnlyCounts(t *testing.T) {
+	user := sampleUser()
+	user.IsPrivate = true
+	body := getProfileResponse(t, &profileUserService{user: user}, "u9")
+	got := body["user"].(map[string]interface{})
+	if body["canViewContent"] != false || body["postsCount"] != float64(41) {
+		t.Errorf("canViewContent = %v, postsCount = %v", body["canViewContent"], body["postsCount"])
+	}
+	if got["followersCount"] != float64(2) || got["followingCount"] != float64(1) {
+		t.Errorf("counts = %v / %v", got["followersCount"], got["followingCount"])
+	}
+	for _, list := range []string{"followers", "following"} {
+		if ids, ok := got[list].([]interface{}); !ok || len(ids) != 0 {
+			t.Errorf("%s = %v, want []", list, got[list])
+		}
+	}
+	// El dueño sigue viendo todo.
+	own := getProfileResponse(t, &profileUserService{user: user}, "u1")
+	if ids := own["user"].(map[string]interface{})["followers"].([]interface{}); len(ids) != 2 || own["postsCount"] != float64(41) {
+		t.Errorf("own profile: followers %v postsCount %v", ids, own["postsCount"])
+	}
+}
+
+func TestGetUserWithoutPostsCount(t *testing.T) {
+	body := getProfileResponse(t, &profileUserService{user: sampleUser(), countErr: errors.New("db")}, "")
+	if _, ok := body["postsCount"]; ok {
+		t.Errorf("postsCount must be missing when it could not be read: %v", body["postsCount"])
+	}
 }
 
 func TestGetUserHidesPrivateFieldsFromOthers(t *testing.T) {

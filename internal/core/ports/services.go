@@ -23,6 +23,8 @@ type UserService interface {
 	FollowUser(ctx context.Context, currentUserID, targetUsername string) (string, error)
 	FollowStatus(ctx context.Context, viewerID string, target *domain.User) (string, error)
 	CanViewProfile(ctx context.Context, viewerID, targetUsername string) (*domain.User, bool, error)
+	// PostsCount es la cantidad de fotos del perfil: se muestra siempre, también en uno privado que no se sigue.
+	PostsCount(ctx context.Context, userID string) (int, error)
 	SetPrivacy(ctx context.Context, userID string, isPrivate bool) error
 	ListFollowRequests(ctx context.Context, userID string) ([]domain.FollowListUser, error)
 	AcceptFollowRequest(ctx context.Context, userID, requesterUsername string) error

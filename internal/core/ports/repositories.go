@@ -22,6 +22,8 @@ type UserRepository interface {
 	GetInterests(ctx context.Context, userID string) (genres []string, answered bool, err error)
 	SetInterests(ctx context.Context, userID string, genres []string) error
 	SetPrivate(ctx context.Context, userID string, isPrivate bool) error
+	// CountUserPosts cuenta los posts del perfil (los mismos que lista PostRepository.GetUserPosts).
+	CountUserPosts(ctx context.Context, userID string) (int, error)
 	CreateFollowRequest(ctx context.Context, requesterID, targetID string) error
 	DeleteFollowRequest(ctx context.Context, requesterID, targetID string) (bool, error)
 	HasFollowRequest(ctx context.Context, requesterID, targetID string) (bool, error)

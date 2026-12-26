@@ -402,3 +402,17 @@ func (r *userRepository) AcceptTerms(ctx context.Context, userID, version string
 	}
 	return nil
 }
+
+// CountUserPosts cuenta los posts del perfil con las mismas condiciones que GetUserPosts (post_repository.go): fuera de
+// comunidades y sin los ocultos por moderación.
+func (r *userRepository) CountUserPosts(ctx context.Context, userID string) (int, error) {
+	var count int
+	err := r.db.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM posts p JOIN users u ON u.id = p.author_id
+		WHERE p.author_id = $1::uuid AND p.community_id IS NULL AND p.hidden_at IS NULL AND u.suspended_at IS NULL`,
+		uuidArg(userID)).Scan(&count)
+	if err != nil {
+		return 0, fmt.Errorf("counting user posts: %w", err)
+	}
+	return count, nil
+}

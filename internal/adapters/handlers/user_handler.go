@@ -219,7 +219,12 @@ func (h *UserHandler) GetUser(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Only the owner sees their private fields (email, dob, document, country).
-	var body interface{} = user.PublicProfile()
+	profile := user.PublicProfile()
+	if !canView {
+		// Las cantidades se ven siempre; quiénes son, solo si puede ver el contenido (igual que las listas).
+		profile.Followers, profile.Following = []string{}, []string{}
+	}
+	var body interface{} = profile
 	if currentUserID != "" && currentUserID == user.ID {
 		body = user
 	}
@@ -229,6 +234,12 @@ func (h *UserHandler) GetUser(w http.ResponseWriter, r *http.Request) {
 		"followStatus":   followStatus,
 		"canViewContent": canView,
 		"isBlocked":      isBlocked,
+	}
+	// Sin el dato la app no muestra un número: un error acá no tiene que impedir ver el perfil.
+	if count, err := h.userService.PostsCount(r.Context(), user.ID); err != nil {
+		log.Printf("counting posts of profile %s: %v", user.ID, err)
+	} else {
+		response["postsCount"] = count
 	}
 	respondWithJSON(w, http.StatusOK, response)
 }

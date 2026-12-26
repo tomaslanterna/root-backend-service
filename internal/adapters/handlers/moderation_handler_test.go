@@ -158,6 +158,8 @@ func (s *blockedProfileService) FollowStatus(context.Context, string, *domain.Us
 	return domain.FollowStatusNone, nil
 }
 
+func (s *blockedProfileService) PostsCount(context.Context, string) (int, error) { return 0, nil }
+
 func (s *blockedProfileService) FollowUser(context.Context, string, string) (string, error) {
 	return "", s.followErr
 }
