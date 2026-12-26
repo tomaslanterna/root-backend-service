@@ -37,7 +37,7 @@ func TestRegisterAlwaysCreatesUsersWithTerms(t *testing.T) {
 		t.Fatal(err)
 	}
 	u := repo.created
-	if u == nil || u.Role != "USER" || u.TermsAcceptedAt == nil || u.TermsVersion == nil || *u.TermsVersion != domain.CurrentTermsVersion {
+	if u == nil || !u.IsPrivate || u.Role != "USER" || u.TermsAcceptedAt == nil || u.TermsVersion == nil || *u.TermsVersion != domain.CurrentTermsVersion {
 		t.Fatalf("created %+v", u)
 	}
 	if _, err := svc.Register(context.Background(), "Ana Paz", "ana", "ana@example.com", "Password123", "", nil, nil, nil); !errors.Is(err, domain.ErrTermsNotAccepted) {

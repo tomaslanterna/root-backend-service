@@ -41,6 +41,7 @@ func (s *authService) googleUser(ctx context.Context, claims map[string]interfac
 	}
 
 	now := time.Now()
+	// IsPrivate: las cuentas nuevas nacen privadas (Emil, 26/12); se cambia en Configuración.
 	user = &domain.User{
 		ID:            uuid.New().String(),
 		Email:         email,
@@ -52,6 +53,7 @@ func (s *authService) googleUser(ctx context.Context, claims map[string]interfac
 		Followers:     []string{},
 		Following:     []string{},
 		IsKycVerified: false,
+		IsPrivate:     true,
 		CreatedAt:     now,
 		UpdatedAt:     now,
 	}

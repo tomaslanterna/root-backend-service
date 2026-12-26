@@ -163,6 +163,7 @@ func (s *authService) Register(ctx context.Context, name, username, email, passw
 
 	// 4. Create User Model
 	now := time.Now()
+	// IsPrivate: las cuentas nuevas nacen privadas (Emil, 26/12); se cambia en Configuración.
 	user := &domain.User{
 		ID:              uuid.New().String(),
 		Email:           email,
@@ -176,6 +177,7 @@ func (s *authService) Register(ctx context.Context, name, username, email, passw
 		Followers:       []string{},
 		Following:       []string{},
 		IsKycVerified:   false,
+		IsPrivate:       true,
 		CreatedAt:       now,
 		UpdatedAt:       now,
 		TermsAcceptedAt: &now,

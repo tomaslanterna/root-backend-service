@@ -296,7 +296,7 @@ func TestAppleLoginFlows(t *testing.T) {
 		ids := &appleIdentitiesFake{subjects: map[string]string{}, refresh: map[string]string{}}
 		svc, _ := appleService(users, ids, domain.AppleClaims{Subject: "sub", Audience: testBundleID, Email: "x1y2@privaterelay.appleid.com", EmailVerified: true, PrivateEmail: true})
 		_, user, err := svc.AppleLogin(context.Background(), input)
-		if err != nil || len(users.created) != 1 {
+		if err != nil || len(users.created) != 1 || !user.IsPrivate {
 			t.Fatalf("user=%+v err=%v", user, err)
 		}
 		created := users.created[0]

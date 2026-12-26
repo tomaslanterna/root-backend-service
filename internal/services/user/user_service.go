@@ -167,6 +167,11 @@ func (s *userService) CanViewProfile(ctx context.Context, viewerID, targetUserna
 	return target, false, nil
 }
 
+// PostsCount cuenta los posts del perfil para la cabecera (los mismos que muestra la grilla).
+func (s *userService) PostsCount(ctx context.Context, userID string) (int, error) {
+	return s.userRepo.CountUserPosts(ctx, userID)
+}
+
 // SetPrivacy cambia el perfil entre público y privado. Al volverlo público, las solicitudes pendientes
 // pasan a ser seguidores (ya no hay nada que aprobar). A propósito no se notifica a esas personas: nadie
 // aceptó su solicitud (decir "aceptó" sería falso), puede ser una tanda grande de avisos de golpe y les
