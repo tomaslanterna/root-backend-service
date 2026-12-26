@@ -701,6 +701,11 @@ func (r *danceRepository) GetUserCrews(ctx context.Context, userID string) ([]ma
 		return []map[string]interface{}{}, nil
 	}
 
+	nextEvents, err := r.nextCrewEvents(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+
 	// crew_steps se calcula solo para las crews permanentes de esta persona: antes sumaba los pasos de todos los
 	// miembros de todas las crews (incluidas temporales y del matcher) en cada pedido.
 	query := `
@@ -749,7 +754,17 @@ func (r *danceRepository) GetUserCrews(ctx context.Context, userID string) ([]ma
 		           FROM squad_members m
 		           JOIN users u ON u.id = m.user_id
 		           WHERE m.squad_id = s.id
-		       ), '[]'::jsonb) as members_json
+		       ), '[]'::jsonb) as members_json,
+		       (
+		           -- Quien más pasos tiene; con empate, quien se unió antes (igual que el ranking). NULL si nadie sumó.
+		           SELECT jsonb_build_object('userId', u.id, 'username', u.username, 'steps', cs.total_steps)
+		           FROM crew_steps cs
+		           JOIN users u ON u.id = cs.user_id
+		           JOIN squad_members m ON m.squad_id = cs.squad_id AND m.user_id = cs.user_id
+		           WHERE cs.squad_id = s.id AND cs.total_steps > 0
+		           ORDER BY cs.total_steps DESC, m.joined_at ASC
+		           LIMIT 1
+		       ) as top_member_json
 		FROM squads s
 		JOIN squad_members sm ON sm.squad_id = s.id AND sm.user_id = $1::uuid
 		LEFT JOIN crew_totals ct ON ct.squad_id = s.id
@@ -769,12 +784,16 @@ func (r *danceRepository) GetUserCrews(ctx context.Context, userID string) ([]ma
 		var inviteCode *string
 		var isPublic bool
 		var memberCount, topSteps, totalSteps, userRank int
-		var membersBytes []byte
-		if err := rows.Scan(&id, &name, &crewType, &inviteCode, &status, &chatRoomID, &isPublic, &memberCount, &topSteps, &totalSteps, &userRank, &membersBytes); err != nil {
+		var membersBytes, topMemberBytes []byte
+		if err := rows.Scan(&id, &name, &crewType, &inviteCode, &status, &chatRoomID, &isPublic, &memberCount, &topSteps, &totalSteps, &userRank, &membersBytes, &topMemberBytes); err != nil {
 			return nil, err
 		}
 		var members []map[string]interface{}
 		_ = json.Unmarshal(membersBytes, &members)
+		var topMember map[string]interface{} // nil → null
+		if topMemberBytes != nil {
+			_ = json.Unmarshal(topMemberBytes, &topMember)
+		}
 
 		crews = append(crews, map[string]interface{}{
 			"id":          id,
@@ -789,9 +808,40 @@ func (r *danceRepository) GetUserCrews(ctx context.Context, userID string) ([]ma
 			"totalSteps":  totalSteps,
 			"userRank":    userRank,
 			"members":     members,
+			"topMember":   topMember,
+			"nextEvent":   nextEvents[id],
 		})
 	}
-	return crews, nil
+	return crews, rows.Err()
+}
+
+// nextCrewEvents devuelve, por crew permanente de esta persona, la próxima fiesta que la crew asoció (squad_events),
+// contando la que está en curso. Un "voy" suelto de un integrante no cuenta. La crew sin próxima fiesta no está en el mapa.
+func (r *danceRepository) nextCrewEvents(ctx context.Context, userID string) (map[string]map[string]interface{}, error) {
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT DISTINCT ON (se.squad_id) se.squad_id, e.id, COALESCE(e.slug, ''), e.title, e.date
+		FROM squad_members mine
+		JOIN squads s ON s.id = mine.squad_id AND s.type = 'permanent'
+		JOIN squad_events se ON se.squad_id = s.id
+		JOIN events e ON e.id = se.event_id
+		WHERE mine.user_id = $1::uuid AND `+eventNotTestSQL+` AND `+danceEventEndSQL+` > NOW()
+		ORDER BY se.squad_id, e.date ASC, e.id
+	`, userID)
+	if err != nil {
+		return nil, fmt.Errorf("getting next crew events: %w", err)
+	}
+	defer rows.Close()
+
+	next := map[string]map[string]interface{}{}
+	for rows.Next() {
+		var crewID, id, slug, title string
+		var date time.Time
+		if err := rows.Scan(&crewID, &id, &slug, &title, &date); err != nil {
+			return nil, err
+		}
+		next[crewID] = map[string]interface{}{"id": id, "slug": slug, "title": title, "date": date.Format(time.RFC3339)}
+	}
+	return next, rows.Err()
 }
 
 func (r *danceRepository) GetAllCrews(ctx context.Context) ([]map[string]interface{}, error) {
