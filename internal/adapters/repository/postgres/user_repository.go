@@ -89,14 +89,14 @@ func (r *userRepository) GetUserByID(ctx context.Context, id string) (*domain.Us
 
 func (r *userRepository) CreateUser(ctx context.Context, user *domain.User) error {
 	query := `
-		INSERT INTO users (id, email, password_hash, name, username, role, avatar_url, dob, document_id, country, followers, following, is_kyc_verified, created_at, updated_at, accepted_terms_at, terms_version, is_private)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+		INSERT INTO users (id, email, password_hash, name, username, role, avatar_url, dob, document_id, country, followers, following, is_kyc_verified, created_at, updated_at, accepted_terms_at, terms_version)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
 	`
 	
 	_, err := r.db.ExecContext(ctx, query,
 		user.ID, user.Email, user.PasswordHash, user.Name, user.Username,
 		user.Role, user.AvatarURL, user.Dob, user.DocumentID, user.Country, pq.Array(user.Followers), pq.Array(user.Following), user.IsKycVerified, user.CreatedAt, user.UpdatedAt,
-		user.TermsAcceptedAt, user.TermsVersion, user.IsPrivate,
+		user.TermsAcceptedAt, user.TermsVersion,
 	)
 	
 	return err

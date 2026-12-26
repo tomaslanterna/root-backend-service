@@ -106,4 +106,4 @@ The application is built with **Go (Golang)**.
 - **Cabecera del perfil y cuentas privadas (Dic 2026, sin migración):**
   - **`postsCount`** en `GET /v1/users/{username}` (al lado de `user`): cuántas fotos tiene el perfil, con las mismas condiciones que `GET .../posts` (`CountUserPosts`). Viene siempre, también en un perfil privado que no seguís; si no se pudo contar, la clave no viene y la app no muestra el número.
   - **Privado sin seguirlo (o bloqueado):** `followersCount`/`followingCount` traen las cantidades, pero `user.followers`/`user.following` vienen `[]`: antes salían los IDs de todas esas personas. Fotos, insignias, eventos, comunidades y listas ya respondían 403 (`RequireProfileAccess`).
-  - **Las cuentas nuevas nacen privadas** (`IsPrivate: true` en el registro con mail, Google y Apple; `CreateUser` lo guarda). Las que ya existen quedan como están.
+  - **Las cuentas nacen públicas** y cada persona elige si la suya es privada, desde Configuración (Emil, 26/12). No crear cuentas con `IsPrivate: true`.
