@@ -183,7 +183,7 @@ func TestReserveTransferRejections(t *testing.T) {
 			f.repo.transfers["t1"] = reservedFor("other", checkoutNow.Add(time.Minute))
 		}, "buyer", domain.CheckoutErrNotAvailable},
 		{"otro la reservó al mismo tiempo", func(f *checkoutFixture) { f.repo.reserveLost = true }, "buyer", domain.CheckoutErrNotAvailable},
-		{"el evento ya empezó", func(f *checkoutFixture) { f.events.event.Date = checkoutNow }, "buyer", domain.CheckoutErrEventStarted},
+		{"el evento ya empezó", func(f *checkoutFixture) { f.events.event.Date = checkoutNow.Add(-3 * time.Hour) }, "buyer", domain.CheckoutErrEventStarted},
 		{"publicada antes del split", func(f *checkoutFixture) { f.repo.transfers["t1"].ServiceFee = nil }, "buyer", domain.CheckoutErrNotPayable},
 		{"pagos sin configurar", func(f *checkoutFixture) { f.config.WebhookConfigured = false }, "buyer", domain.CheckoutErrPaymentsUnavailable},
 		{"sin URL pública", func(f *checkoutFixture) { f.config.PublicAPIURL = "" }, "buyer", domain.CheckoutErrPaymentsUnavailable},

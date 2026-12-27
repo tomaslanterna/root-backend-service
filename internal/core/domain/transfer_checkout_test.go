@@ -87,13 +87,13 @@ func TestCheckReserve(t *testing.T) {
 
 func TestCheckReserveEvent(t *testing.T) {
 	now := time.Date(2026, 12, 18, 22, 0, 0, 0, time.UTC)
-	if err := CheckReserveEvent(&Event{Date: now.Add(time.Hour)}, now); err != nil {
+	if err := CheckReserveEvent(&Event{Date: now.Add(-2 * time.Hour)}, now); err != nil {
 		t.Fatalf("evento futuro: %v", err)
 	}
 	if err := CheckReserveEvent(nil, now); err != nil {
 		t.Fatalf("sin evento no se frena: %v", err)
 	}
-	if code := CheckoutErrorCode(CheckReserveEvent(&Event{Date: now}, now)); code != CheckoutErrEventStarted {
+	if code := CheckoutErrorCode(CheckReserveEvent(&Event{Date: now.Add(-3 * time.Hour)}, now)); code != CheckoutErrEventStarted {
 		t.Fatalf("evento que ya empezó: %q", code)
 	}
 }

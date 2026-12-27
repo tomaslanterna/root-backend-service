@@ -84,6 +84,7 @@ func TestTempCrewPostgresIntegration(t *testing.T) {
  is_public BOOLEAN NOT NULL DEFAULT FALSE)`,
 		`CREATE TABLE squad_members(squad_id UUID NOT NULL REFERENCES squads(id) ON DELETE CASCADE, user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
  role VARCHAR DEFAULT 'member', has_ticket BOOLEAN DEFAULT FALSE, joined_at TIMESTAMP DEFAULT now(), PRIMARY KEY(squad_id, user_id))`,
+		`CREATE TABLE user_blocks(blocker_id UUID NOT NULL, blocked_id UUID NOT NULL)`,
 		`CREATE TABLE squad_events(squad_id UUID NOT NULL REFERENCES squads(id) ON DELETE CASCADE, event_id UUID NOT NULL REFERENCES events(id) ON DELETE CASCADE,
  created_at TIMESTAMPTZ DEFAULT now(), PRIMARY KEY(squad_id, event_id))`,
 		`CREATE TABLE chats(id UUID PRIMARY KEY DEFAULT gen_random_uuid(), type VARCHAR NOT NULL, last_message TEXT, updated_at TIMESTAMP DEFAULT now(), created_at TIMESTAMP DEFAULT now())`,

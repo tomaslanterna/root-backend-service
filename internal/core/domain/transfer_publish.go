@@ -153,7 +153,7 @@ func CheckPublishEvent(event *Event, in PublishTransferInput, now time.Time) (Pu
 	if event == nil {
 		return PublishedTicket{}, publishError(PublishErrEventNotFound, "El evento no existe")
 	}
-	if !event.Date.After(now) {
+	if !event.StartsAt().After(now) {
 		return PublishedTicket{}, publishError(PublishErrEventStarted, "El evento ya empezó: no se pueden publicar entradas")
 	}
 	country := DefaultEventCountry

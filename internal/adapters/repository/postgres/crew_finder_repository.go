@@ -322,8 +322,9 @@ func (r *crewFinderRepository) SetGlobalAutoShare(ctx context.Context, userID st
 		return err
 	}
 	defer tx.Rollback()
-	// Activar o apagar para todas empieza de cero: se olvidan las crews apagadas a mano.
-	if _, err := tx.ExecContext(ctx, `DELETE FROM crew_finder_auto_share_optout WHERE user_id = $1::uuid`, uuidArg(userID)); err != nil {
+	// Activar o apagar para todas empieza de cero: se olvidan las crews apagadas a mano. Las crews donde te sumó
+	// alguien que no seguís siguen afuera: esas se activan de a una (SetAutoShare).
+	if _, err := tx.ExecContext(ctx, `DELETE FROM crew_finder_auto_share_optout WHERE user_id = $1::uuid AND NOT added_by_other`, uuidArg(userID)); err != nil {
 		return fmt.Errorf("clearing crew finder auto share opt-outs: %w", err)
 	}
 	if enabled {

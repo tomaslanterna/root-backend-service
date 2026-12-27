@@ -171,7 +171,7 @@ func CheckReserve(t *Transfer, buyerID string, now time.Time) (alreadyMine bool,
 
 // CheckReserveEvent: no se reserva una entrada de un evento que ya empezó (evento nil = no se pudo leer, no se frena).
 func CheckReserveEvent(event *Event, now time.Time) error {
-	if event != nil && !event.Date.After(now) {
+	if event != nil && !event.StartsAt().After(now) {
 		return ErrCheckoutEventStarted
 	}
 	return nil

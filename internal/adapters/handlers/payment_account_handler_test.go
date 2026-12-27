@@ -81,8 +81,9 @@ func TestPaymentCallbackOutcomes(t *testing.T) {
 	for err, want := range map[error]string{
 		domain.ErrPaymentConnectInvalidState: "expired",
 		&ports.PaymentProviderError{Kind: ports.ErrPaymentProviderUnauthorized, Op: "exchange_code"}: "expired",
-		domain.ErrPaymentAccountInUse: "taken",
-		errors.New("db down"):         "error",
+		domain.ErrPaymentAccountInUse:            "taken",
+		domain.ErrPaymentAccountHasOpenTransfers: "open_sales",
+		errors.New("db down"):                    "error",
 		&ports.PaymentProviderError{Kind: ports.ErrPaymentProviderUnavailable, Op: "exchange_code"}: "error",
 	} {
 		svc.completeErr = err

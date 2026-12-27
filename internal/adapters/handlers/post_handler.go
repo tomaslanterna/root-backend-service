@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -30,6 +31,13 @@ func NewPostHandler(svc ports.PostService, s3Service s3.S3Service) *PostHandler 
 	}
 }
 
+// Topes de paginación: estos listados se piden sin sesión.
+const (
+	maxFeedLimit     = 50
+	maxFeedPage      = 1000
+	maxCommentsLimit = 100
+)
+
 // Helper para parsear enteros de los query params con un valor default
 func getQueryInt(r *http.Request, key string, defaultVal int) int {
 	valStr := r.URL.Query().Get(key)
@@ -49,16 +57,19 @@ func (h *PostHandler) GetPosts(w http.ResponseWriter, r *http.Request) {
 		includeFeedsQuery = "global"
 	}
 
-	feedsRaw := strings.Split(includeFeedsQuery, ",")
+	// Cada feed es una consulta en paralelo: solo los que existen, una vez cada uno.
 	var includeFeeds []string
-	for _, f := range feedsRaw {
-		includeFeeds = append(includeFeeds, strings.TrimSpace(f))
+	for f := range strings.SplitSeq(includeFeedsQuery, ",") {
+		f = strings.TrimSpace(f)
+		if (f == "global" || f == "featured" || f == "following") && !slices.Contains(includeFeeds, f) {
+			includeFeeds = append(includeFeeds, f)
+		}
 	}
 
 	pagination := make(map[string]int)
 	for _, feed := range includeFeeds {
-		pagination[feed+"_page"] = getQueryInt(r, feed+"_page", 1)
-		pagination[feed+"_limit"] = getQueryInt(r, feed+"_limit", 20)
+		pagination[feed+"_page"] = min(getQueryInt(r, feed+"_page", 1), maxFeedPage)
+		pagination[feed+"_limit"] = min(getQueryInt(r, feed+"_limit", 20), maxFeedLimit)
 	}
 
 	var userID string
@@ -183,7 +194,7 @@ func (h *PostHandler) LikePost(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *PostHandler) GetPostComments(w http.ResponseWriter, r *http.Request) {
-	limit := getQueryInt(r, "limit", 20)
+	limit := min(getQueryInt(r, "limit", 20), maxCommentsLimit)
 	offset := getQueryInt(r, "offset", 0)
 
 	viewerID, _ := r.Context().Value(UserIDKey).(string)

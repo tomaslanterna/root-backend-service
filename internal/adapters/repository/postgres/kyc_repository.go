@@ -7,6 +7,8 @@ import (
 	"root-backend-service/internal/core/domain"
 	"root-backend-service/internal/core/ports"
 	"time"
+
+	"github.com/lib/pq"
 )
 
 type kycRepository struct {
@@ -32,8 +34,8 @@ func (r *kycRepository) CreateSession(ctx context.Context, session *domain.KycSe
 		session.Status,
 		session.DocumentType,
 		session.DocumentCountry,
-		time.Now(),
-		time.Now(),
+		time.Now().UTC(),
+		time.Now().UTC(),
 	)
 	return err
 }
@@ -66,14 +68,15 @@ func (r *kycRepository) GetSessionByID(ctx context.Context, id string) (*domain.
 	return &session, nil
 }
 
-func (r *kycRepository) UpdateSession(ctx context.Context, session *domain.KycSession) error {
+func (r *kycRepository) UpdateSession(ctx context.Context, session *domain.KycSession, from ...string) error {
 	query := `
 		UPDATE kyc_sessions
-		SET status = $1, doc_front_url = $2, doc_back_url = $3, face_url = $4,
+		SET status = $1, doc_front_url = COALESCE(NULLIF($2, ''), doc_front_url),
+		    doc_back_url = COALESCE(NULLIF($3, ''), doc_back_url), face_url = COALESCE(NULLIF($4, ''), face_url),
 		    match_score = $5, extracted_data = NULLIF($6, '')::jsonb, failure_reason = $7, updated_at = $8
-		WHERE id = $9
+		WHERE id = $9 AND status = ANY($10)
 	`
-	_, err := r.db.ExecContext(ctx, query,
+	res, err := r.db.ExecContext(ctx, query,
 		session.Status,
 		session.DocFrontURL,
 		session.DocBackURL,
@@ -81,10 +84,21 @@ func (r *kycRepository) UpdateSession(ctx context.Context, session *domain.KycSe
 		session.MatchScore,
 		session.ExtractedData,
 		session.FailureReason,
-		time.Now(),
+		time.Now().UTC(),
 		session.ID,
+		pq.Array(from),
 	)
-	return err
+	if err != nil {
+		return err
+	}
+	changed, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if changed == 0 {
+		return domain.ErrKycSessionChanged
+	}
+	return nil
 }
 
 func (r *kycRepository) GetLastSessionByUserID(ctx context.Context, userID string) (*domain.KycSession, error) {

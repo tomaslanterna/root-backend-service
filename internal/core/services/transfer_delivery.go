@@ -97,7 +97,8 @@ func (s *transferService) DeliverTicket(ctx context.Context, transferID, sellerI
 		event = nil
 	}
 	if event != nil {
-		eventStart, eventEnd = &event.Date, event.EndDate
+		startsAt := event.StartsAt()
+		eventStart, eventEnd = &startsAt, event.EndDate
 	}
 	autoComplete := domain.TransferAutoCompleteAt(now, eventStart, eventEnd)
 	changed, err := s.transferRepo.MarkTicketSent(ctx, transfer.ID, sellerID, key, autoComplete)

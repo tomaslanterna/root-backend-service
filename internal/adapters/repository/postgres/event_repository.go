@@ -794,7 +794,7 @@ func (r *EventRepository) GetPendingSurveys(ctx context.Context, userID string) 
 		  AND CASE
 		      WHEN current_schema() LIKE 'badges_test_%' THEN e.date < CURRENT_TIMESTAMP
 		      WHEN e.end_date IS NOT NULL AND (e.end_date AT TIME ZONE 'UTC') > e.date THEN (e.end_date AT TIME ZONE 'UTC') <= (NOW() AT TIME ZONE 'America/Montevideo')
-		      ELSE (e.date + INTERVAL '4 hours') <= (NOW() AT TIME ZONE 'America/Montevideo')
+		      ELSE (e.date + `+eventDefaultEndSQL+`) <= (NOW() AT TIME ZONE 'America/Montevideo')
 		  END
 		  AND NOT EXISTS (
 			  SELECT 1 FROM event_surveys es 
@@ -814,7 +814,7 @@ func (r *EventRepository) GetPendingSurveys(ctx context.Context, userID string) 
 
 	for i := range events {
 		if events[i].EndDate == nil || !events[i].EndDate.After(events[i].Date) {
-			fallbackEnd := events[i].Date.Add(4 * time.Hour)
+			fallbackEnd := events[i].Date.Add(domain.EventDefaultDuration)
 			events[i].EndDate = &fallbackEnd
 		}
 	}

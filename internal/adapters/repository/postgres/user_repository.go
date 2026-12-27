@@ -23,11 +23,16 @@ func NewUserRepository(db *sql.DB) ports.UserRepository {
 	return &userRepository{db: db}
 }
 
+// GetUserByEmail no distingue mayúsculas (usa users_recovery_email_idx). Si hay cuentas viejas que solo se diferencian
+// en eso, vale únicamente la coincidencia exacta: elegir una de las dos podría entrar a la cuenta de otra persona.
 func (r *userRepository) GetUserByEmail(ctx context.Context, email string) (*domain.User, error) {
 	query := `
 		SELECT ` + userColumns + ` 
-		FROM users 
-		WHERE email = $1
+		FROM users
+		WHERE lower(email) = lower($1)
+		  AND (email = $1 OR (SELECT COUNT(*) FROM users WHERE lower(email) = lower($1)) = 1)
+		ORDER BY (email = $1) DESC
+		LIMIT 1
 	`
 	
 	user := &domain.User{}

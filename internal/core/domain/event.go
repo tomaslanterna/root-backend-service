@@ -96,3 +96,19 @@ type EventFilter struct {
 	Limit         int
 	Offset        int
 }
+
+// StartsAt es el momento en que empieza el evento. events.date guarda la hora de Montevideo escrita como UTC, así que
+// Date no se compara con time.Now(): da tres horas antes.
+func (e *Event) StartsAt() time.Time {
+	d := e.Date
+	return time.Date(d.Year(), d.Month(), d.Day(), d.Hour(), d.Minute(), d.Second(), d.Nanosecond(), montevideo)
+}
+
+// EndsAt es el momento en que termina: end_date (un instante en UTC) o el inicio + EventDefaultDuration.
+func (e *Event) EndsAt() time.Time {
+	start := e.StartsAt()
+	if e.EndDate != nil && e.EndDate.After(start) {
+		return *e.EndDate
+	}
+	return start.Add(EventDefaultDuration)
+}

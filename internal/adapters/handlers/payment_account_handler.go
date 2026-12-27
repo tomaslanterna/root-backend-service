@@ -36,9 +36,10 @@ func NewPaymentAccountHandler(service ports.PaymentAccountService, frontendURL s
 // Resultados del callback que recibe la web en ?mp=.
 const (
 	paymentConnectConnected = "connected"
-	paymentConnectDenied    = "denied"  // la persona no autorizó en Mercado Pago
-	paymentConnectExpired   = "expired" // pasaron más de 10 minutos o el link ya se usó: volver a tocar "Conectar"
-	paymentConnectTaken     = "taken"   // esa cuenta de Mercado Pago ya está conectada a otra persona
+	paymentConnectDenied    = "denied"     // la persona no autorizó en Mercado Pago
+	paymentConnectExpired   = "expired"    // pasaron más de 10 minutos o el link ya se usó: volver a tocar "Conectar"
+	paymentConnectTaken     = "taken"      // esa cuenta de Mercado Pago ya está conectada a otra persona
+	paymentConnectOpenSales = "open_sales" // es otra cuenta y hay ventas en curso: se cambia cuando se cierren
 	paymentConnectError     = "error"
 )
 
@@ -100,6 +101,8 @@ func connectOutcome(err error) string {
 		return paymentConnectExpired
 	case errors.Is(err, domain.ErrPaymentAccountInUse):
 		return paymentConnectTaken
+	case errors.Is(err, domain.ErrPaymentAccountHasOpenTransfers):
+		return paymentConnectOpenSales
 	}
 	log.Printf("payments: connecting mercadopago account failed: %v", err)
 	return paymentConnectError

@@ -299,6 +299,9 @@ var ErrNotCrewHost = errors.New("only the crew host can do this")
 // ErrNotCrewMember: la acción es solo para miembros de la crew (sumar amigos, asociar eventos).
 var ErrNotCrewMember = errors.New("only crew members can do this")
 
+// ErrCrewHostCannotLeave: quien creó la crew no se va; la borra (DELETE /v1/crews/{id}).
+var ErrCrewHostCannotLeave = errors.New("the crew host cannot leave")
+
 type CreateCrewRequest struct {
 	Name      string   `json:"name"`
 	// IsPublic: las públicas aparecen en el listado de Crews y cualquiera se une sin código;
@@ -319,6 +322,11 @@ type DanceService interface {
 	// DeleteCrew borra una crew permanente o temporal con su chat. Solo quien la creó (ErrNotCrewHost).
 	DeleteCrew(ctx context.Context, squadID, userID string) error
 	AddCrewMembers(ctx context.Context, squadID string, memberIDs []string, actorUserID string) (map[string]interface{}, error)
+	// RemoveCrewMember saca a userID de la crew: la propia persona (salir) o el host. ErrNotCrewMember si no es
+	// integrante, ErrNotCrewHost si quien lo pide no puede y ErrCrewHostCannotLeave si es el host.
+	RemoveCrewMember(ctx context.Context, squadID, userID, actorUserID string) error
+	// CanViewCrew: las públicas y las temporales las ve cualquiera; las privadas y las del matcher, sus integrantes.
+	CanViewCrew(ctx context.Context, squadID, viewerID string) (bool, error)
 	AddCrewEvent(ctx context.Context, squadID, eventID, userID string) error
 	GetCrewLeaderboards(ctx context.Context, squadID string, eventID *string) (map[string]interface{}, error)
 	GetUserCrews(ctx context.Context, userID string) ([]map[string]interface{}, error)

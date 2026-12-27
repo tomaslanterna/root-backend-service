@@ -149,6 +149,14 @@ func (s *danceService) AddCrewMembers(ctx context.Context, squadID string, membe
 	return s.danceRepo.AddCrewMembers(ctx, squadID, memberIDs, actorUserID)
 }
 
+func (s *danceService) RemoveCrewMember(ctx context.Context, squadID, userID, actorUserID string) error {
+	return s.danceRepo.RemoveCrewMember(ctx, squadID, userID, actorUserID)
+}
+
+func (s *danceService) CanViewCrew(ctx context.Context, squadID, viewerID string) (bool, error) {
+	return s.danceRepo.CanViewCrew(ctx, squadID, viewerID)
+}
+
 func (s *danceService) AddCrewEvent(ctx context.Context, squadID, eventID, userID string) error {
 	return s.danceRepo.AddCrewEvent(ctx, squadID, eventID, userID)
 }

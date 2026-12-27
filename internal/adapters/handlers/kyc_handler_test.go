@@ -8,6 +8,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -23,6 +24,8 @@ type kycRepoFake struct {
 	created     []*domain.KycSession
 	updated     int
 	lastQueried string
+	// onRead corre después de leer una sesión: simula otro pedido que llega en el medio.
+	onRead func()
 }
 
 func (f *kycRepoFake) CreateSession(_ context.Context, s *domain.KycSession) error {
@@ -33,19 +36,33 @@ func (f *kycRepoFake) CreateSession(_ context.Context, s *domain.KycSession) err
 func (f *kycRepoFake) GetSessionByID(_ context.Context, id string) (*domain.KycSession, error) {
 	if s, ok := f.sessions[id]; ok {
 		copy := *s
+		if f.onRead != nil {
+			f.onRead()
+		}
 		return &copy, nil
 	}
 	return nil, errors.New("session not found")
 }
 
-func (f *kycRepoFake) UpdateSession(_ context.Context, s *domain.KycSession) error {
+func (f *kycRepoFake) UpdateSession(_ context.Context, s *domain.KycSession, from ...string) error {
+	stored := f.sessions[s.ID]
+	if stored == nil || !slices.Contains(from, stored.Status) {
+		return domain.ErrKycSessionChanged
+	}
 	f.updated++
-	f.sessions[s.ID] = s
+	saved := *s
+	f.sessions[s.ID] = &saved
 	return nil
 }
 
 func (f *kycRepoFake) GetLastSessionByUserID(_ context.Context, userID string) (*domain.KycSession, error) {
 	f.lastQueried = userID
+	for _, s := range f.sessions {
+		if s.UserID == userID {
+			copy := *s
+			return &copy, nil
+		}
+	}
 	return nil, errors.New("session not found")
 }
 

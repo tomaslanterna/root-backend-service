@@ -247,7 +247,8 @@ func (s *transferService) applyPaymentAction(ctx context.Context, action domain.
 			event = nil
 		}
 		if event != nil {
-			eventStart = &event.Date
+			startsAt := event.StartsAt()
+			eventStart = &startsAt
 		}
 		due := domain.TransferDeliveryDue(s.checkout.Now(), eventStart)
 		if changed, err = s.transferRepo.MarkPaid(ctx, transfer.ID, buyerID, due); err == nil && changed {

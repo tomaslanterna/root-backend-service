@@ -250,7 +250,8 @@ func (r *transferRepository) queryTransfers(ctx context.Context, query string, a
 func (r *transferRepository) ReleaseExpiredReservations(ctx context.Context, before time.Time, limit int) ([]domain.Transfer, error) {
 	return r.queryTransfers(ctx, `
 		UPDATE transfers
-		SET status = $1, buyer_id = NULL, chat_id = NULL, reserved_until = NULL, updated_at = NOW()
+		SET status = CASE WHEN EXISTS (SELECT 1 FROM users u WHERE u.id::text = seller_id::text AND u.deleted_at IS NOT NULL) THEN $5 ELSE $1 END,
+			buyer_id = NULL, chat_id = NULL, reserved_until = NULL, updated_at = NOW()
 		WHERE id IN (
 			SELECT id FROM transfers
 			WHERE status = $2 AND reserved_until IS NOT NULL AND reserved_until < $3
@@ -259,7 +260,7 @@ func (r *transferRepository) ReleaseExpiredReservations(ctx context.Context, bef
 			FOR UPDATE SKIP LOCKED)
 		AND status = $2 AND reserved_until < $3
 		RETURNING `+transferColumns,
-		domain.TransferStatusAvailable, domain.TransferStatusReserved, before, limit)
+		domain.TransferStatusAvailable, domain.TransferStatusReserved, before, limit, domain.TransferStatusCancelled)
 }
 
 func (r *transferRepository) ListOverdueDeliveries(ctx context.Context, now time.Time, limit int) ([]string, error) {
@@ -309,9 +310,9 @@ func (r *transferRepository) CompleteDue(ctx context.Context, now time.Time, lim
 func (r *transferRepository) ListReconcileCandidates(ctx context.Context, since time.Time, limit int) ([]domain.Transfer, error) {
 	return r.queryTransfers(ctx, `
 		SELECT `+transferColumns+` FROM transfers
-		WHERE service_fee IS NOT NULL AND updated_at >= $1
-		ORDER BY updated_at DESC
-		LIMIT $2`, since, limit)
+		WHERE service_fee IS NOT NULL AND (updated_at >= $1 OR status = $3)
+		ORDER BY (status = $3) DESC, updated_at DESC
+		LIMIT $2`, since, limit, domain.TransferStatusPaymentPending)
 }
 
 // MarkPaymentPending: pago en efectivo iniciado. Ya no vence con la reserva: espera a que Mercado Pago lo apruebe o
@@ -356,7 +357,8 @@ func (r *transferRepository) GetTransfers(ctx context.Context, status *string, v
 		query += ` AND status = $2`
 		args = append(args, *status)
 	}
-	query += ` ORDER BY created_at DESC LIMIT 50`
+	// Las propias primero: con más de 50 publicadas, a quien pagó le desaparecía su entrada de la lista.
+	query += ` ORDER BY (seller_id::text = $1 OR COALESCE(buyer_id::text = $1, FALSE)) DESC, created_at DESC LIMIT 50`
 
 	rows, err := r.db.QueryContext(ctx, query, args...)
 	if err != nil {

@@ -199,14 +199,8 @@ func (r *danceRepository) CreatePermanentCrew(ctx context.Context, creatorID str
 		if _, err := uuid.Parse(mid); err != nil {
 			continue
 		}
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO squad_members (squad_id, user_id, role, has_ticket, joined_at)
-			SELECT $1::uuid, u.id, 'member', false, $3
-			FROM users u
-			WHERE u.id = $2::uuid
-			ON CONFLICT (squad_id, user_id) DO NOTHING
-		`, crewID, mid, now); err != nil {
-			return nil, fmt.Errorf("inserting crew member %s: %w", mid, err)
+		if _, err := addCrewMemberTx(ctx, tx, crewID, creatorID, mid, now); err != nil {
+			return nil, err
 		}
 	}
 
@@ -496,24 +490,18 @@ func (r *danceRepository) AddCrewMembers(ctx context.Context, squadID string, me
 		if _, err := uuid.Parse(mid); err != nil {
 			continue
 		}
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO squad_members (squad_id, user_id, role, has_ticket, joined_at)
-			SELECT $1::uuid, u.id, 'member', false, $3
-			FROM users u
-			WHERE u.id = $2::uuid
-			ON CONFLICT (squad_id, user_id) DO NOTHING
-		`, squadID, mid, now); err != nil {
-			return nil, fmt.Errorf("inserting crew member %s: %w", mid, err)
+		added, err := addCrewMemberTx(ctx, tx, squadID, actorUserID, mid, now)
+		if err != nil {
+			return nil, err
 		}
-
-		if chatRoomID.Valid && chatRoomID.String != "" {
-			_, _ = tx.ExecContext(ctx, `
+		if added && chatRoomID.Valid && chatRoomID.String != "" {
+			if _, err := tx.ExecContext(ctx, `
 				INSERT INTO chat_participants (chat_id, user_id, joined_at)
-				SELECT $1::uuid, u.id, $3
-				FROM users u
-				WHERE u.id = $2::uuid
+				VALUES ($1::uuid, $2::uuid, $3)
 				ON CONFLICT DO NOTHING
-			`, chatRoomID.String, mid, now)
+			`, chatRoomID.String, mid, now); err != nil {
+				return nil, fmt.Errorf("adding crew chat participant: %w", err)
+			}
 		}
 	}
 
@@ -522,6 +510,125 @@ func (r *danceRepository) AddCrewMembers(ctx context.Context, squadID string, me
 	}
 
 	return r.GetCrewByID(ctx, squadID)
+}
+
+// RemoveCrewMember saca a userID de una crew permanente o temporal, de su chat y de "Buscar a la crew". Lo pide la
+// propia persona (salir) o el host. El host no se puede ir: borra la crew.
+func (r *danceRepository) RemoveCrewMember(ctx context.Context, squadID, userID, actorUserID string) error {
+	for _, id := range []string{squadID, userID, actorUserID} {
+		if _, err := uuid.Parse(id); err != nil {
+			return ports.ErrNotCrewMember
+		}
+	}
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin remove crew member tx: %w", err)
+	}
+	defer tx.Rollback()
+
+	var chatRoomID, role string
+	var actorIsHost bool
+	err = tx.QueryRowContext(ctx, `
+		SELECT COALESCE(s.chat_room_id::text, ''), COALESCE(m.role, 'member'),
+			EXISTS(SELECT 1 FROM squad_members a WHERE a.squad_id = s.id AND a.user_id = $3::uuid AND a.role = 'host')
+		FROM squads s JOIN squad_members m ON m.squad_id = s.id AND m.user_id = $2::uuid
+		WHERE s.id = $1::uuid AND COALESCE(s.type, 'permanent') IN ('permanent', 'temporary')
+		FOR UPDATE OF s
+	`, squadID, userID, actorUserID).Scan(&chatRoomID, &role, &actorIsHost)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ports.ErrNotCrewMember
+	}
+	if err != nil {
+		return fmt.Errorf("finding crew member: %w", err)
+	}
+	if userID != actorUserID && !actorIsHost {
+		return ports.ErrNotCrewHost
+	}
+	if role == "host" {
+		return ports.ErrCrewHostCannotLeave
+	}
+	if err := removeFromCrewTx(ctx, tx, squadID, userID); err != nil {
+		return err
+	}
+	if chatRoomID != "" {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM chat_participants WHERE chat_id = $1::uuid AND user_id = $2::uuid`, chatRoomID, userID); err != nil {
+			return fmt.Errorf("removing crew chat participant: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("committing remove crew member tx: %w", err)
+	}
+	return nil
+}
+
+// removeFromCrewTx borra la membresía y todo lo que esa persona compartía ahí en "Buscar a la crew".
+func removeFromCrewTx(ctx context.Context, tx *sql.Tx, squadID, userID string) error {
+	for _, stmt := range []string{
+		`DELETE FROM crew_finder_locations WHERE squad_id = $1::uuid AND user_id = $2::uuid`,
+		`DELETE FROM crew_finder_uwb_tokens WHERE squad_id = $1::uuid AND (from_user = $2::uuid OR to_user = $2::uuid)`,
+		`DELETE FROM crew_finder_searching WHERE squad_id = $1::uuid AND (searcher_id = $2::uuid OR target_id = $2::uuid)`,
+		`DELETE FROM crew_finder_auto_share WHERE squad_id = $1::uuid AND user_id = $2::uuid`,
+		`DELETE FROM crew_finder_auto_share_optout WHERE squad_id = $1::uuid AND user_id = $2::uuid`,
+		`DELETE FROM squad_members WHERE squad_id = $1::uuid AND user_id = $2::uuid`,
+	} {
+		if _, err := tx.ExecContext(ctx, stmt, squadID, userID); err != nil {
+			return fmt.Errorf("removing crew member: %w", err)
+		}
+	}
+	return nil
+}
+
+func (r *danceRepository) CanViewCrew(ctx context.Context, squadID, viewerID string) (bool, error) {
+	if _, err := uuid.Parse(squadID); err != nil {
+		return false, nil
+	}
+	var visible bool
+	err := r.db.QueryRowContext(ctx, `
+		SELECT EXISTS(SELECT 1 FROM squads s WHERE s.id = $1::uuid AND (
+			s.type = 'temporary' OR (COALESCE(s.type, 'permanent') = 'permanent' AND s.is_public)
+			OR EXISTS(SELECT 1 FROM squad_members m WHERE m.squad_id = s.id AND m.user_id = $2::uuid)))
+	`, squadID, uuidArg(viewerID)).Scan(&visible)
+	if err != nil {
+		return false, fmt.Errorf("checking crew visibility: %w", err)
+	}
+	return visible, nil
+}
+
+// addCrewMemberTx suma a memberID a una crew permanente a pedido de actorID. Dice si quedó sumada recién ahora: una
+// cuenta eliminada, alguien que ya estaba o una persona con un bloqueo (en cualquier sentido) con quien la suma se
+// saltean sin error, para no revelar el bloqueo.
+//
+// Sumar a alguien no le pide permiso, así que si no sigue a quien la suma, "compartir con todas mis crews" no incluye
+// a esta crew: si no, cualquiera recibía la ubicación de una persona con solo meterla en una crew propia.
+func addCrewMemberTx(ctx context.Context, tx *sql.Tx, squadID, actorID, memberID string, now time.Time) (bool, error) {
+	res, err := tx.ExecContext(ctx, `
+		INSERT INTO squad_members (squad_id, user_id, role, has_ticket, joined_at)
+		SELECT $1::uuid, u.id, 'member', false, $4
+		FROM users u
+		WHERE u.id = $2::uuid AND u.deleted_at IS NULL
+		  AND NOT EXISTS (SELECT 1 FROM user_blocks b
+			WHERE (b.blocker_id = $2::uuid AND b.blocked_id = $3::uuid) OR (b.blocker_id = $3::uuid AND b.blocked_id = $2::uuid))
+		ON CONFLICT (squad_id, user_id) DO NOTHING
+	`, squadID, memberID, actorID, now)
+	if err != nil {
+		return false, fmt.Errorf("inserting crew member %s: %w", memberID, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("inserting crew member %s: %w", memberID, err)
+	}
+	if n == 0 {
+		return false, nil
+	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO crew_finder_auto_share_optout (squad_id, user_id, added_by_other)
+		SELECT $1::uuid, u.id, TRUE FROM users u
+		WHERE u.id = $2::uuid AND NOT ($3::text = ANY(COALESCE(u.following, '{}'::text[])))
+		ON CONFLICT (squad_id, user_id) DO UPDATE SET added_by_other = TRUE
+	`, squadID, memberID, actorID); err != nil {
+		return false, fmt.Errorf("keeping crew member %s out of auto share: %w", memberID, err)
+	}
+	return true, nil
 }
 
 // requireCrewMemberTx devuelve ports.ErrNotCrewMember si userID no es miembro de la crew.
@@ -836,6 +943,7 @@ func (r *danceRepository) GetAllCrews(ctx context.Context) ([]map[string]interfa
 		LEFT JOIN crew_totals ct ON ct.squad_id = s.id
 		WHERE s.type = 'permanent' AND s.is_public = true
 		ORDER BY COALESCE(ct.crew_total_steps, 0) DESC, s.created_at DESC
+		LIMIT 200
 	`
 	rows, err := r.db.QueryContext(ctx, query)
 	if err != nil {

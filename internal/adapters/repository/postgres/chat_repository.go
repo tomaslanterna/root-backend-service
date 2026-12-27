@@ -185,9 +185,11 @@ func (r *chatRepository) GetDirectChatBetweenUsers(ctx context.Context, user1ID,
 	return &chat, nil
 }
 
+// getChatParticipants no trae email ni rol: esta lista le llega a la otra persona del chat, y cualquiera puede abrir
+// un chat directo.
 func (r *chatRepository) getChatParticipants(ctx context.Context, chatID string) ([]domain.User, error) {
 	query := `
-		SELECT u.id, u.email, u.name, u.username, u.role, u.avatar_url, u.is_kyc_verified
+		SELECT u.id, u.name, u.username, u.avatar_url, u.is_kyc_verified
 		FROM users u
 		JOIN chat_participants cp ON u.id = cp.user_id
 		WHERE cp.chat_id = $1
@@ -201,7 +203,7 @@ func (r *chatRepository) getChatParticipants(ctx context.Context, chatID string)
 	var participants []domain.User
 	for rows.Next() {
 		var u domain.User
-		if err := rows.Scan(&u.ID, &u.Email, &u.Name, &u.Username, &u.Role, &u.AvatarURL, &u.IsKycVerified); err != nil {
+		if err := rows.Scan(&u.ID, &u.Name, &u.Username, &u.AvatarURL, &u.IsKycVerified); err != nil {
 			return nil, err
 		}
 		participants = append(participants, u)

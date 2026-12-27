@@ -133,7 +133,7 @@ func TestCheckPublishEvent(t *testing.T) {
 		{name: "tanda con \"$\" en Uruguay", mutate: func(_ *Event, in *PublishTransferInput) { in.TicketTierName, in.Price = "Con signo", 650 }, currency: "UYU", faceValue: 700},
 		{name: "país en minúsculas", mutate: func(e *Event, _ *PublishTransferInput) { e.Country = &uy }, currency: "UYU", faceValue: 1500},
 		{name: "evento inexistente", mutate: nil, code: PublishErrEventNotFound},
-		{name: "evento ya empezado", mutate: func(e *Event, _ *PublishTransferInput) { e.Date = now }, code: PublishErrEventStarted},
+		{name: "evento ya empezado", mutate: func(e *Event, _ *PublishTransferInput) { e.Date = now.Add(-3 * time.Hour) }, code: PublishErrEventStarted},
 		{name: "evento en Argentina", mutate: func(e *Event, _ *PublishTransferInput) { e.Country = &ar }, code: PublishErrEventCountry},
 		{name: "tanda que no existe", mutate: func(_ *Event, in *PublishTransferInput) { in.TicketTierName = "Platea" }, code: PublishErrTierNotFound},
 		{name: "cortesía", mutate: func(_ *Event, in *PublishTransferInput) { in.TicketTierName = "Cortesía" }, code: PublishErrTierNotFound},

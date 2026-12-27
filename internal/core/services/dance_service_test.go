@@ -57,6 +57,10 @@ func (f *fakeDanceRepo) AddCrewMembers(ctx context.Context, squadID string, memb
 	return map[string]interface{}{"id": squadID, "member_ids": memberIDs}, nil
 }
 
+func (f *fakeDanceRepo) RemoveCrewMember(context.Context, string, string, string) error { return nil }
+
+func (f *fakeDanceRepo) CanViewCrew(context.Context, string, string) (bool, error) { return true, nil }
+
 func (f *fakeDanceRepo) AddCrewEvent(ctx context.Context, squadID, eventID, userID string) error {
 	return nil
 }

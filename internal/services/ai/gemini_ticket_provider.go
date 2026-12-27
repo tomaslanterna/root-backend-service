@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/generative-ai-go/genai"
 	"root-backend-service/internal/core/ports"
+	"root-backend-service/internal/services/safehttp"
 )
 
 type geminiTicketProvider struct {
@@ -29,7 +30,7 @@ func (p *geminiTicketProvider) FetchEventTickets(ctx context.Context, title, dat
 	}
 
 	// 1. Fetch HTML content
-	clientHttp := &http.Client{Timeout: 10 * time.Second}
+	clientHttp := safehttp.NewClient(10 * time.Second)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ticketURL, nil)
 	if err != nil {
 		return nil, fmt.Errorf("error creating request: %w", err)

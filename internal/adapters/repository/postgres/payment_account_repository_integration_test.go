@@ -139,7 +139,7 @@ func openPaymentsTestSchema(t *testing.T, ctx context.Context) *sql.DB {
 	}
 
 	stmts := []string{
-		`CREATE TABLE users (id UUID PRIMARY KEY)`,
+		`CREATE TABLE users (id UUID PRIMARY KEY, deleted_at TIMESTAMPTZ)`,
 		`CREATE TABLE transfers (id VARCHAR PRIMARY KEY, event_id VARCHAR NOT NULL, seller_id VARCHAR NOT NULL, buyer_id VARCHAR,
 			chat_id VARCHAR, ticket_file_url TEXT, status VARCHAR NOT NULL, price_agreed NUMERIC NOT NULL,
 			created_at TIMESTAMP NOT NULL DEFAULT now(), updated_at TIMESTAMP NOT NULL DEFAULT now())`,
