@@ -52,6 +52,8 @@ type SearchService interface {
 type ChatService interface {
 	GetMessages(ctx context.Context, chatID string, afterTimestamp string, currentUserID string) ([]domain.Message, error)
 	SendMessage(ctx context.Context, chatID, currentUserID, content string, msgType domain.MessageType, clientID ...string) (*domain.Message, error)
+	// SendEventMessage es SendMessage con el evento que se comparte; queda en metadata.eventId. eventID vacío: sin evento.
+	SendEventMessage(ctx context.Context, chatID, currentUserID, content string, msgType domain.MessageType, clientID, eventID string) (*domain.Message, error)
 	AcknowledgeMessages(ctx context.Context, chatID, userID string, messageIDs []string, read bool) error
 	MarkMessagesRead(ctx context.Context, chatID, currentUserID string) error
 	GetUserChats(ctx context.Context, userID string) ([]domain.Chat, error)

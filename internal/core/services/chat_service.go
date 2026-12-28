@@ -69,6 +69,14 @@ func (s *chatService) GetMessages(ctx context.Context, chatID string, afterTimes
 }
 
 func (s *chatService) SendMessage(ctx context.Context, chatID, currentUserID, content string, msgType domain.MessageType, clientID ...string) (*domain.Message, error) {
+	id := ""
+	if len(clientID) > 0 {
+		id = clientID[0]
+	}
+	return s.SendEventMessage(ctx, chatID, currentUserID, content, msgType, id, "")
+}
+
+func (s *chatService) SendEventMessage(ctx context.Context, chatID, currentUserID, content string, msgType domain.MessageType, clientID, eventID string) (*domain.Message, error) {
 	content = strings.TrimSpace(content)
 	if content == "" {
 		return nil, errors.New("message content cannot be empty")
@@ -77,12 +85,20 @@ func (s *chatService) SendMessage(ctx context.Context, chatID, currentUserID, co
 		return nil, errors.New("invalid message content or type")
 	}
 	id := uuid.New().String()
-	if len(clientID) > 0 && clientID[0] != "" {
-		parsed, err := uuid.Parse(clientID[0])
+	if clientID != "" {
+		parsed, err := uuid.Parse(clientID)
 		if err != nil {
 			return nil, errors.New("invalid client_message_id")
 		}
 		id = parsed.String()
+	}
+	var metadata interface{}
+	if eventID != "" {
+		parsed, err := uuid.Parse(eventID)
+		if err != nil {
+			return nil, errors.New("invalid event_id")
+		}
+		metadata = map[string]interface{}{"eventId": parsed.String()}
 	}
 	chat, err := s.getAuthorizedChat(ctx, chatID, currentUserID)
 	if err != nil {
@@ -105,6 +121,7 @@ func (s *chatService) SendMessage(ctx context.Context, chatID, currentUserID, co
 		SenderID:  currentUserID,
 		Content:   content,
 		Type:      msgType,
+		Metadata:  metadata,
 		Timestamp: time.Now(),
 		Status:    domain.MessageStatusSent,
 	}

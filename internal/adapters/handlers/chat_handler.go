@@ -70,6 +70,8 @@ type SendMessageRequest struct {
 	Content         string             `json:"content"`
 	Type            domain.MessageType `json:"type"`
 	ClientMessageID string             `json:"client_message_id"`
+	// EventID: evento que se comparte desde la app (opcional). Vuelve en metadata.eventId.
+	EventID string `json:"event_id"`
 }
 
 func (h *ChatHandler) SendMessage(w http.ResponseWriter, r *http.Request) {
@@ -94,7 +96,7 @@ func (h *ChatHandler) SendMessage(w http.ResponseWriter, r *http.Request) {
 		respondWithError(w, 400, "Invalid chat ID")
 		return
 	}
-	msg, err := h.chatService.SendMessage(r.Context(), chatID, currentUserID, req.Content, req.Type, req.ClientMessageID)
+	msg, err := h.chatService.SendEventMessage(r.Context(), chatID, currentUserID, req.Content, req.Type, req.ClientMessageID, req.EventID)
 	if err != nil {
 		respondWithChatError(w, err)
 		return
@@ -124,7 +126,7 @@ func respondWithChatError(w http.ResponseWriter, err error) {
 		return
 	}
 	switch err.Error() {
-	case "message content cannot be empty", "invalid message content or type", "invalid client_message_id", "invalid message cursor", "invalid message IDs":
+	case "message content cannot be empty", "invalid message content or type", "invalid client_message_id", "invalid event_id", "invalid message cursor", "invalid message IDs":
 		respondWithError(w, http.StatusBadRequest, err.Error())
 	case "client_message_id already used":
 		respondWithError(w, http.StatusConflict, err.Error())

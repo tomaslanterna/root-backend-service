@@ -200,8 +200,9 @@ func TestChatRealtimePostgresIntegration(t *testing.T) {
 	request(serverA, users[2], http.MethodGet, path+"/messages", nil, 403)
 	request(serverA, users[2], http.MethodPost, path+"/messages", map[string]string{"content": "forbidden", "type": "text"}, 403)
 	request(serverA, users[0], http.MethodGet, path+"/messages?before=invalid", nil, 400)
-	id := uuid.NewString()
-	payload := map[string]string{"content": "WebSocket integration message", "type": "text", "client_message_id": id}
+	request(serverA, users[0], http.MethodPost, path+"/messages", map[string]string{"content": "x", "type": "text", "event_id": "slug"}, 400)
+	id, eventID := uuid.NewString(), uuid.NewString()
+	payload := map[string]string{"content": "WebSocket integration message", "type": "text", "client_message_id": id, "event_id": eventID}
 	request(serverA, users[0], http.MethodPost, path+"/messages", payload, 201)
 	await(senderEvents, id, domain.MessageStatusSent)
 	await(secondTabEvents, id, domain.MessageStatusSent)
@@ -211,7 +212,12 @@ func TestChatRealtimePostgresIntegration(t *testing.T) {
 	if err := db.QueryRow(`SELECT COUNT(*) FROM messages WHERE chat_id=$1`, chatID).Scan(&count); err != nil || count != 1 {
 		t.Fatalf("duplicate message count=%d err=%v", count, err)
 	}
-	request(serverB, users[1], http.MethodGet, path+"/messages", nil, 200)
+	var saved []struct {
+		Metadata map[string]string `json:"metadata"`
+	}
+	if err := json.Unmarshal(request(serverB, users[1], http.MethodGet, path+"/messages", nil, 200), &saved); err != nil || len(saved) != 1 || saved[0].Metadata["eventId"] != eventID {
+		t.Fatalf("shared event was not saved: %#v %v", saved, err)
+	}
 	if err := db.QueryRow(`SELECT COUNT(*) FROM message_receipts WHERE message_id=$1`, id).Scan(&count); err != nil || count != 0 {
 		t.Fatalf("history fabricated receipt: %d %v", count, err)
 	}

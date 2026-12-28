@@ -159,3 +159,22 @@ func TestChatServiceValidatesMessageAndReceipt(t *testing.T) {
 		t.Fatalf("idempotency key was not preserved: %#v %v", message, err)
 	}
 }
+
+func TestChatServiceSavesSharedEvent(t *testing.T) {
+	repository := &messageRepositoryStub{}
+	service := NewChatService(&chatRepositoryStub{chat: testChatWithParticipants("sender", "reader")}, repository)
+	eventID := "fdd0e5f0-1002-4335-b777-f59fc2fa96c4"
+	if _, err := service.SendEventMessage(context.Background(), "chat-1", "sender", "Voy", domain.MessageTypeText, "", eventID); err != nil {
+		t.Fatalf("sending event message: %v", err)
+	}
+	metadata, ok := repository.created.Metadata.(map[string]interface{})
+	if !ok || metadata["eventId"] != eventID {
+		t.Fatalf("event was not saved: %#v", repository.created.Metadata)
+	}
+	if _, err := service.SendEventMessage(context.Background(), "chat-1", "sender", "Voy", domain.MessageTypeText, "", ""); err != nil || repository.created.Metadata != nil {
+		t.Fatalf("message without event must not carry metadata: %#v %v", repository.created.Metadata, err)
+	}
+	if _, err := service.SendEventMessage(context.Background(), "chat-1", "sender", "Voy", domain.MessageTypeText, "", "solomun-pde"); err == nil || err.Error() != "invalid event_id" {
+		t.Fatalf("invalid event id accepted: %v", err)
+	}
+}
