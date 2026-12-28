@@ -28,7 +28,6 @@ type UserRepository interface {
 	DeleteFollowRequest(ctx context.Context, requesterID, targetID string) (bool, error)
 	HasFollowRequest(ctx context.Context, requesterID, targetID string) (bool, error)
 	ListFollowRequests(ctx context.Context, targetID string) ([]domain.FollowListUser, error)
-	UpdateUserKycStatus(ctx context.Context, userID string, isVerified bool, country string) error
 	// AcceptTerms registra que aceptó la versión indicada de los Términos (no pisa una aceptación de esa misma versión).
 	AcceptTerms(ctx context.Context, userID, version string) error
 }
@@ -40,6 +39,12 @@ type KycRepository interface {
 	// domain.ErrKycSessionChanged y no toca nada. Una foto vacía no borra la que ya estaba.
 	UpdateSession(ctx context.Context, session *domain.KycSession, from ...string) error
 	GetLastSessionByUserID(ctx context.Context, userID string) (*domain.KycSession, error)
+	// ApproveSession aprueba una sesión en PROCESSING y verifica la cuenta en la misma transacción, con los datos del
+	// documento. ErrKycIdentityChanged: el perfil ya no tiene los datos registered con los que se analizó.
+	// ErrKycDocumentInUse: ese documento ya verificó otra cuenta.
+	ApproveSession(ctx context.Context, session *domain.KycSession, registered, document domain.KycIdentity) error
+	// CountFailedSessions cuenta las verificaciones que no se aprobaron desde since.
+	CountFailedSessions(ctx context.Context, userID string, since time.Time) (int, error)
 }
 
 type ChatRepository interface {
@@ -242,7 +247,11 @@ type DanceRepository interface {
 	RegenerateCrewInviteCode(ctx context.Context, squadID, userID string) (string, error)
 	GetCrewInvitePreview(ctx context.Context, inviteCode, viewerID string) (map[string]interface{}, error)
 	GetCrewEvents(ctx context.Context, squadID string) ([]map[string]interface{}, error)
+	// GetEventLiveRanking trae a todos los que tienen la cuenta activa, con "isPrivate" en cada uno: el servicio filtra
+	// según quién mira (RankingViewer) y saca ese dato.
 	GetEventLiveRanking(ctx context.Context, eventID string) (map[string]interface{}, error)
+	// RankingViewer: a quiénes sigue y con quiénes tiene un bloqueo (en cualquier sentido).
+	RankingViewer(ctx context.Context, viewerID string) (following, blocked []string, err error)
 }
 
 // CommunityWallRepository guarda el muro de las comunidades (ver domain/community_wall.go).

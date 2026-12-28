@@ -38,6 +38,10 @@ const kycAnalyzeTimeout = 25 * time.Second
 // no se rechaza y se puede volver a enviar.
 const kycRetryMessage = "No pudimos verificar tu identidad en este momento. Intentá de nuevo en unos minutos."
 
+// kycMaxFailuresPerDay: cada intento son dos o tres fotos para Gemini, y sin tope se podía probar hasta que el puntaje
+// alcanzara.
+const kycMaxFailuresPerDay = 5
+
 func NewKycHandler(s3Service s3service.S3Service, kycProvider kycservice.KycProviderService, repo ports.KycRepository, userRepo ports.UserRepository, publishers ...ports.NotificationPublisher) *KycHandler {
 	handler := &KycHandler{
 		s3Service:   s3Service,
@@ -112,6 +116,17 @@ func (h *KycHandler) CreateSession(w http.ResponseWriter, r *http.Request) {
 			respondWithJSON(w, http.StatusOK, resp)
 			return
 		}
+	}
+
+	failures, err := h.repo.CountFailedSessions(r.Context(), userID, time.Now().Add(-24*time.Hour))
+	if err != nil {
+		respondWithJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to read previous sessions"})
+		return
+	}
+	if failures >= kycMaxFailuresPerDay {
+		message := "Hiciste varios intentos seguidos. Probá de nuevo mañana."
+		respondWithJSON(w, http.StatusTooManyRequests, map[string]interface{}{"status": http.StatusTooManyRequests, "code": "kyc_attempts", "message": message, "error": message})
+		return
 	}
 
 	session := &domain.KycSession{
@@ -302,11 +317,8 @@ func kycSessionInProgress(session *domain.KycSession) bool {
 	return kycSessionEditable(session.Status)
 }
 
-// kycIdentity son los datos del perfil contra los que se compara el documento.
-type kycIdentity struct{ name, document, country string }
-
-func (h *KycHandler) registeredIdentity(ctx context.Context, userID string) (kycIdentity, error) {
-	var identity kycIdentity
+func (h *KycHandler) registeredIdentity(ctx context.Context, userID string) (domain.KycIdentity, error) {
+	var identity domain.KycIdentity
 	if h.userRepo == nil {
 		return identity, nil
 	}
@@ -317,12 +329,12 @@ func (h *KycHandler) registeredIdentity(ctx context.Context, userID string) (kyc
 	if user == nil {
 		return identity, errors.New("user not found")
 	}
-	identity.name = user.Name
+	identity.Name = user.Name
 	if user.DocumentID != nil {
-		identity.document = *user.DocumentID
+		identity.Document = *user.DocumentID
 	}
 	if user.Country != nil {
-		identity.country = *user.Country
+		identity.Country = *user.Country
 	}
 	return identity, nil
 }
@@ -395,7 +407,7 @@ func (h *KycHandler) SubmitSession(w http.ResponseWriter, r *http.Request) {
 	}
 
 	analyzeCtx, cancelAnalyze := context.WithTimeout(r.Context(), h.analyzeTimeout)
-	result, err := h.kycProvider.AnalyzeIdentity(analyzeCtx, sessionID, session.DocFrontURL, session.DocBackURL, session.FaceURL, registered.name, registered.document, registered.country)
+	result, err := h.kycProvider.AnalyzeIdentity(analyzeCtx, sessionID, session.DocFrontURL, session.DocBackURL, session.FaceURL, registered.Name, registered.Document, registered.Country)
 	cancelAnalyze()
 	if err != nil && kycservice.IsTransientError(err) {
 		// Cuota de Gemini, red o timeout: no es un rechazo. La sesión vuelve al estado anterior (con las fotos ya
@@ -425,38 +437,51 @@ func (h *KycHandler) SubmitSession(w http.ResponseWriter, r *http.Request) {
 
 	// El puntaje lo decide el modelo, pero el número de documento y el país se comparan acá: no alcanza con que el
 	// modelo "diga" que coinciden (lo puede inducir un texto en la foto o en los datos del perfil).
+	document := domain.KycIdentity{
+		Name:      result.ExtractedData.FullName,
+		Document:  strings.TrimSpace(result.ExtractedData.DocumentNumber),
+		Country:   strings.ToUpper(strings.TrimSpace(result.ExtractedData.Country)),
+		BirthDate: strings.TrimSpace(result.ExtractedData.BirthDate),
+	}
 	approved := result.MatchScore >= 90 && !strings.EqualFold(strings.TrimSpace(result.Status), "REJECTED") &&
-		kycSameDocument(registered.document, result.ExtractedData.DocumentNumber) &&
-		kycSameCountry(registered.country, result.ExtractedData.Country)
+		kycDigits(document.Document) != "" && kycSameDocument(registered.Document, document.Document) &&
+		kycSameCountry(registered.Country, document.Country)
+	reason := ""
+	if approved && !domain.ValidDob(document.BirthDate, time.Now()) {
+		// La fecha del documento es la que queda en el perfil (de ahí sale la edad para los afters): sin ella no se aprueba.
+		approved, reason = false, "No pudimos leer la fecha de nacimiento del documento. Sacá las fotos de nuevo, con buena luz y sin reflejos."
+	}
+	session.MatchScore = result.MatchScore
+	extractedJSON, _ := json.Marshal(result.ExtractedData)
+	session.ExtractedData = string(extractedJSON)
+
 	if approved {
-		// El análisis tarda: si en el medio cambió el documento, el nombre o el país del perfil, lo revisado ya no es lo
-		// que quedaría verificado.
-		current, err := h.registeredIdentity(r.Context(), session.UserID)
-		if err != nil || current != registered {
-			log.Printf("kyc submit %s: registered data changed during the analysis (err: %v)", sessionID, err)
+		session.Status = "APPROVED"
+		err := h.repo.ApproveSession(r.Context(), session, registered, document)
+		switch {
+		case err == nil:
+		case errors.Is(err, domain.ErrKycIdentityChanged):
+			// El análisis tarda: si en el medio cambió el documento, el nombre o el país del perfil, lo revisado ya no es lo
+			// que quedaría verificado.
+			log.Printf("kyc submit %s: registered data changed during the analysis", sessionID)
+			session.MatchScore, session.ExtractedData = 0, ""
 			if err := h.reopenSession(r.Context(), session, previousStatus); err != nil {
 				log.Printf("kyc submit %s: restoring status: %v", sessionID, err)
 			}
 			respondWithJSON(w, http.StatusConflict, map[string]string{"error": "Tus datos cambiaron mientras los revisábamos. Enviá la verificación de nuevo."})
 			return
-		}
-		session.Status = "APPROVED"
-	} else {
-		session.Status = "FAILED"
-	}
-	session.MatchScore = result.MatchScore
-
-	extractedJSON, _ := json.Marshal(result.ExtractedData)
-	session.ExtractedData = string(extractedJSON)
-	if err := h.repo.UpdateSession(r.Context(), session, "PROCESSING"); err != nil {
-		respondWithJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to update session in DB"})
-		return
-	}
-	if approved && h.userRepo != nil {
-		// Antes se ignoraba el error: la app decía "verificado" y el perfil seguía sin verificar.
-		if err := h.userRepo.UpdateUserKycStatus(r.Context(), session.UserID, true, result.ExtractedData.Country); err != nil {
-			log.Printf("kyc submit %s: marking user verified: %v", sessionID, err)
+		case errors.Is(err, domain.ErrKycDocumentInUse):
+			approved, reason = false, "Ese documento ya verificó otra cuenta de root. Si es tuyo, escribinos a soporte."
+		default:
+			log.Printf("kyc submit %s: approving: %v", sessionID, err)
 			respondWithJSON(w, http.StatusInternalServerError, map[string]string{"error": "No se pudo guardar la verificación"})
+			return
+		}
+	}
+	if !approved {
+		session.Status, session.FailureReason = "FAILED", reason
+		if err := h.repo.UpdateSession(r.Context(), session, "PROCESSING"); err != nil {
+			respondWithJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to update session in DB"})
 			return
 		}
 	}
@@ -474,6 +499,9 @@ func (h *KycHandler) SubmitSession(w http.ResponseWriter, r *http.Request) {
 		"message": "Verification completed",
 		"status":  session.Status,
 		"score":   session.MatchScore,
+	}
+	if reason != "" {
+		resp["reason"] = reason
 	}
 	respondWithJSON(w, http.StatusAccepted, resp)
 }

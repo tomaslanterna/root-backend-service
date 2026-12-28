@@ -40,7 +40,7 @@ func (s *rankingDanceService) SyncSteps(_ context.Context, userID string, req po
 	return &domain.DanceSession{ID: "s1", UserID: userID, EventID: req.EventID, StepsCount: req.StepsCount, IsValidated: true}, nil
 }
 
-func (s *rankingDanceService) GetEventLiveRanking(_ context.Context, eventID string) (map[string]interface{}, error) {
+func (s *rankingDanceService) GetEventLiveRanking(_ context.Context, eventID, _ string) (map[string]interface{}, error) {
 	s.liveEventID = eventID
 	if s.liveErr != nil {
 		return nil, s.liveErr

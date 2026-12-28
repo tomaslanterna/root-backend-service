@@ -89,7 +89,7 @@ func (s *communityService) ToggleMessageReaction(ctx context.Context, communityI
 		return nil, domain.ErrCommunityInvalid
 	}
 	emoji = strings.TrimSpace(emoji)
-	if emoji == "" || utf8.RuneCountInString(emoji) > 16 {
+	if !domain.IsSingleEmoji(emoji) {
 		return nil, domain.ErrCommunityInvalid
 	}
 

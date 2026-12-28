@@ -337,7 +337,9 @@ type DanceService interface {
 	RegenerateCrewInviteCode(ctx context.Context, squadID, userID string) (string, error)
 	GetCrewInvitePreview(ctx context.Context, inviteCode, viewerID string) (map[string]interface{}, error)
 	GetCrewEvents(ctx context.Context, squadID string) ([]map[string]interface{}, error)
-	GetEventLiveRanking(ctx context.Context, eventID string) (map[string]interface{}, error)
+	// GetEventLiveRanking es el ranking de la fiesta tal como lo puede ver viewerID ("" = sin sesión): los totales cuentan
+	// a todos, pero un perfil privado solo aparece para quien lo sigue, y nadie aparece con un bloqueo de por medio.
+	GetEventLiveRanking(ctx context.Context, eventID, viewerID string) (map[string]interface{}, error)
 	// ReportArrival registra tu llegada con una lectura tomada antes (ErrDanceArrivalRejected si no te pone ahí).
 	ReportArrival(ctx context.Context, userID string, req ReportDanceArrivalRequest) (*domain.DanceArrival, error)
 	// PendingCatchUps lista las fiestas terminadas hace poco en las que estuviste.

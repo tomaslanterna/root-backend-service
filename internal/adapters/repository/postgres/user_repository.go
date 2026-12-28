@@ -107,14 +107,28 @@ func (r *userRepository) CreateUser(ctx context.Context, user *domain.User) erro
 	return err
 }
 
+// UpdateUser guarda el perfil. La comparación con los datos verificados va en el mismo UPDATE: entre la lectura del
+// servicio y este guardado pasa la moderación (varios segundos) y en el medio se podía aprobar el KYC, y quedaba
+// verificado un documento que nadie revisó.
 func (r *userRepository) UpdateUser(ctx context.Context, user *domain.User) error {
 	sqlQuery := `
 		UPDATE users 
 		SET username = $1, dob = $2, document_id = $3, country = $4, name = $5, bio = $6, updated_at = NOW()
-		WHERE id = $7
+		WHERE id = $7 AND (NOT COALESCE(is_kyc_verified, FALSE) OR (
+			(COALESCE(TRIM(dob), '') = '' OR LOWER(TRIM(dob)) = LOWER(TRIM($2)))
+			AND (COALESCE(TRIM(document_id), '') = '' OR LOWER(TRIM(document_id)) = LOWER(TRIM($3)))
+			AND (COALESCE(TRIM(country), '') = '' OR LOWER(TRIM(country)) = LOWER(TRIM($4)))))
 	`
-	_, err := r.db.ExecContext(ctx, sqlQuery, user.Username, user.Dob, user.DocumentID, user.Country, user.Name, user.Bio, user.ID)
-	return err
+	res, err := r.db.ExecContext(ctx, sqlQuery, user.Username, user.Dob, user.DocumentID, user.Country, user.Name, user.Bio, user.ID)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return domain.ErrIdentityLocked
+	}
+	return nil
 }
 
 // UpdateAvatar guarda la foto de perfil; con avatar vacío la borra (avatar_url queda en NULL).
@@ -374,20 +388,6 @@ func (r *userRepository) SearchUsers(ctx context.Context, query string, currentU
 	}
 
 	return users, rows.Err()
-}
-
-func (r *userRepository) UpdateUserKycStatus(ctx context.Context, userID string, isVerified bool, country string) error {
-	sqlQuery := `
-		UPDATE users
-		SET is_kyc_verified = $1, country = $2, updated_at = NOW()
-		WHERE id = $3
-	`
-	var c *string
-	if country != "" {
-		c = &country
-	}
-	_, err := r.db.ExecContext(ctx, sqlQuery, isVerified, c, userID)
-	return err
 }
 
 func (r *userRepository) AcceptTerms(ctx context.Context, userID, version string) error {

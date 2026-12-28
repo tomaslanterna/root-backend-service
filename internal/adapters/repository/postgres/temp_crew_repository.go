@@ -101,8 +101,15 @@ func isUniqueViolation(err error, constraint string) bool {
 
 // ---------------------------------------------------------------- lecturas
 
+// tempCrewHostVisible: el host (hu) tiene la cuenta activa y no hay un bloqueo con quien consulta (viewerParam, uuid o
+// NULL). Pedir entrar ya se rechazaba, pero la crew, su plan y sus integrantes se veían igual.
+func tempCrewHostVisible(viewerParam string) string {
+	return `(hu.suspended_at IS NULL AND hu.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM user_blocks b
+ WHERE (b.blocker_id = hu.id AND b.blocked_id = ` + viewerParam + `::uuid) OR (b.blocker_id = ` + viewerParam + `::uuid AND b.blocked_id = hu.id)))`
+}
+
 // $1 = quien consulta (uuid o NULL). Las condiciones extra se anexan con AND.
-const tempCrewSelect = `SELECT s.id, s.name, COALESCE(s.plan, ''), COALESCE(s.capacity, 0), mc.n,
+var tempCrewSelect = `SELECT s.id, s.name, COALESCE(s.plan, ''), COALESCE(s.capacity, 0), mc.n,
  (COALESCE(s.is_admitting, TRUE) AND NOT ` + eventEndedExpr + ` AND mc.n < COALESCE(s.capacity, 0)),
  hu.id, hu.name, hu.username, hu.avatar_url,
  e.id, e.title, e.date, e.location, e.cinematic_banner_url, e.slug,
@@ -120,7 +127,7 @@ JOIN squad_members hm ON hm.squad_id = s.id AND hm.role = 'host'
 JOIN users hu ON hu.id = hm.user_id
 LEFT JOIN squad_members vm ON vm.squad_id = s.id AND vm.user_id = $1::uuid
 LEFT JOIN LATERAL (SELECT status FROM crew_join_requests WHERE crew_id = s.id AND user_id = $1::uuid ORDER BY created_at DESC LIMIT 1) vr ON TRUE
-WHERE s.type = 'temporary'`
+WHERE s.type = 'temporary' AND (vm.user_id IS NOT NULL OR ` + tempCrewHostVisible("$1") + `)`
 
 type tempCrewRow struct {
 	summary domain.TempCrewSummary
@@ -248,8 +255,10 @@ func (r *TempCrewRepository) ListOpen(ctx context.Context, eventID, viewerID str
 	// Una página vacía más allá del final no trae el total: se cuenta aparte (solo ocurre con offset > 0).
 	if len(items) == 0 && offset > 0 {
 		if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM squads s JOIN events e ON e.id = s.event_id
+ JOIN squad_members hm ON hm.squad_id = s.id AND hm.role = 'host' JOIN users hu ON hu.id = hm.user_id
  WHERE s.type = 'temporary' AND s.event_id = $1::uuid AND COALESCE(s.is_admitting, TRUE) AND NOT `+eventEndedExpr+`
- AND (SELECT COUNT(*) FROM squad_members m WHERE m.squad_id = s.id) < s.capacity`, eventID).Scan(&total); err != nil {
+ AND (`+tempCrewHostVisible("$2")+` OR EXISTS (SELECT 1 FROM squad_members vm WHERE vm.squad_id = s.id AND vm.user_id = $2::uuid))
+ AND (SELECT COUNT(*) FROM squad_members m WHERE m.squad_id = s.id) < s.capacity`, eventID, nullUUID(viewerID)).Scan(&total); err != nil {
 			return nil, 0, nil, fmt.Errorf("counting temporary crews: %w", err)
 		}
 	}

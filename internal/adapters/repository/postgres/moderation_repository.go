@@ -262,6 +262,15 @@ func (r *ModerationRepository) RemoveReportedContent(ctx context.Context, report
 		if err == nil {
 			_, err = r.db.ExecContext(ctx, `UPDATE community_messages SET content = $2 WHERE id::text = $1`, report.TargetID, removedContentText)
 		}
+		// El texto también está en la lista de chats (si era el último mensaje) y en el centro de notificaciones.
+		if err == nil {
+			_, err = r.db.ExecContext(ctx, `UPDATE chats c SET last_message = $2 FROM messages m
+				WHERE m.id::text = $1 AND c.id = m.chat_id
+				  AND NOT EXISTS (SELECT 1 FROM messages n WHERE n.chat_id = m.chat_id AND n.timestamp > m.timestamp)`, report.TargetID, removedContentText)
+		}
+		if err == nil {
+			_, err = r.db.ExecContext(ctx, `UPDATE notifications SET body = $2 WHERE type = 'chat.message' AND data->>'message_id' = $1`, report.TargetID, removedContentText)
+		}
 	default:
 		return fmt.Errorf("a %s report has no content to remove; suspend the user instead", report.TargetType)
 	}

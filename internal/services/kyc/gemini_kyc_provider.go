@@ -43,13 +43,23 @@ func (m *geminiKycProvider) AnalyzeIdentity(ctx context.Context, sessionID, docF
 		return nil, fmt.Errorf("error descargando face: %w", err)
 	}
 
+	// El dorso se pedía y se guardaba, pero no se usaba: en varios documentos la fecha de nacimiento está ahí.
+	var docBackBytes []byte
+	if docBackKey != "" {
+		if docBackBytes, err = m.s3Service.GetObject(ctx, docBackKey); err != nil {
+			return nil, fmt.Errorf("error descargando docBack: %w", err)
+		}
+	}
+
 	// 2. Preparar el modelo y el prompt
 	model.SetTemperature(0)
 
 	systemPrompt := fmt.Sprintf(`Eres un perito experto en KYC (Know Your Customer) y seguridad documental.
-Tu tarea es analizar fotos de un documento de identidad (frente) y una foto selfie del usuario.
+Tu tarea es analizar fotos de un documento de identidad (el frente y, si está, el dorso) y, al final, una foto selfie del usuario.
 Debes realizar las siguientes comprobaciones:
-1. Extraer los datos exactos del documento (Número de documento y Nombre completo).
+1. Extraer los datos exactos del documento (Número de documento, Nombre completo y Fecha de nacimiento).
+   La fecha de nacimiento va en "BirthDate" como AAAA-MM-DD, leída del documento (no la calcules ni la adivines): si no
+   se lee con claridad, dejala vacía ("").
 2. Determinar si el rostro del documento coincide con el rostro de la selfie.
 3. Verificar si los datos leídos en el documento coinciden con los datos registrados por el usuario, que llegan en el
    mensaje del usuario como JSON ("nombre", "documento", "pais", ISO 3166-1 alfa-2).
@@ -67,7 +77,8 @@ Responde ESTRICTAMENTE en este formato JSON, sin markdown ni comillas backticks:
   "ExtractedData": {
     "DocumentNumber": "1234567-8",
     "FullName": "JUAN PEREZ",
-    "Country": "AR"
+    "Country": "AR",
+    "BirthDate": "1995-03-10"
   }
 }`)
 
@@ -81,11 +92,14 @@ Responde ESTRICTAMENTE en este formato JSON, sin markdown ni comillas backticks:
 		Parts: []genai.Part{genai.Text(systemPrompt)},
 	}
 
-	promptParts := []genai.Part{
-		genai.ImageData("jpeg", docFrontBytes),
-		genai.ImageData("jpeg", faceBytes),
-		genai.Text("Datos registrados por el usuario (JSON): " + string(registered) + "\nAnaliza las imágenes proporcionadas y devuelve el JSON."),
+	promptParts := []genai.Part{genai.ImageData("jpeg", docFrontBytes)}
+	if len(docBackBytes) > 0 {
+		promptParts = append(promptParts, genai.ImageData("jpeg", docBackBytes))
 	}
+	promptParts = append(promptParts,
+		genai.ImageData("jpeg", faceBytes),
+		genai.Text("Datos registrados por el usuario (JSON): "+string(registered)+"\nAnaliza las imágenes proporcionadas y devuelve el JSON."),
+	)
 
 	resp, err := model.GenerateContent(ctx, promptParts...)
 	if err != nil {
@@ -112,7 +126,8 @@ Responde ESTRICTAMENTE en este formato JSON, sin markdown ni comillas backticks:
 
 	var result KycResult
 	if err := json.Unmarshal([]byte(match), &result); err != nil {
-		log.Printf("Error parseando JSON de Gemini: %v\nJSON: %s\n", err, match)
+		// Sin el texto: tiene el nombre y el documento de la persona.
+		log.Printf("Error parseando JSON de Gemini: %v", err)
 		return nil, fmt.Errorf("error parseando JSON: %w", err)
 	}
 

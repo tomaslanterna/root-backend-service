@@ -626,7 +626,8 @@ func (h *DanceHandler) GetEventLiveRanking(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	result, err := h.danceService.GetEventLiveRanking(r.Context(), eventID)
+	viewerID, _ := r.Context().Value(UserIDKey).(string)
+	result, err := h.danceService.GetEventLiveRanking(r.Context(), eventID, viewerID)
 	if err != nil {
 		respondWithError(w, http.StatusInternalServerError, "Failed to get event live ranking")
 		return

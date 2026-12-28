@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/lib/pq"
 	"root-backend-service/internal/core/domain"
 	"root-backend-service/internal/core/ports"
 )
@@ -241,6 +242,13 @@ func (r *danceRepository) CreatePermanentCrew(ctx context.Context, creatorID str
 	return r.GetCrewByID(ctx, crewID)
 }
 
+// crewHostNotBlockedSQL: quien administra la crew y $2 no se bloquearon. A quien tiene un bloqueo se le responde igual
+// que si la crew no existiera, para no revelarlo (como en addCrewMemberTx y en las crews temporales).
+const crewHostNotBlockedSQL = `NOT EXISTS (
+			SELECT 1 FROM squad_members h
+			JOIN user_blocks b ON (b.blocker_id = h.user_id AND b.blocked_id = $2::uuid) OR (b.blocker_id = $2::uuid AND b.blocked_id = h.user_id)
+			WHERE h.squad_id = squads.id AND h.role = 'host')`
+
 // JoinPermanentCrew mete al usuario en la crew dueña de ese código de invitación. Solo vale el código:
 // conocer el id de una crew no alcanza para entrar (el código se puede regenerar para anular un link).
 func (r *danceRepository) JoinPermanentCrew(ctx context.Context, userID, codeOrID string) (map[string]interface{}, error) {
@@ -264,8 +272,9 @@ func (r *danceRepository) JoinPermanentCrew(ctx context.Context, userID, codeOrI
 		SELECT id::text, COALESCE(chat_room_id::text, '')
 		FROM squads
 		WHERE type = 'permanent' AND COALESCE(invite_code, '') <> '' AND UPPER(invite_code) = UPPER($1)
+		  AND `+crewHostNotBlockedSQL+`
 		LIMIT 1
-	`, cleanCode).Scan(&squadID, &chatRoomID)
+	`, cleanCode, userID).Scan(&squadID, &chatRoomID)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, sql.ErrNoRows
@@ -318,7 +327,8 @@ func (r *danceRepository) JoinPublicCrew(ctx context.Context, userID, squadID st
 		SELECT COALESCE(chat_room_id::text, '')
 		FROM squads
 		WHERE id = $1::uuid AND type = 'permanent' AND is_public = true
-	`, squadID).Scan(&chatRoomID)
+		  AND `+crewHostNotBlockedSQL+`
+	`, squadID, userID).Scan(&chatRoomID)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, sql.ErrNoRows
@@ -475,6 +485,10 @@ func (r *danceRepository) AddCrewMembers(ctx context.Context, squadID string, me
 	if crewType == domain.CrewTypeTemporary {
 		return nil, domain.ErrTempCrewManaged
 	}
+	// Las del matcher se arman solas con quienes hicieron match: el otro no aceptó a nadie más.
+	if crewType != "permanent" {
+		return nil, sql.ErrNoRows
+	}
 	// Solo un miembro suma gente. Antes actorUserID no se usaba: cualquiera entraba (o metía a otros) en
 	// cualquier crew, privada incluida, y la respuesta le devolvía el código de invitación.
 	if err := requireCrewMemberTx(ctx, tx, squadID, actorUserID); err != nil {
@@ -555,6 +569,12 @@ func (r *danceRepository) RemoveCrewMember(ctx context.Context, squadID, userID,
 			return fmt.Errorf("removing crew chat participant: %w", err)
 		}
 	}
+	// A quien sacó el host no le puede seguir sirviendo el link de invitación.
+	if userID != actorUserID {
+		if _, err := tx.ExecContext(ctx, `UPDATE squads SET invite_code = $2 WHERE id = $1::uuid AND COALESCE(type, 'permanent') = 'permanent'`, squadID, newCrewInviteCode()); err != nil {
+			return fmt.Errorf("renewing invite code: %w", err)
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("committing remove crew member tx: %w", err)
 	}
@@ -585,9 +605,10 @@ func (r *danceRepository) CanViewCrew(ctx context.Context, squadID, viewerID str
 	var visible bool
 	err := r.db.QueryRowContext(ctx, `
 		SELECT EXISTS(SELECT 1 FROM squads s WHERE s.id = $1::uuid AND (
-			s.type = 'temporary' OR (COALESCE(s.type, 'permanent') = 'permanent' AND s.is_public)
+			(s.type = 'temporary' AND EXISTS(SELECT 1 FROM squad_members hm JOIN users hu ON hu.id = hm.user_id
+				WHERE hm.squad_id = s.id AND hm.role = 'host' AND `+tempCrewHostVisible("$2")+`)) OR (COALESCE(s.type, 'permanent') = 'permanent' AND s.is_public)
 			OR EXISTS(SELECT 1 FROM squad_members m WHERE m.squad_id = s.id AND m.user_id = $2::uuid)))
-	`, squadID, uuidArg(viewerID)).Scan(&visible)
+	`, squadID, nullUUID(viewerID)).Scan(&visible)
 	if err != nil {
 		return false, fmt.Errorf("checking crew visibility: %w", err)
 	}
@@ -666,12 +687,15 @@ func (r *danceRepository) AddCrewEvent(ctx context.Context, squadID, eventID, us
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM squads WHERE id = $1::uuid)`, squadID).Scan(&exists); err != nil || !exists {
 		return sql.ErrNoRows
 	}
-	var temporary bool
-	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(type, 'permanent') = 'temporary' FROM squads WHERE id = $1::uuid`, squadID).Scan(&temporary); err != nil {
+	var crewType string
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(type, 'permanent') FROM squads WHERE id = $1::uuid`, squadID).Scan(&crewType); err != nil {
 		return err
 	}
-	if temporary {
+	if crewType == domain.CrewTypeTemporary {
 		return domain.ErrTempCrewManaged
+	}
+	if crewType != "permanent" {
+		return sql.ErrNoRows
 	}
 	if err := requireCrewMemberTx(ctx, tx, squadID, userID); err != nil {
 		return err
@@ -1093,6 +1117,10 @@ func (r *danceRepository) IsCrewMember(ctx context.Context, squadID, userID stri
 	return member, err
 }
 
+func newCrewInviteCode() string {
+	return strings.ToUpper(strings.ReplaceAll(uuid.NewString(), "-", "")[:10])
+}
+
 // RegenerateCrewInviteCode crea un código nuevo para la crew; el anterior deja de funcionar al instante.
 // Puede hacerlo cualquier miembro. Devuelve sql.ErrNoRows si la crew no existe o el usuario no es miembro.
 func (r *danceRepository) RegenerateCrewInviteCode(ctx context.Context, squadID, userID string) (string, error) {
@@ -1104,7 +1132,7 @@ func (r *danceRepository) RegenerateCrewInviteCode(ctx context.Context, squadID,
 		return "", sql.ErrNoRows
 	}
 	for attempt := 0; attempt < 5; attempt++ {
-		code := strings.ToUpper(strings.ReplaceAll(uuid.NewString(), "-", "")[:10])
+		code := newCrewInviteCode()
 		result, err := r.db.ExecContext(ctx, `
 			UPDATE squads s SET invite_code = $1
 			WHERE s.id = $2::uuid AND COALESCE(s.type, 'permanent') = 'permanent'
@@ -1251,6 +1279,21 @@ func (r *danceRepository) GetCrewEvents(ctx context.Context, squadID string) ([]
 	return events, nil
 }
 
+func (r *danceRepository) RankingViewer(ctx context.Context, viewerID string) (following, blocked []string, err error) {
+	err = r.db.QueryRowContext(ctx, `
+		SELECT COALESCE(u.following, '{}'::text[]), ARRAY(
+			SELECT CASE WHEN b.blocker_id = u.id THEN b.blocked_id ELSE b.blocker_id END::text
+			FROM user_blocks b WHERE b.blocker_id = u.id OR b.blocked_id = u.id)
+		FROM users u WHERE u.id = $1::uuid`, nullUUID(viewerID)).Scan(pq.Array(&following), pq.Array(&blocked))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil, nil
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("loading ranking viewer: %w", err)
+	}
+	return following, blocked, nil
+}
+
 func (r *danceRepository) GetEventLiveRanking(ctx context.Context, eventID string) (map[string]interface{}, error) {
 	if _, err := uuid.Parse(eventID); err != nil {
 		return map[string]interface{}{
@@ -1299,9 +1342,10 @@ func (r *danceRepository) GetEventLiveRanking(ctx context.Context, eventID strin
 		       u.avatar_url,
 		       COALESCE(ues.steps, 0) AS steps,
 		       COALESCE(mp.is_active, false) OR (ues.last_sync IS NOT NULL AND ues.last_sync >= NOW() - INTERVAL '45 minutes') AS is_active,
-		       COALESCE(ues.last_sync, mp.joined_at, NOW()) AS updated_at
+		       COALESCE(ues.last_sync, mp.joined_at, NOW()) AS updated_at,
+		       COALESCE(u.is_private, false)
 		FROM merged_participants mp
-		JOIN users u ON u.id = mp.user_id
+		JOIN users u ON u.id = mp.user_id AND u.suspended_at IS NULL AND u.deleted_at IS NULL
 		LEFT JOIN user_event_steps ues ON ues.user_id = mp.user_id
 		ORDER BY steps DESC, mp.joined_at ASC
 	`
@@ -1320,9 +1364,9 @@ func (r *danceRepository) GetEventLiveRanking(ctx context.Context, eventID strin
 		var userID, name, username string
 		var avatarURL *string
 		var steps int
-		var isActive bool
+		var isActive, isPrivate bool
 		var updatedAt time.Time
-		if err := rows.Scan(&userID, &name, &username, &avatarURL, &steps, &isActive, &updatedAt); err != nil {
+		if err := rows.Scan(&userID, &name, &username, &avatarURL, &steps, &isActive, &updatedAt, &isPrivate); err != nil {
 			return nil, err
 		}
 		totalEventSteps += steps
@@ -1337,9 +1381,13 @@ func (r *danceRepository) GetEventLiveRanking(ctx context.Context, eventID strin
 			"avatarUrl": avatarURL,
 			"steps":     steps,
 			"isActive":  isActive,
+			"isPrivate": isPrivate,
 			"updatedAt": updatedAt.Format(time.RFC3339),
 		})
 		rank++
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading live ranking: %w", err)
 	}
 
 	return map[string]interface{}{
