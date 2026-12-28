@@ -23,6 +23,7 @@ espera y después no encuentra nada pendiente.
 | 19 | `sql/00019_link_de_entradas_por_rrpp.sql` | Link de entradas por RRPP: `event_rrpps.ticket_url` (nullable, solo `https://` y hasta 2048 caracteres, con un CHECK `NOT VALID`). Solo agrega. |
 | 21 | `sql/00021_bio_del_perfil.sql` | Bio del perfil: `users.bio` (nullable, hasta 150 caracteres con un CHECK `NOT VALID`). Solo agrega. |
 | 22 | `sql/00022_crews_sin_consentimiento.sql` | `crew_finder_auto_share_optout.added_by_other`: una crew donde te sumó alguien que no seguís queda fuera de "compartir con todas mis crews". Solo agrega. |
+| 23 | `sql/00023_clics_a_entradas.sql` | Tabla `event_ticket_clicks`: cada clic al link de entradas (evento, RRPP si vino por uno, fecha y hora; nunca quién). Solo agrega. |
 
 Las tablas base (`users`, `events`, `squads`, `chats`, `messages`, `posts`, `communities`, …) se crearon
 a mano antes de que el esquema viviera en el código, así que el baseline asume que existen. Para poder

@@ -560,6 +560,8 @@ func main() {
 		RRPPReferralHandler: handlers.NewRRPPReferralHandler(coreServices.NewRRPPReferralService(postgres.NewRRPPReferralRepository(db)), s3Service),
 		// Link de entradas de cada RRPP oficial por evento, desde Ajustes de la app (migración 00019).
 		RRPPTicketLinkHandler: handlers.NewRRPPTicketLinkHandler(eventRRPPService, s3Service),
+		// Clics al link de entradas: los cuenta y dice a dónde redirigir (migración 00023).
+		TicketClickHandler: handlers.NewTicketClickHandler(coreServices.NewTicketClickService(postgres.NewTicketClickRepository(db))),
 		// Deadline por pedido: la espera de una conexión del pool termina en 503 en vez de colgar el pedido.
 		// No aplica a WebSocket, subidas multipart ni a /kyc/.../submit y /ai/enhance-text (ver request_timeout.go).
 		RequestTimeout: requestTimeout,
