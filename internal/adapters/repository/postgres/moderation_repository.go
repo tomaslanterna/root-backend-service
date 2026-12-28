@@ -387,7 +387,78 @@ func (r *ModerationRepository) DeleteAccount(ctx context.Context, userID string,
 			return fmt.Errorf("deleting account: %w", err)
 		}
 	}
+	if err := leaveAllCrews(ctx, tx, userID); err != nil {
+		return err
+	}
+	if err := closeAccountTransfers(ctx, tx, userID); err != nil {
+		return err
+	}
 	return tx.Commit()
+}
+
+// leaveAllCrews saca a la persona de sus crews permanentes y temporales, del chat de cada una y de "Buscar a la crew"
+// (con su última ubicación). Si las administraba, pasa a administrarlas quien está hace más tiempo; una crew que queda
+// vacía se borra.
+func leaveAllCrews(ctx context.Context, tx *sql.Tx, userID string) error {
+	var crews []string
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(array_agg(s.id::text), '{}') FROM squads s
+		JOIN squad_members m ON m.squad_id = s.id
+		WHERE m.user_id = $1::uuid AND COALESCE(s.type, 'permanent') IN ('permanent', 'temporary')`, userID).Scan(pq.Array(&crews)); err != nil {
+		return fmt.Errorf("listing crews: %w", err)
+	}
+	for _, crewID := range crews {
+		if err := removeFromCrewTx(ctx, tx, crewID, userID); err != nil {
+			return err
+		}
+		for _, stmt := range []struct {
+			query string
+			args  []any
+		}{
+			{`DELETE FROM chat_participants WHERE user_id = $2::uuid AND chat_id = (SELECT chat_room_id FROM squads WHERE id = $1::uuid)`, []any{crewID, userID}},
+			{`UPDATE squad_members SET role = 'host' WHERE squad_id = $1::uuid
+				AND NOT EXISTS (SELECT 1 FROM squad_members WHERE squad_id = $1::uuid AND role = 'host')
+				AND user_id = (SELECT user_id FROM squad_members WHERE squad_id = $1::uuid ORDER BY joined_at, user_id LIMIT 1)`, []any{crewID}},
+			{`DELETE FROM crew_join_requests WHERE crew_id = $1::uuid AND NOT EXISTS (SELECT 1 FROM squad_members WHERE squad_id = $1::uuid)`, []any{crewID}},
+			{`DELETE FROM squad_events WHERE squad_id = $1::uuid AND NOT EXISTS (SELECT 1 FROM squad_members WHERE squad_id = $1::uuid)`, []any{crewID}},
+			{`DELETE FROM squads WHERE id = $1::uuid AND NOT EXISTS (SELECT 1 FROM squad_members WHERE squad_id = $1::uuid)`, []any{crewID}},
+		} {
+			if _, err := tx.ExecContext(ctx, stmt.query, stmt.args...); err != nil {
+				return fmt.Errorf("leaving crew: %w", err)
+			}
+		}
+	}
+	return nil
+}
+
+// closeAccountTransfers baja las entradas que tenía a la venta y suelta las que había reservado. Una venta ya pagada
+// sigue su curso, y mientras tanto se conserva el acceso a su cuenta de cobro: sin él no se le puede devolver la plata
+// a quien compró. Ese acceso se borra al purgar la cuenta (revokeIdlePaymentAccounts).
+func closeAccountTransfers(ctx context.Context, tx *sql.Tx, userID string) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE transfers SET status = $2, updated_at = NOW()
+		WHERE seller_id::text = $1 AND status = $3`, userID, domain.TransferStatusCancelled, domain.TransferStatusAvailable); err != nil {
+		return fmt.Errorf("cancelling listed transfers: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE transfers SET status = $2, buyer_id = NULL, chat_id = NULL, reserved_until = NULL, updated_at = NOW()
+		WHERE buyer_id::text = $1 AND status = $3`, userID, domain.TransferStatusAvailable, domain.TransferStatusReserved); err != nil {
+		return fmt.Errorf("releasing reservations: %w", err)
+	}
+	return revokeIdlePaymentAccounts(ctx, tx, userID)
+}
+
+func revokeIdlePaymentAccounts(ctx context.Context, tx *sql.Tx, userID string) error {
+	open, err := sellerHasOpenTransfers(ctx, tx, userID)
+	if err != nil {
+		return fmt.Errorf("checking open transfers: %w", err)
+	}
+	if open {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE payment_accounts
+		SET status = $2, access_token_enc = '', refresh_token_enc = NULL, expires_at = NULL, updated_at = NOW()
+		WHERE user_id = $1::uuid`, userID, domain.PaymentAccountRevoked); err != nil {
+		return fmt.Errorf("revoking payment account: %w", err)
+	}
+	return nil
 }
 
 func (r *ModerationRepository) DuePurges(ctx context.Context, limit int) ([]domain.AccountPurge, error) {
@@ -431,6 +502,9 @@ func (r *ModerationRepository) CompletePurge(ctx context.Context, userID string)
 		if _, err := tx.ExecContext(ctx, statement, userID); err != nil {
 			return fmt.Errorf("purging account %s: %w", userID, err)
 		}
+	}
+	if err := revokeIdlePaymentAccounts(ctx, tx, userID); err != nil {
+		return err
 	}
 	return tx.Commit()
 }

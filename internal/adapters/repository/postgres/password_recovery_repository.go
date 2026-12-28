@@ -59,9 +59,10 @@ func (r *PasswordRecoveryRepository) AllowAttempt(ctx context.Context, key strin
 }
 
 func (r *PasswordRecoveryRepository) QueuePasswordReset(ctx context.Context, id, email, tokenHash string, ttl time.Duration) error {
+	// The link goes to the address stored in the account, never to the one typed in the request.
 	// Ambiguous case-insensitive emails and OAuth-only users are never eligible.
 	_, err := r.db.ExecContext(ctx, `INSERT INTO password_reset_deliveries(id,user_id,email,token_hash,session_version,expires_at)
- SELECT $1,u.id,$2,$3,COALESCE(u.session_version,0),NOW()+$4*INTERVAL '1 second'
+ SELECT $1,u.id,COALESCE(u.email,$2),$3,COALESCE(u.session_version,0),NOW()+$4*INTERVAL '1 second'
  FROM (SELECT 1) dummy LEFT JOIN users u ON lower(u.email)=lower($2)
  AND u.password_hash ~ '^\$2[aby]\$[0-9]{2}\$[./A-Za-z0-9]{53}$'
  AND (SELECT COUNT(*) FROM users WHERE lower(email)=lower($2))=1`, id, email, tokenHash, ttl.Seconds())

@@ -33,15 +33,12 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Antes no había ningún límite: se podían probar contraseñas sin fin contra cualquier cuenta.
-	if h.loginLimit != nil && h.loginLimit.Blocked(req.Email) {
+	if h.loginLimit != nil && !h.loginLimit.Allow(req.Email) {
 		respondWithError(w, http.StatusTooManyRequests, "Demasiados intentos. Esperá unos minutos o recuperá tu contraseña.")
 		return
 	}
 	token, user, err := h.authService.Login(r.Context(), req.Email, req.Password)
 	if err != nil {
-		if h.loginLimit != nil {
-			h.loginLimit.Fail(req.Email)
-		}
 		http.Error(w, "invalid credentials", http.StatusUnauthorized)
 		return
 	}

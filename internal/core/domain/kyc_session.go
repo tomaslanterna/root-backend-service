@@ -1,8 +1,12 @@
 package domain
 
 import (
+	"errors"
 	"time"
 )
+
+// ErrKycSessionChanged: otro pedido cambió la sesión en el medio (se envió, o ya tiene resultado).
+var ErrKycSessionChanged = errors.New("kyc session changed concurrently")
 
 type KycSession struct {
 	ID              string    `json:"id"`

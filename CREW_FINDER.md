@@ -83,6 +83,9 @@ durante una fiesta con "voy", sin entrar a la pantalla de búsqueda.
   afuera (`crew_finder_auto_share_optout`) y volver a prenderla saca esa marca. Apagar el global borra todo: la marca,
   las crews sueltas, las excepciones, las ubicaciones y los tokens. Una crew comparte si tiene su fila propia o si está
   el global sin excepción (`crewFinderAutoSQL`). El `POST` y las reglas de la fiesta no cambian.
+- **Que te sumen no es un sí (migración 00022, dic 2026):** sumar a alguien a una crew no le pide permiso, así que si esa
+  persona no sigue a quien la suma, la crew queda como excepción (`added_by_other`) y no recibe su ubicación hasta que la
+  active ahí a mano. Volver a prender "todas mis crews" no borra esas excepciones.
 - Esa ubicación cuenta como compartir: se ve 30 min y te deja ver la de los demás (reciprocidad).
 - Nunca en segundo plano ni con permiso "Siempre" (Apple rechazó la app por eso): con la app cerrada no se actualiza.
 

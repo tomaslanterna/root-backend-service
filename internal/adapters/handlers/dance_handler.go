@@ -97,6 +97,9 @@ func (h *DanceHandler) SyncSteps(w http.ResponseWriter, r *http.Request) {
 	respondWithJSON(w, http.StatusOK, session)
 }
 
+// maxCrewMembersPerRequest: la app manda cada id dos veces (member_ids y memberIds).
+const maxCrewMembersPerRequest = 200
+
 func (h *DanceHandler) CreatePermanentCrew(w http.ResponseWriter, r *http.Request) {
 	userID, ok := r.Context().Value(UserIDKey).(string)
 	if !ok || userID == "" {
@@ -122,6 +125,10 @@ func (h *DanceHandler) CreatePermanentCrew(w http.ResponseWriter, r *http.Reques
 	}
 
 	memberIDs := append(body.MemberIDs, body.MemberIds...)
+	if len(memberIDs) > maxCrewMembersPerRequest {
+		respondWithError(w, http.StatusBadRequest, "Demasiadas personas a la vez")
+		return
+	}
 	eventIDs := append(body.EventIDs, body.EventIds...)
 	eventID := body.EventID
 	if eventID == nil {
@@ -221,6 +228,10 @@ func (h *DanceHandler) AddCrewMembers(w http.ResponseWriter, r *http.Request) {
 		respondWithError(w, http.StatusBadRequest, "memberIds is required")
 		return
 	}
+	if len(memberIDs) > maxCrewMembersPerRequest {
+		respondWithError(w, http.StatusBadRequest, "Demasiadas personas a la vez")
+		return
+	}
 
 	crew, err := h.danceService.AddCrewMembers(r.Context(), squadID, memberIDs, userID)
 	if err != nil {
@@ -243,6 +254,51 @@ func (h *DanceHandler) AddCrewMembers(w http.ResponseWriter, r *http.Request) {
 	respondWithJSON(w, http.StatusOK, map[string]interface{}{
 		"success": true,
 		"crew":    crew,
+	})
+}
+
+// RemoveCrewMember: DELETE /v1/crews/{id}/members/{userId}. {userId} es "me" para salir; el host puede sacar a
+// cualquier integrante.
+func (h *DanceHandler) RemoveCrewMember(w http.ResponseWriter, r *http.Request) {
+	userID, ok := r.Context().Value(UserIDKey).(string)
+	if !ok || userID == "" {
+		respondWithError(w, http.StatusUnauthorized, "User not authenticated")
+		return
+	}
+	squadID, target := strings.TrimSpace(chi.URLParam(r, "id")), strings.TrimSpace(chi.URLParam(r, "userId"))
+	if target == "me" {
+		target = userID
+	}
+	err := h.danceService.RemoveCrewMember(r.Context(), squadID, target, userID)
+	switch {
+	case errors.Is(err, ports.ErrNotCrewMember):
+		respondWithError(w, http.StatusNotFound, "Esa persona no es integrante de la crew")
+	case errors.Is(err, ports.ErrNotCrewHost):
+		respondWithError(w, http.StatusForbidden, "Solo quien creó la crew puede sacar a otra persona")
+	case errors.Is(err, ports.ErrCrewHostCannotLeave):
+		respondWithError(w, http.StatusConflict, "Creaste esta crew: para salir tenés que eliminarla")
+	case err != nil:
+		respondWithInternalError(w, r, "No se pudo salir de la crew", err)
+	default:
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+// RequireVisibleCrew corta con 404 (igual que una crew que no existe) las lecturas de una crew privada por alguien
+// que no es integrante: el detalle, el ranking y los eventos dicen quiénes son, cuánto bailaron y a dónde van.
+func (h *DanceHandler) RequireVisibleCrew(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		viewerID, _ := r.Context().Value(UserIDKey).(string)
+		visible, err := h.danceService.CanViewCrew(r.Context(), strings.TrimSpace(chi.URLParam(r, "id")), viewerID)
+		if err != nil {
+			respondWithInternalError(w, r, "No se pudo cargar la crew", err)
+			return
+		}
+		if !visible {
+			respondWithError(w, http.StatusNotFound, "Crew not found")
+			return
+		}
+		next.ServeHTTP(w, r)
 	})
 }
 

@@ -96,7 +96,7 @@ func TestUUIDComparisonsPostgresIntegration(t *testing.T) {
 		 end_date TIMESTAMPTZ, location VARCHAR NOT NULL DEFAULT 'Montevideo', latitude DOUBLE PRECISION, longitude DOUBLE PRECISION,
 		 cinematic_banner_url TEXT, description TEXT, lineup TEXT[], genre VARCHAR(100), price NUMERIC(10,2), is_featured BOOLEAN,
 		 created_at TIMESTAMP, ticket_tiers JSONB, ticket_source TEXT, ticket_url TEXT, ticket_info_fetched_at TIMESTAMP,
-		 geofence_radius_meters INTEGER, department TEXT, country TEXT, city TEXT)`,
+		 geofence_radius_meters INTEGER, department TEXT, country TEXT, city TEXT, sponsored_position SMALLINT)`,
 		`CREATE TABLE event_testers(user_id UUID PRIMARY KEY)`,
 		`CREATE TABLE event_rsvps(user_id UUID NOT NULL, event_id UUID NOT NULL, status VARCHAR, created_at TIMESTAMP DEFAULT now(), PRIMARY KEY(user_id, event_id))`,
 		`CREATE TABLE comments(id UUID PRIMARY KEY, target_type TEXT, target_id UUID, author_id UUID, content TEXT, timestamp TIMESTAMPTZ)`,

@@ -44,6 +44,25 @@ func (r *PaymentAccountRepository) SaveConnected(ctx context.Context, account do
 	}
 	defer tx.Rollback()
 
+	// Con una venta en curso no se cambia de cuenta: el reembolso solo lo puede hacer la que cobró. Si no, alguien
+	// cobraba, conectaba otra cuenta y la plata ya no se podía devolver. Reconectar la misma (token vencido) sí se puede.
+	var current string
+	err = tx.QueryRowContext(ctx,
+		`SELECT provider_user_id FROM payment_accounts WHERE user_id = $1::uuid AND provider = $2 FOR UPDATE`,
+		account.UserID, account.Provider).Scan(&current)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("reading current payment account: %w", err)
+	}
+	if err == nil && current != account.ProviderUserID {
+		open, err := sellerHasOpenTransfers(ctx, tx, account.UserID)
+		if err != nil {
+			return nil, fmt.Errorf("checking open transfers: %w", err)
+		}
+		if open {
+			return nil, domain.ErrPaymentAccountHasOpenTransfers
+		}
+	}
+
 	// Una cuenta de la pasarela que otra persona desconectó se puede volver a conectar a otra cuenta de root. Los pagos
 	// viejos conservan provider_user_id (y seller_account_id queda NULL).
 	if _, err := tx.ExecContext(ctx, `
@@ -136,12 +155,20 @@ func (r *PaymentAccountRepository) Revoke(ctx context.Context, accountID string)
 }
 
 func (r *PaymentAccountRepository) SellerHasOpenTransfers(ctx context.Context, sellerID string) (bool, error) {
+	return sellerHasOpenTransfers(ctx, r.db, sellerID)
+}
+
+type rowQuerier interface {
+	QueryRowContext(ctx context.Context, query string, args ...interface{}) *sql.Row
+}
+
+func sellerHasOpenTransfers(ctx context.Context, q rowQuerier, sellerID string) (bool, error) {
 	statuses := make([]string, len(domain.OpenTransferStatuses))
 	for i, status := range domain.OpenTransferStatuses {
 		statuses[i] = string(status)
 	}
 	var open bool
-	err := r.db.QueryRowContext(ctx,
+	err := q.QueryRowContext(ctx,
 		`SELECT EXISTS (SELECT 1 FROM transfers WHERE seller_id::text = $1 AND status::text = ANY($2))`,
 		sellerID, pq.Array(statuses)).Scan(&open)
 	return open, err

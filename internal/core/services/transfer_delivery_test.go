@@ -77,8 +77,9 @@ func TestDeliverTicketWithFile(t *testing.T) {
 	if f.storage.uploads[*stored.TicketFileURL] != "application/pdf" {
 		t.Fatalf("subida: %v", f.storage.uploads)
 	}
-	// El evento empieza en 48 h y termina 7 h después: se completa sola 24 h después del fin.
-	wantAuto := checkoutNow.Add(48*time.Hour + domain.EventDefaultDuration + 24*time.Hour)
+	// El evento empieza en 48 h, hora de Montevideo (3 h más en UTC), y termina 7 h después: se completa sola 24 h
+	// después del fin.
+	wantAuto := checkoutNow.Add(48*time.Hour + 3*time.Hour + domain.EventDefaultDuration + 24*time.Hour)
 	if stored.AutoCompleteAt == nil || !stored.AutoCompleteAt.Equal(wantAuto) {
 		t.Fatalf("auto_complete_at = %v, se esperaba %v", stored.AutoCompleteAt, wantAuto)
 	}

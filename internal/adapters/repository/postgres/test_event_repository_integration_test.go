@@ -60,7 +60,7 @@ func TestTestEventsPostgresIntegration(t *testing.T) {
 			cinematic_banner_url TEXT, description TEXT, lineup TEXT[], genre TEXT, price NUMERIC(10,2), is_featured BOOLEAN,
 			created_at TIMESTAMP, ticket_tiers JSONB, ticket_source TEXT, ticket_url TEXT, ticket_info_fetched_at TIMESTAMP,
 			geofence_radius_meters INTEGER, slug TEXT, department TEXT, country TEXT,
-			test_only BOOLEAN NOT NULL DEFAULT false)`,
+			sponsored_position SMALLINT, test_only BOOLEAN NOT NULL DEFAULT false)`,
 		`CREATE TABLE event_testers (user_id UUID PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`,
 		`CREATE TABLE event_rsvps (user_id UUID NOT NULL, event_id UUID NOT NULL REFERENCES events(id), status TEXT,
 			created_at TIMESTAMP DEFAULT NOW(), PRIMARY KEY (user_id, event_id))`,

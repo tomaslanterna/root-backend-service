@@ -123,7 +123,7 @@ func (f *fakeEventPublisher) NotifyEventComment(_ context.Context, authorID, eve
 func ticketURL(s string) *string { return &s }
 
 func newTestEvent() *domain.Event {
-	return &domain.Event{ID: "event-uuid", Title: "Fiesta", Location: "Montevideo", Date: time.Date(2026, 12, 5, 23, 0, 0, 0, time.UTC)}
+	return &domain.Event{ID: "event-uuid", Title: "Fiesta", Location: "Montevideo", Date: time.Date(2099, 12, 5, 23, 0, 0, 0, time.UTC)}
 }
 
 func TestGetEventByIDUsesCanonicalIDForLineup(t *testing.T) {
@@ -175,7 +175,7 @@ func TestGetEventByIDRefreshesStaleTicketInfoInBackground(t *testing.T) {
 	}
 	select {
 	case call := <-ai.calls:
-		want := []string{"Fiesta", "2026-12-05", "Montevideo", "", "https://tickets.example.com/fiesta"}
+		want := []string{"Fiesta", "2099-12-05", "Montevideo", "", "https://tickets.example.com/fiesta"}
 		if strings.Join(call, "|") != strings.Join(want, "|") {
 			t.Fatalf("FetchEventTickets recibió %v, se esperaba %v", call, want)
 		}
@@ -224,6 +224,10 @@ func TestTicketRefreshFixesVentiPesosMarkedAsDollars(t *testing.T) {
 func TestGetEventByIDSkipsTicketRefresh(t *testing.T) {
 	fresh := time.Now().Add(-10 * time.Minute)
 	cases := map[string]func(*domain.Event){
+		"terminado": func(e *domain.Event) {
+			e.TicketURL = ticketURL("https://t.example")
+			e.Date = time.Now().Add(-72 * time.Hour)
+		},
 		"info reciente": func(e *domain.Event) { e.TicketURL = ticketURL("https://t.example"); e.TicketInfoFetched = &fresh },
 		"sin link":      func(e *domain.Event) {},
 		"link vacío":    func(e *domain.Event) { e.TicketURL = ticketURL("") },

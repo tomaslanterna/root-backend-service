@@ -36,7 +36,9 @@ type UserRepository interface {
 type KycRepository interface {
 	CreateSession(ctx context.Context, session *domain.KycSession) error
 	GetSessionByID(ctx context.Context, id string) (*domain.KycSession, error)
-	UpdateSession(ctx context.Context, session *domain.KycSession) error
+	// UpdateSession guarda la sesión solo si en la base sigue en alguno de los estados de from; si no, devuelve
+	// domain.ErrKycSessionChanged y no toca nada. Una foto vacía no borra la que ya estaba.
+	UpdateSession(ctx context.Context, session *domain.KycSession, from ...string) error
 	GetLastSessionByUserID(ctx context.Context, userID string) (*domain.KycSession, error)
 }
 
@@ -225,6 +227,8 @@ type DanceRepository interface {
 	SetCrewVisibility(ctx context.Context, squadID, userID string, isPublic bool) error
 	DeleteCrew(ctx context.Context, squadID, userID string) error
 	AddCrewMembers(ctx context.Context, squadID string, memberIDs []string, actorUserID string) (map[string]interface{}, error)
+	RemoveCrewMember(ctx context.Context, squadID, userID, actorUserID string) error
+	CanViewCrew(ctx context.Context, squadID, viewerID string) (bool, error)
 	AddCrewEvent(ctx context.Context, squadID, eventID, userID string) error
 	GetCrewLeaderboardAllTime(ctx context.Context, squadID string) ([]map[string]interface{}, error)
 	GetCrewLeaderboardByEvent(ctx context.Context, squadID, eventID string) ([]map[string]interface{}, error)

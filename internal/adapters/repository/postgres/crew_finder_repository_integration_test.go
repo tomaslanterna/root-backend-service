@@ -75,6 +75,7 @@ func TestCrewFinderPostgresIntegration(t *testing.T) {
 		gooseUp("00013_compartir_en_todas_las_crews.sql"),
 		gooseUp("00014_buscar_con_el_telefono_bloqueado.sql"),
 		gooseUp("00017_gps_con_el_telefono_bloqueado.sql"),
+		gooseUp("00022_crews_sin_consentimiento.sql"),
 	} {
 		if _, err := db.ExecContext(ctx, stmt); err != nil {
 			t.Fatalf("%s: %v", stmt, err)

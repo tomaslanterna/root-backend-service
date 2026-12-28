@@ -1,9 +1,11 @@
 package handlers
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"time"
 
@@ -87,15 +89,18 @@ func (h *SurveyHandler) SubmitSurvey(w http.ResponseWriter, r *http.Request) {
 	// Verificar que el evento haya terminado antes de permitir la encuesta
 	if h.eventService != nil {
 		event, err := h.eventService.GetEventByID(r.Context(), eventID, userID)
-		if err == nil && event != nil {
-			endTime := event.Date.Add(4 * time.Hour)
-			if event.EndDate != nil && event.EndDate.After(event.Date) {
-				endTime = *event.EndDate
-			}
-			if time.Now().Before(endTime) {
-				respondWithError(w, http.StatusBadRequest, "La encuesta estará disponible una vez que la fiesta haya finalizado")
-				return
-			}
+		if errors.Is(err, sql.ErrNoRows) {
+			respondWithError(w, http.StatusNotFound, "Evento no encontrado")
+			return
+		}
+		if err != nil || event == nil {
+			log.Printf("survey %s: reading event: %v", eventID, err)
+			respondWithError(w, http.StatusInternalServerError, "No se pudo guardar la reseña")
+			return
+		}
+		if time.Now().Before(event.EndsAt()) {
+			respondWithError(w, http.StatusBadRequest, "La encuesta estará disponible una vez que la fiesta haya finalizado")
+			return
 		}
 	}
 

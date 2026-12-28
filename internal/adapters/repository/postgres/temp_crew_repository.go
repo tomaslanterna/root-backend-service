@@ -523,6 +523,13 @@ func (r *TempCrewRepository) RequestJoin(ctx context.Context, crewID, userID str
 		return none, false, fmt.Errorf("reading temporary crew: %w", err)
 	}
 
+	// Con un bloqueo entre las dos personas la crew no existe para quien pide (no se revela el bloqueo).
+	if blocked, err := blockedBetween(ctx, tx, userID, hostID); err != nil {
+		return none, false, fmt.Errorf("checking blocks: %w", err)
+	} else if blocked {
+		return none, false, domain.ErrTempCrewNotFound
+	}
+
 	var isMember bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM squad_members WHERE squad_id = $1::uuid AND user_id = $2::uuid)`, crewID, userID).Scan(&isMember); err != nil {
 		return none, false, err
@@ -684,6 +691,12 @@ func (r *TempCrewRepository) Decide(ctx context.Context, crewID, requestID, host
 		return req, tx.Commit()
 	}
 
+	// El bloqueo pudo llegar después del pedido.
+	if blocked, err := blockedBetween(ctx, tx, requesterID, hostID); err != nil {
+		return none, fmt.Errorf("checking blocks: %w", err)
+	} else if blocked {
+		return none, domain.ErrRequestNotFound
+	}
 	// Terminó el evento: se puede rechazar, pero ya no sumar a nadie.
 	if ended {
 		return none, domain.ErrEventEnded

@@ -24,6 +24,8 @@ type EventService struct {
 	// ticketRefreshes marca los eventos con una búsqueda de entradas en curso, para no lanzar una
 	// llamada a Gemini por cada visita mientras la primera todavía no guardó el resultado.
 	ticketRefreshes sync.Map
+	// ticketRetryAt: desde cuándo se puede volver a buscar las entradas de un evento cuya búsqueda falló.
+	ticketRetryAt sync.Map
 	// catalog guarda unos segundos la parte pública de GET /v1/events y /featured. nil = sin caché (ver UseCatalogCache).
 	catalog *catalogCache
 }
@@ -147,6 +149,11 @@ func (s *EventService) GetEventByID(ctx context.Context, id string, currentUserI
 	// Ticket TTL Cache Logic
 	now := time.Now()
 	needsUpdate := event.TicketInfoFetched == nil || now.Sub(*event.TicketInfoFetched) > time.Hour
+	// Un evento terminado ya no vende. Y después de un error se espera: ticket_info_fetched_at no cambia, así que cada
+	// visita volvía a bajar la página y a llamar a Gemini.
+	if needsUpdate && (now.After(event.EndsAt()) || s.ticketRetryPending(event.ID, now)) {
+		needsUpdate = false
+	}
 
 	if needsUpdate && event.TicketURL != nil && *event.TicketURL != "" && s.aiTicketService != nil {
 		if _, running := s.ticketRefreshes.LoadOrStore(event.ID, struct{}{}); !running {
@@ -162,6 +169,21 @@ func (s *EventService) GetEventByID(ctx context.Context, id string, currentUserI
 	return event, nil
 }
 
+// ticketRetryAfter es cuánto se espera después de una búsqueda de entradas que falló.
+const ticketRetryAfter = 30 * time.Minute
+
+func (s *EventService) ticketRetryPending(eventID string, now time.Time) bool {
+	value, ok := s.ticketRetryAt.Load(eventID)
+	if !ok {
+		return false
+	}
+	if now.Before(value.(time.Time)) {
+		return true
+	}
+	s.ticketRetryAt.Delete(eventID)
+	return false
+}
+
 // refreshTicketInfo busca las entradas con IA y las guarda. Corre en segundo plano, con tope de tiempo.
 // Cada lote queda con una moneda ISO según la regla del importador (domain.FixTicketCurrencies): Gemini copia el
 // "USD" que Venti pone en Punta del Este junto a montos en pesos argentinos.
@@ -173,9 +195,11 @@ func (s *EventService) refreshTicketInfo(eventID, title, dateStr, location, tick
 	ticketData, err := s.aiTicketService.FetchEventTickets(ctx, title, dateStr, location, "", ticketURL)
 	if err != nil {
 		log.Printf("Error fetching tickets from Gemini for event %s: %v", eventID, err)
+		s.ticketRetryAt.Store(eventID, time.Now().Add(ticketRetryAfter))
 		return
 	}
 	if ticketData == nil {
+		s.ticketRetryAt.Store(eventID, time.Now().Add(ticketRetryAfter))
 		return
 	}
 	// La ticketera sale del link de entradas del evento: Source puede ser un nombre ("Passline").

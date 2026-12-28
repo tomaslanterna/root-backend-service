@@ -70,6 +70,7 @@ func NewRouter(cfg RouterConfig) http.Handler {
 	r.Use(compressResponses())
 	// Después de comprimir: el 503 por deadline se escribe a través del compresor, con su Content-Encoding.
 	r.Use(requestDeadline(cfg.RequestTimeout))
+	r.Use(limitBody)
 	if cfg.ValidateSession != nil {
 		r.Use(sessionValidationContext(cfg.ValidateSession))
 	}
@@ -410,12 +411,13 @@ func NewRouter(cfg RouterConfig) http.Handler {
 			r.With(OptionalAuthMiddleware).Get("/invite/{code}", cfg.DanceHandler.PreviewCrewInvite)
 			r.With(AuthMiddleware).Post("/{id}/invite-code/regenerate", cfg.DanceHandler.RegenerateInviteCode)
 			r.With(AuthMiddleware).Post("/{id}/members", cfg.DanceHandler.AddCrewMembers)
+			r.With(AuthMiddleware).Delete("/{id}/members/{userId}", cfg.DanceHandler.RemoveCrewMember)
 			r.With(AuthMiddleware).Post("/{id}/join", cfg.DanceHandler.JoinPublicCrew)
 			r.With(AuthMiddleware).Patch("/{id}", cfg.DanceHandler.UpdateCrewVisibility)
 			r.With(AuthMiddleware).Delete("/{id}", cfg.DanceHandler.DeleteCrew)
-			r.With(OptionalAuthMiddleware).Get("/{id}", cfg.DanceHandler.GetCrewByID)
-			r.With(OptionalAuthMiddleware).Get("/{id}/rankings", cfg.DanceHandler.GetCrewLeaderboards)
-			r.With(OptionalAuthMiddleware).Get("/{id}/events", cfg.DanceHandler.GetCrewEvents)
+			r.With(OptionalAuthMiddleware, cfg.DanceHandler.RequireVisibleCrew).Get("/{id}", cfg.DanceHandler.GetCrewByID)
+			r.With(OptionalAuthMiddleware, cfg.DanceHandler.RequireVisibleCrew).Get("/{id}/rankings", cfg.DanceHandler.GetCrewLeaderboards)
+			r.With(OptionalAuthMiddleware, cfg.DanceHandler.RequireVisibleCrew).Get("/{id}/events", cfg.DanceHandler.GetCrewEvents)
 			r.With(AuthMiddleware).Post("/{id}/events", cfg.DanceHandler.AddCrewEvent)
 			if cfg.CrewFinderHandler != nil {
 				r.With(AuthMiddleware).Get("/{id}/finder", cfg.CrewFinderHandler.State)

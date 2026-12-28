@@ -9,16 +9,16 @@ import (
 	_ "image/jpeg"
 	_ "image/png"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"golang.org/x/net/html"
+
+	"root-backend-service/internal/services/safehttp"
 )
 
 // UserAgent identifies the importer to the sites it reads.
@@ -58,39 +58,12 @@ type Web struct {
 }
 
 func NewWeb() *Web {
-	dialer := &net.Dialer{
-		Timeout: 8 * time.Second,
-		Control: func(_, address string, _ syscall.RawConn) error {
-			host, _, err := net.SplitHostPort(address)
-			if err != nil {
-				return err
-			}
-			if ip := net.ParseIP(host); ip == nil || !publicIP(ip) {
-				return fmt.Errorf("dirección no permitida: %s", host)
-			}
-			return nil
-		},
-	}
 	return &Web{
 		robots: map[string]*robotsRules{},
 		last:   map[string]time.Time{},
 		delay:  map[string]time.Duration{},
-		client: &http.Client{
-			Timeout:   20 * time.Second,
-			Transport: &http.Transport{DialContext: dialer.DialContext, MaxIdleConns: 10, ResponseHeaderTimeout: 15 * time.Second},
-			CheckRedirect: func(_ *http.Request, via []*http.Request) error {
-				if len(via) >= 5 {
-					return errors.New("demasiadas redirecciones")
-				}
-				return nil
-			},
-		},
+		client: safehttp.NewClient(20 * time.Second),
 	}
-}
-
-func publicIP(ip net.IP) bool {
-	return !(ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
-		ip.IsMulticast() || ip.IsUnspecified() || ip.Equal(net.IPv4bcast))
 }
 
 // get issues a request politely: at most one per host every 1.5 s (or the

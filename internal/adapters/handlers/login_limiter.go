@@ -32,43 +32,52 @@ func newLoginFailureLimiter() *loginFailureLimiter {
 
 func loginLimiterKey(email string) string { return strings.ToLower(strings.TrimSpace(email)) }
 
-// Blocked indica si el email agotó los intentos de la ventana actual.
-func (l *loginFailureLimiter) Blocked(email string) bool {
-	key := loginLimiterKey(email)
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	entry, ok := l.entries[key]
-	if !ok {
-		return false
-	}
-	if l.now().Sub(entry.since) >= l.window {
-		delete(l.entries, key)
-		return false
-	}
-	return entry.count >= l.maxFailures
-}
-
-func (l *loginFailureLimiter) Fail(email string) {
+// Allow anota un intento y dice si se puede probar la contraseña. Se cuenta ANTES de probarla: contando solo después
+// de fallar, cien pedidos a la vez pasaban todos antes de que se anotara el primero. Un login correcto lo limpia.
+func (l *loginFailureLimiter) Allow(email string) bool {
 	key := loginLimiterKey(email)
 	now := l.now()
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	entry, ok := l.entries[key]
+	if !ok && len(l.entries) >= l.maxEntries {
+		l.makeRoom(now)
+	}
 	if !ok || now.Sub(entry.since) >= l.window {
-		if !ok && len(l.entries) >= l.maxEntries {
-			for k, e := range l.entries {
-				if now.Sub(e.since) >= l.window {
-					delete(l.entries, k)
-				}
-			}
-			if len(l.entries) >= l.maxEntries {
-				l.entries = map[string]loginFailures{}
-			}
-		}
 		entry = loginFailures{since: now}
+	}
+	if entry.count >= l.maxFailures {
+		return false
 	}
 	entry.count++
 	l.entries[key] = entry
+	return true
+}
+
+// makeRoom saca una entrada vencida o que todavía no llegó al tope. Antes se vaciaba todo: con emails inventados se
+// desbloqueaba la cuenta atacada. Solo mira unas cuantas, para no recorrer el mapa entero en cada pedido.
+func (l *loginFailureLimiter) makeRoom(now time.Time) {
+	const probes = 64
+	candidate, seen := "", 0
+	for key, entry := range l.entries {
+		if now.Sub(entry.since) >= l.window {
+			delete(l.entries, key)
+			return
+		}
+		if entry.count < l.maxFailures {
+			candidate = key
+		}
+		if seen++; candidate != "" || seen >= probes {
+			break
+		}
+	}
+	if candidate == "" {
+		for key := range l.entries {
+			candidate = key
+			break
+		}
+	}
+	delete(l.entries, candidate)
 }
 
 func (l *loginFailureLimiter) Succeed(email string) {
