@@ -72,6 +72,18 @@ type EventSubmissionRepository interface {
 	Similar(ctx context.Context, name string, date *time.Time, limit int) ([]domain.Event, error)
 }
 
+// EventSubmissionNoticeRepository lleva qué envíos en revisión ya se avisaron al equipo por mail.
+type EventSubmissionNoticeRepository interface {
+	// PendingTeamNotices: en revisión y sin avisar, los más viejos primero.
+	PendingTeamNotices(ctx context.Context, limit int) ([]domain.AdminEventSubmission, error)
+	MarkTeamNotified(ctx context.Context, submissionID string) error
+}
+
+// EventSubmissionNotifier avisa al equipo que hay un evento para revisar.
+type EventSubmissionNotifier interface {
+	SendEventSubmissionNotification(ctx context.Context, submission domain.AdminEventSubmission) error
+}
+
 type EventSubmissionService interface {
 	Create(ctx context.Context, userID string, input domain.EventSubmissionInput) (domain.EventSubmission, error)
 	ListMine(ctx context.Context, userID string) ([]domain.EventSubmission, error)
