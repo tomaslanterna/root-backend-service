@@ -104,11 +104,16 @@ func (e *Event) StartsAt() time.Time {
 	return time.Date(d.Year(), d.Month(), d.Day(), d.Hour(), d.Minute(), d.Second(), d.Nanosecond(), montevideo)
 }
 
-// EndsAt es el momento en que termina: end_date (un instante en UTC) o el inicio + EventDefaultDuration.
+// EndsAt es el momento en que termina: end_date o el inicio + EventDefaultDuration. end_date tiene la misma convención
+// que date (la hora de Montevideo escrita como UTC), así que tampoco se compara con time.Now().
 func (e *Event) EndsAt() time.Time {
 	start := e.StartsAt()
-	if e.EndDate != nil && e.EndDate.After(start) {
-		return *e.EndDate
+	if e.EndDate != nil {
+		d := e.EndDate.UTC()
+		end := time.Date(d.Year(), d.Month(), d.Day(), d.Hour(), d.Minute(), d.Second(), d.Nanosecond(), montevideo)
+		if end.After(start) {
+			return end
+		}
 	}
 	return start.Add(EventDefaultDuration)
 }

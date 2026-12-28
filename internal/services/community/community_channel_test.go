@@ -243,3 +243,21 @@ func TestPromotedEventsPartialPrivacy(t *testing.T) {
 		t.Fatalf("manager should be able to update promoted events: %v", err)
 	}
 }
+
+// Una reacción es un emoji. Aceptaba cualquier texto de hasta 16 letras, sin moderación y a la vista de todo el canal.
+func TestMessageReactionIsOnlyAnEmoji(t *testing.T) {
+	const message = "00000000-0000-0000-0000-000000000001"
+	repo := &channelRepoStub{community: &domain.Community{ID: "c1", IsMember: true}}
+	svc := NewCommunityService(repo)
+	for _, text := range []string{"insulto", "🔥🔥", "🔥 texto", "<b>"} {
+		if _, err := svc.ToggleMessageReaction(context.Background(), "c1", message, "u", text); !errors.Is(err, domain.ErrCommunityInvalid) {
+			t.Errorf("%q: %v", text, err)
+		}
+	}
+	// Las que ofrece la app.
+	for _, emoji := range []string{"🔥", "❤️", "⚡", "🙌", "🎧", "🚀", "👏", "🖤"} {
+		if _, err := svc.ToggleMessageReaction(context.Background(), "c1", message, "u", emoji); err != nil {
+			t.Errorf("%q: %v", emoji, err)
+		}
+	}
+}

@@ -58,7 +58,8 @@ func openDanceRankingTestDB(t *testing.T) (*sql.DB, context.Context) {
 	}
 
 	for _, stmt := range []string{
-		`CREATE TABLE users (id UUID PRIMARY KEY, name TEXT NOT NULL, username TEXT NOT NULL, avatar_url TEXT)`,
+		`CREATE TABLE users (id UUID PRIMARY KEY, name TEXT NOT NULL, username TEXT NOT NULL, avatar_url TEXT,
+			is_private BOOLEAN DEFAULT FALSE, suspended_at TIMESTAMPTZ, deleted_at TIMESTAMPTZ)`,
 		`CREATE TABLE events (test_only BOOLEAN NOT NULL DEFAULT false, id UUID PRIMARY KEY, title TEXT NOT NULL DEFAULT 'fiesta', date TIMESTAMP NOT NULL DEFAULT NOW())`,
 		`CREATE TABLE squads (id UUID PRIMARY KEY, event_id UUID REFERENCES events(id), name TEXT NOT NULL DEFAULT 'crew',
 			type VARCHAR NOT NULL DEFAULT 'permanent', created_at TIMESTAMP DEFAULT NOW())`,

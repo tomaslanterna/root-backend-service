@@ -16,11 +16,27 @@ func TestEventInstantsUseMontevideoTime(t *testing.T) {
 	if got := event.EndsAt(); !got.Equal(start.Add(EventDefaultDuration)) {
 		t.Fatalf("EndsAt sin fin = %v", got.UTC())
 	}
-	end := time.Date(2027, 1, 1, 9, 0, 0, 0, time.UTC) // end_date sí es un instante en UTC
-	event.EndDate = &end
+	// end_date tiene la misma convención: las 06:00 de Montevideo guardadas como "06:00Z" (así lo escribe el importador
+	// y así lo leen live-status, los avisos y las crews temporales).
+	stored := time.Date(2027, 1, 1, 6, 0, 0, 0, time.UTC)
+	end := time.Date(2027, 1, 1, 9, 0, 0, 0, time.UTC)
+	event.EndDate = &stored
 	if got := event.EndsAt(); !got.Equal(end) {
 		t.Fatalf("EndsAt = %v, se esperaba %v", got.UTC(), end)
 	}
+	// La base devuelve end_date en la zona de la sesión: el resultado no puede depender de eso.
+	local := stored.In(time.FixedZone("otra", -5*3600))
+	event.EndDate = &local
+	if got := event.EndsAt(); !got.Equal(end) {
+		t.Fatalf("EndsAt desde otra zona = %v, se esperaba %v", got.UTC(), end)
+	}
+	// Un fin que no es posterior al inicio no vale: se usa la duración por defecto.
+	early := time.Date(2026, 12, 31, 22, 0, 0, 0, time.UTC)
+	event.EndDate = &early
+	if got := event.EndsAt(); !got.Equal(start.Add(EventDefaultDuration)) {
+		t.Fatalf("EndsAt con un fin anterior al inicio = %v", got.UTC())
+	}
+	event.EndDate = &stored
 	before := start.Add(-time.Hour)
 	if err := CheckReserveEvent(&event, before); err != nil {
 		t.Fatalf("una hora antes de la fiesta todavía se puede comprar: %v", err)

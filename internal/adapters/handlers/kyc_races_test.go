@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -30,9 +31,8 @@ func (p *kycScriptedProvider) AnalyzeIdentity(context.Context, string, string, s
 
 type kycUserFake struct {
 	ports.UserRepository
-	user     domain.User
-	err      error
-	verified bool
+	user domain.User
+	err  error
 }
 
 func (f *kycUserFake) GetUserByID(context.Context, string) (*domain.User, error) {
@@ -40,15 +40,11 @@ func (f *kycUserFake) GetUserByID(context.Context, string) (*domain.User, error)
 	return &copied, f.err
 }
 
-func (f *kycUserFake) UpdateUserKycStatus(context.Context, string, bool, string) error {
-	f.verified = true
-	return nil
-}
-
 func goodKycResult() kycservice.KycResult {
 	result := kycservice.KycResult{Status: "APPROVED", MatchScore: 97}
 	result.ExtractedData.DocumentNumber = "12345678"
 	result.ExtractedData.Country = "UY"
+	result.ExtractedData.BirthDate = "2000-05-17"
 	return result
 }
 
@@ -67,8 +63,8 @@ func TestKycSubmitApproves(t *testing.T) {
 	h, repo := readyKycHandler(&kycScriptedProvider{result: goodKycResult()})
 	users := kycUserWith("1.234.567-8")
 	h.userRepo = users
-	if res := submitKyc(h); res.Code != http.StatusAccepted || repo.sessions["kyc_sess_owner"].Status != "APPROVED" || !users.verified {
-		t.Fatalf("status %d, sesión %s, verificado %v", res.Code, repo.sessions["kyc_sess_owner"].Status, users.verified)
+	if res := submitKyc(h); res.Code != http.StatusAccepted || repo.sessions["kyc_sess_owner"].Status != "APPROVED" || repo.approvedAs == nil {
+		t.Fatalf("status %d, sesión %s, verificado %v", res.Code, repo.sessions["kyc_sess_owner"].Status, repo.approvedAs != nil)
 	}
 }
 
@@ -80,8 +76,8 @@ func TestKycSubmitHonoursTheModelRejection(t *testing.T) {
 	users := kycUserWith("12345678")
 	h.userRepo = users
 	submitKyc(h)
-	if got := repo.sessions["kyc_sess_owner"].Status; got != "FAILED" || users.verified {
-		t.Fatalf("sesión %s, verificado %v", got, users.verified)
+	if got := repo.sessions["kyc_sess_owner"].Status; got != "FAILED" || repo.approvedAs != nil {
+		t.Fatalf("sesión %s, verificado %v", got, repo.approvedAs != nil)
 	}
 }
 
@@ -93,22 +89,74 @@ func TestKycSubmitNeedsTheRegisteredData(t *testing.T) {
 	users.err = errors.New("db down")
 	h.userRepo = users
 	res := submitKyc(h)
-	if res.Code != http.StatusInternalServerError || users.verified || provider.calls != 0 || repo.sessions["kyc_sess_owner"].Status != "FACE_UPLOADED" {
-		t.Fatalf("status %d, verificado %v, análisis %d, sesión %s", res.Code, users.verified, provider.calls, repo.sessions["kyc_sess_owner"].Status)
+	if res.Code != http.StatusInternalServerError || repo.approvedAs != nil || provider.calls != 0 || repo.sessions["kyc_sess_owner"].Status != "FACE_UPLOADED" {
+		t.Fatalf("status %d, verificado %v, análisis %d, sesión %s", res.Code, repo.approvedAs != nil, provider.calls, repo.sessions["kyc_sess_owner"].Status)
 	}
 }
 
 // Cambiar el documento del perfil mientras se analiza no puede dejar verificado un documento que nadie revisó.
 func TestKycSubmitRejectsDataChangedDuringTheAnalysis(t *testing.T) {
-	users := kycUserWith("12345678")
-	other := "55555555"
-	h, repo := readyKycHandler(&kycScriptedProvider{result: goodKycResult(), during: func() { users.user.DocumentID = &other }})
-	h.userRepo = users
-	if res := submitKyc(h); res.Code != http.StatusConflict || users.verified {
-		t.Fatalf("status %d, verificado %v", res.Code, users.verified)
+	h, repo := readyKycHandler(&kycScriptedProvider{result: goodKycResult()})
+	repo.approveErr = domain.ErrKycIdentityChanged
+	h.userRepo = kycUserWith("12345678")
+	if res := submitKyc(h); res.Code != http.StatusConflict || repo.approvedAs != nil {
+		t.Fatalf("status %d, aprobada %v", res.Code, repo.approvedAs)
 	}
 	if got := repo.sessions["kyc_sess_owner"].Status; got != "FACE_UPLOADED" {
 		t.Fatalf("la sesión tiene que poder reenviarse, quedó %s", got)
+	}
+}
+
+// La edad de los afters sale de users.dob, que escribe cada persona: tiene que quedar la del documento.
+func TestKycSubmitNeedsAndStoresTheDocumentBirthDate(t *testing.T) {
+	h, repo := readyKycHandler(&kycScriptedProvider{result: goodKycResult()})
+	h.userRepo = kycUserWith("12345678")
+	submitKyc(h)
+	if repo.approvedAs == nil || repo.approvedAs.BirthDate != "2000-05-17" {
+		t.Fatalf("no se guardó la fecha del documento: %+v", repo.approvedAs)
+	}
+	for _, unread := range []string{"", "17/05/2000", "2099-01-01"} {
+		result := goodKycResult()
+		result.ExtractedData.BirthDate = unread
+		h, repo := readyKycHandler(&kycScriptedProvider{result: result})
+		h.userRepo = kycUserWith("12345678")
+		res := submitKyc(h)
+		if repo.approvedAs != nil || repo.sessions["kyc_sess_owner"].Status != "FAILED" {
+			t.Errorf("con fecha %q se aprobó igual", unread)
+		}
+		if !strings.Contains(res.Body.String(), "fecha de nacimiento") {
+			t.Errorf("la respuesta no dice qué falló: %s", res.Body.String())
+		}
+	}
+}
+
+// Un documento verifica una sola cuenta.
+func TestKycSubmitRejectsADocumentAlreadyInUse(t *testing.T) {
+	h, repo := readyKycHandler(&kycScriptedProvider{result: goodKycResult()})
+	repo.approveErr = domain.ErrKycDocumentInUse
+	h.userRepo = kycUserWith("12345678")
+	res := submitKyc(h)
+	if repo.approvedAs != nil || repo.sessions["kyc_sess_owner"].Status != "FAILED" || !strings.Contains(res.Body.String(), "otra cuenta") {
+		t.Fatalf("status %d, sesión %s, respuesta %s", res.Code, repo.sessions["kyc_sess_owner"].Status, res.Body.String())
+	}
+}
+
+// Cada intento son llamadas a Gemini, y probar sin límite es probar hasta que el puntaje alcance.
+func TestKycLimitsFailedAttempts(t *testing.T) {
+	h, repo, _, _ := newKycTestHandler()
+	repo.sessions["kyc_sess_owner"].Status = "FAILED"
+	create := func() *httptest.ResponseRecorder {
+		res := httptest.NewRecorder()
+		h.CreateSession(res, kycRequest(http.MethodPost, "/sessions", "", "owner", nil, ""))
+		return res
+	}
+	repo.recentFailures = kycMaxFailuresPerDay - 1
+	if res := create(); res.Code != http.StatusCreated {
+		t.Fatalf("todavía le queda un intento: status %d", res.Code)
+	}
+	repo.recentFailures = kycMaxFailuresPerDay
+	if res := create(); res.Code != http.StatusTooManyRequests || len(repo.created) != 1 || !strings.Contains(res.Body.String(), "kyc_attempts") {
+		t.Fatalf("status %d, creadas %d, %s", res.Code, len(repo.created), res.Body.String())
 	}
 }
 

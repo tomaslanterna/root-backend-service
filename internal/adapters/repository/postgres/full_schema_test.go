@@ -38,7 +38,7 @@ var fullSchemaBase = []string{
 	`CREATE TABLE chat_participants(chat_id UUID NOT NULL REFERENCES chats(id) ON DELETE CASCADE, user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
 	 joined_at TIMESTAMP DEFAULT now(), PRIMARY KEY(chat_id, user_id))`,
 	`CREATE TABLE messages(id UUID PRIMARY KEY DEFAULT gen_random_uuid(), chat_id UUID REFERENCES chats(id) ON DELETE CASCADE, sender_id UUID REFERENCES users(id),
-	 content TEXT NOT NULL, type VARCHAR NOT NULL DEFAULT 'text', timestamp TIMESTAMP DEFAULT now())`,
+	 content TEXT NOT NULL, type VARCHAR NOT NULL DEFAULT 'text', metadata JSONB, timestamp TIMESTAMP DEFAULT now())`,
 	`CREATE TABLE squads(id UUID PRIMARY KEY DEFAULT gen_random_uuid(), event_id UUID REFERENCES events(id) ON DELETE CASCADE, name VARCHAR NOT NULL DEFAULT 'x',
 	 chat_room_id UUID, status VARCHAR DEFAULT 'active', created_at TIMESTAMP DEFAULT now(), expires_at TIMESTAMP NOT NULL DEFAULT now(), type VARCHAR DEFAULT 'event_match', invite_code VARCHAR(16))`,
 	`CREATE TABLE squad_members(squad_id UUID NOT NULL REFERENCES squads(id) ON DELETE CASCADE, user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -54,7 +54,7 @@ var fullSchemaBase = []string{
 	`CREATE TABLE user_blocks(blocker_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE, blocked_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
 	 created_at TIMESTAMPTZ NOT NULL DEFAULT now(), PRIMARY KEY(blocker_id, blocked_id))`,
 	`CREATE TABLE dance_sessions(id UUID PRIMARY KEY DEFAULT gen_random_uuid(), user_id UUID NOT NULL REFERENCES users(id), event_id UUID NOT NULL REFERENCES events(id),
-	 steps_count INTEGER NOT NULL DEFAULT 0, is_validated BOOLEAN DEFAULT TRUE, UNIQUE(user_id, event_id))`,
+	 steps_count INTEGER NOT NULL DEFAULT 0, is_validated BOOLEAN DEFAULT TRUE, start_time TIMESTAMP, end_time TIMESTAMP, created_at TIMESTAMP DEFAULT now(), UNIQUE(user_id, event_id))`,
 	`CREATE TABLE transfers(id VARCHAR PRIMARY KEY, event_id VARCHAR NOT NULL, seller_id VARCHAR NOT NULL, buyer_id VARCHAR, chat_id VARCHAR,
 	 ticket_file_url TEXT, status VARCHAR NOT NULL, price_agreed NUMERIC NOT NULL, created_at TIMESTAMP NOT NULL DEFAULT now(), updated_at TIMESTAMP NOT NULL DEFAULT now())`,
 }

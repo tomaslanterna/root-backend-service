@@ -113,6 +113,10 @@ func (f *fakeDanceRepo) GetEventLiveRanking(ctx context.Context, eventID string)
 	return map[string]interface{}{"eventId": eventID, "data": []map[string]interface{}{}}, nil
 }
 
+func (f *fakeDanceRepo) RankingViewer(context.Context, string) ([]string, []string, error) {
+	return nil, nil, nil
+}
+
 type fakeEventRepoForDance struct {
 	events map[string]*domain.Event
 }

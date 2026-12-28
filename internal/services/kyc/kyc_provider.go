@@ -19,6 +19,7 @@ type KycResult struct {
 		DocumentNumber string
 		FullName       string
 		Country        string
+		BirthDate      string // AAAA-MM-DD
 	}
 }
 
@@ -44,10 +45,12 @@ func (m *mockKycProvider) AnalyzeIdentity(ctx context.Context, sessionID, docFro
 			DocumentNumber string
 			FullName       string
 			Country        string
+			BirthDate      string
 		}{
 			DocumentNumber: "1234567-8",
 			FullName:       "USUARIO DE PRUEBA",
 			Country:        "AR",
+			BirthDate:      "1995-03-10",
 		},
 	}, nil
 }

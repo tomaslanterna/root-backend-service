@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"root-backend-service/internal/core/domain"
 	kycservice "root-backend-service/internal/services/kyc"
@@ -26,6 +27,25 @@ type kycRepoFake struct {
 	lastQueried string
 	// onRead corre después de leer una sesión: simula otro pedido que llega en el medio.
 	onRead func()
+	// approvedAs son los datos leídos del documento con los que quedó verificada la cuenta.
+	approvedAs     *domain.KycIdentity
+	approveErr     error
+	recentFailures int
+}
+
+func (f *kycRepoFake) ApproveSession(ctx context.Context, s *domain.KycSession, _, document domain.KycIdentity) error {
+	if f.approveErr != nil {
+		return f.approveErr
+	}
+	if err := f.UpdateSession(ctx, s, "PROCESSING"); err != nil {
+		return err
+	}
+	f.approvedAs = &document
+	return nil
+}
+
+func (f *kycRepoFake) CountFailedSessions(context.Context, string, time.Time) (int, error) {
+	return f.recentFailures, nil
 }
 
 func (f *kycRepoFake) CreateSession(_ context.Context, s *domain.KycSession) error {

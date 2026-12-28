@@ -75,7 +75,7 @@ func TestTempCrewPostgresIntegration(t *testing.T) {
 
 	for _, statement := range []string{
 		`CREATE TABLE users(id UUID PRIMARY KEY DEFAULT gen_random_uuid(), name TEXT, username TEXT UNIQUE, avatar_url TEXT,
- is_kyc_verified BOOLEAN DEFAULT FALSE, followers TEXT[] DEFAULT '{}', following TEXT[] DEFAULT '{}')`,
+ is_kyc_verified BOOLEAN DEFAULT FALSE, followers TEXT[] DEFAULT '{}', following TEXT[] DEFAULT '{}', suspended_at TIMESTAMPTZ, deleted_at TIMESTAMPTZ)`,
 		`CREATE TABLE events(test_only BOOLEAN NOT NULL DEFAULT false, id UUID PRIMARY KEY DEFAULT gen_random_uuid(), title TEXT NOT NULL, date TIMESTAMP NOT NULL,
  end_date TIMESTAMPTZ, location TEXT NOT NULL DEFAULT 'Montevideo', cinematic_banner_url TEXT, created_at TIMESTAMP DEFAULT now())`,
 		`CREATE TABLE squads(id UUID PRIMARY KEY DEFAULT gen_random_uuid(), event_id UUID REFERENCES events(id) ON DELETE CASCADE,

@@ -165,6 +165,10 @@ func (r *transferRepository) UpdateStatus(ctx context.Context, transferID string
 	return n > 0, nil
 }
 
+// transferSellerActiveSQL: una cuenta suspendida no puede entrar a entregar la entrada, así que mientras dure la
+// suspensión lo que publicó no se ve ni se reserva. Lo que ya está pago sigue su curso (si no entrega, se devuelve).
+const transferSellerActiveSQL = `NOT EXISTS (SELECT 1 FROM users su WHERE su.id::text = seller_id::text AND su.suspended_at IS NOT NULL)`
+
 // Reserve es un UPDATE condicional: entre dos compradores a la vez solo uno cambia la fila. En el SET, buyer_id y
 // chat_id son los valores de antes: el mismo comprador que vuelve a reservar conserva su chat.
 func (r *transferRepository) Reserve(ctx context.Context, transferID, buyerID, chatID string, until, now time.Time) (*domain.Transfer, error) {
@@ -173,7 +177,7 @@ func (r *transferRepository) Reserve(ctx context.Context, transferID, buyerID, c
 		SET status = $1,
 			chat_id = CASE WHEN buyer_id::text = $2 AND chat_id IS NOT NULL THEN chat_id ELSE $3 END,
 			buyer_id = $2, reserved_until = $4, updated_at = NOW()
-		WHERE id = $5 AND seller_id::text <> $2
+		WHERE id = $5 AND seller_id::text <> $2 AND ` + transferSellerActiveSQL + `
 			AND (status = $6 OR (status = $1 AND (reserved_until IS NULL OR reserved_until <= $7)))
 		RETURNING ` + transferColumns
 	t, err := scanTransfer(r.db.QueryRowContext(ctx, query, domain.TransferStatusReserved, buyerID, chatID, until, transferID,
@@ -350,7 +354,7 @@ func (r *transferRepository) GetTransfers(ctx context.Context, status *string, v
 	query := `
 		SELECT ` + transferColumns + `
 		FROM transfers
-		WHERE (status::text = 'AVAILABLE' OR seller_id::text = $1 OR buyer_id::text = $1)
+		WHERE ((status::text = 'AVAILABLE' AND ` + transferSellerActiveSQL + `) OR seller_id::text = $1 OR buyer_id::text = $1)
 	`
 	args := []interface{}{viewerID}
 	if status != nil {

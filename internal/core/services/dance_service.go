@@ -2,7 +2,10 @@ package services
 
 import (
 	"context"
+	"fmt"
+	"maps"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -238,8 +241,40 @@ func (s *danceService) GetCrewEvents(ctx context.Context, squadID string) ([]map
 	return s.danceRepo.GetCrewEvents(ctx, squadID)
 }
 
-func (s *danceService) GetEventLiveRanking(ctx context.Context, eventID string) (map[string]interface{}, error) {
-	return s.ranking.get(ctx, eventID, func(ctx context.Context) (map[string]interface{}, error) {
+func (s *danceService) GetEventLiveRanking(ctx context.Context, eventID, viewerID string) (map[string]interface{}, error) {
+	// El ranking completo se cachea por evento; lo que cambia según quién mira se filtra después.
+	ranking, err := s.ranking.get(ctx, eventID, func(ctx context.Context) (map[string]interface{}, error) {
 		return s.danceRepo.GetEventLiveRanking(ctx, eventID)
 	})
+	if err != nil {
+		return nil, err
+	}
+	var following, blocked []string
+	if viewerID != "" {
+		if following, blocked, err = s.danceRepo.RankingViewer(ctx, viewerID); err != nil {
+			return nil, fmt.Errorf("loading ranking viewer: %w", err)
+		}
+	}
+	return rankingFor(ranking, viewerID, following, blocked), nil
+}
+
+// rankingFor devuelve una copia del ranking (el original está en el caché y lo comparten todos) con lo que puede ver
+// quien consulta. Dice quién está en la fiesta en este momento, que es justo lo que un perfil privado no muestra. Los
+// puestos no se corrigen: si falta alguien, queda el salto.
+func rankingFor(ranking map[string]interface{}, viewerID string, following, blocked []string) map[string]interface{} {
+	entries, _ := ranking["data"].([]map[string]interface{})
+	visible := make([]map[string]interface{}, 0, len(entries))
+	for _, entry := range entries {
+		id, _ := entry["userId"].(string)
+		private, _ := entry["isPrivate"].(bool)
+		if id != viewerID && (slices.Contains(blocked, id) || (private && !slices.Contains(following, id))) {
+			continue
+		}
+		public := maps.Clone(entry)
+		delete(public, "isPrivate")
+		visible = append(visible, public)
+	}
+	out := maps.Clone(ranking)
+	out["data"] = visible
+	return out
 }
