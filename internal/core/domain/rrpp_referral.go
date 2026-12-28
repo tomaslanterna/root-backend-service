@@ -43,11 +43,13 @@ type RRPPReferralResult struct {
 }
 
 // RRPPFunnel son los números de un RRPP en un evento. Referred: todos los que trajo (aunque después hayan sacado el
-// "voy"); Going: los que hoy tienen "voy"; Arrived: los que llegaron (geocerca, event_attendance).
+// "voy"); Going: los que hoy tienen "voy"; Arrived: los que llegaron (geocerca, event_attendance). TicketClicks: clics al link
+// de entradas que llegaron por él (event_ticket_clicks, ver ticket_click.go); son clics, no personas.
 type RRPPFunnel struct {
-	Referred int `json:"referred"`
-	Going    int `json:"going"`
-	Arrived  int `json:"arrived"`
+	Referred     int `json:"referred"`
+	Going        int `json:"going"`
+	Arrived      int `json:"arrived"`
+	TicketClicks int `json:"ticketClicks"`
 }
 
 // RRPPPanelEvent es una fila del panel: un evento donde el RRPP trajo gente o figura como RRPP oficial.
@@ -81,7 +83,9 @@ type RRPPRankingEntry struct {
 
 // RRPPRanking: GET /v1/events/{id}/rrpp-ranking.
 type RRPPRanking struct {
-	EventID string             `json:"eventId"`
-	Title   string             `json:"title"`
-	RRPPs   []RRPPRankingEntry `json:"rrpps"`
+	EventID string `json:"eventId"`
+	Title   string `json:"title"`
+	// TicketClicks: todos los clics al link de entradas del evento, con y sin RRPP.
+	TicketClicks int                `json:"ticketClicks"`
+	RRPPs        []RRPPRankingEntry `json:"rrpps"`
 }

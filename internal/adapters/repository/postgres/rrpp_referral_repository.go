@@ -89,11 +89,12 @@ func (r *rrppReferralRepository) RecordSignupReferral(ctx context.Context, userI
 const rrppFunnelSQL = `
 	SELECT COUNT(*)::int AS referred,
 	       COUNT(*) FILTER (WHERE er.status = 'going')::int AS going,
-	       COUNT(ea.user_id)::int AS arrived
+	       COUNT(ea.user_id)::int AS arrived,
+	       (SELECT COUNT(*)::int FROM event_ticket_clicks c WHERE c.event_id = %[1]s AND c.rrpp_id = %[2]s) AS clicks
 	FROM rrpp_event_referrals rr
 	LEFT JOIN event_rsvps er ON er.event_id = rr.event_id AND er.user_id = rr.user_id
 	LEFT JOIN event_attendance ea ON ea.event_id = rr.event_id AND ea.user_id = rr.user_id
-	WHERE rr.event_id = %s AND rr.rrpp_id = %s`
+	WHERE rr.event_id = %[1]s AND rr.rrpp_id = %[2]s`
 
 func (r *rrppReferralRepository) Panel(ctx context.Context, rrppID string, limit int) (*domain.RRPPPanel, error) {
 	panel := &domain.RRPPPanel{Events: []domain.RRPPPanelEvent{}}
@@ -111,10 +112,12 @@ func (r *rrppReferralRepository) Panel(ctx context.Context, rrppID string, limit
 			SELECT event_id FROM rrpp_event_referrals WHERE rrpp_id = $1::uuid
 			UNION
 			SELECT event_id FROM event_rrpps WHERE user_id = $1::uuid
+			UNION
+			SELECT event_id FROM event_ticket_clicks WHERE rrpp_id = $1::uuid
 		)
 		SELECT e.id::text, COALESCE(e.title, ''), COALESCE(e.slug, ''), e.date, e.end_date, COALESCE(e.location, ''),
 		       EXISTS(SELECT 1 FROM event_rrpps o WHERE o.event_id = e.id AND o.user_id = $1::uuid),
-		       f.referred, f.going, f.arrived
+		       f.referred, f.going, f.arrived, f.clicks
 		FROM mine
 		JOIN events e ON e.id = mine.event_id AND NOT COALESCE(e.test_only, false)
 		CROSS JOIN LATERAL (`+fmt.Sprintf(rrppFunnelSQL, "e.id", "$1::uuid")+`) f
@@ -130,7 +133,7 @@ func (r *rrppReferralRepository) Panel(ctx context.Context, rrppID string, limit
 			end sql.NullTime
 		)
 		if err := rows.Scan(&ev.EventID, &ev.Title, &ev.Slug, &ev.Date, &end, &ev.Location, &ev.Official,
-			&ev.Referred, &ev.Going, &ev.Arrived); err != nil {
+			&ev.Referred, &ev.Going, &ev.Arrived, &ev.TicketClicks); err != nil {
 			return nil, fmt.Errorf("scanning rrpp panel event: %w", err)
 		}
 		if end.Valid {
@@ -144,8 +147,9 @@ func (r *rrppReferralRepository) Panel(ctx context.Context, rrppID string, limit
 func (r *rrppReferralRepository) EventRanking(ctx context.Context, eventIdentifier string) (*domain.RRPPRanking, error) {
 	clause, eventArg := eventLookupClause("e", "$1", eventIdentifier)
 	ranking := &domain.RRPPRanking{RRPPs: []domain.RRPPRankingEntry{}}
-	err := r.db.QueryRowContext(ctx, `SELECT e.id::text, COALESCE(e.title, '') FROM events e WHERE `+clause+
-		` AND NOT COALESCE(e.test_only, false)`, eventArg).Scan(&ranking.EventID, &ranking.Title)
+	err := r.db.QueryRowContext(ctx, `SELECT e.id::text, COALESCE(e.title, ''),
+		(SELECT COUNT(*)::int FROM event_ticket_clicks c WHERE c.event_id = e.id) FROM events e WHERE `+clause+
+		` AND NOT COALESCE(e.test_only, false)`, eventArg).Scan(&ranking.EventID, &ranking.Title, &ranking.TicketClicks)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, domain.ErrEventNotFound
 	}
@@ -157,10 +161,12 @@ func (r *rrppReferralRepository) EventRanking(ctx context.Context, eventIdentifi
 			SELECT rrpp_id AS user_id FROM rrpp_event_referrals WHERE event_id = $1::uuid
 			UNION
 			SELECT user_id FROM event_rrpps WHERE event_id = $1::uuid
+			UNION
+			SELECT rrpp_id FROM event_ticket_clicks WHERE event_id = $1::uuid AND rrpp_id IS NOT NULL
 		)
 		SELECT u.id::text, COALESCE(u.name, ''), COALESCE(u.username, ''), u.avatar_url,
 		       EXISTS(SELECT 1 FROM event_rrpps o WHERE o.event_id = $1::uuid AND o.user_id = u.id),
-		       f.referred, f.going, f.arrived
+		       f.referred, f.going, f.arrived, f.clicks
 		FROM rrpps
 		JOIN users u ON u.id = rrpps.user_id AND u.deleted_at IS NULL
 		CROSS JOIN LATERAL (`+fmt.Sprintf(rrppFunnelSQL, "$1::uuid", "u.id")+`) f
@@ -176,7 +182,7 @@ func (r *rrppReferralRepository) EventRanking(ctx context.Context, eventIdentifi
 			avatar sql.NullString
 		)
 		if err := rows.Scan(&entry.UserID, &entry.Name, &entry.Username, &avatar, &entry.Official,
-			&entry.Referred, &entry.Going, &entry.Arrived); err != nil {
+			&entry.Referred, &entry.Going, &entry.Arrived, &entry.TicketClicks); err != nil {
 			return nil, fmt.Errorf("scanning event rrpp ranking: %w", err)
 		}
 		if avatar.Valid && avatar.String != "" {

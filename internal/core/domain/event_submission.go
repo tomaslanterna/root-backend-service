@@ -57,6 +57,9 @@ type EventSubmission struct {
 	RejectReason  *string   `json:"rejectReason"`
 	EventID       *string   `json:"eventId"`
 	CreatedAt     time.Time `json:"createdAt"`
+	// TicketClicks: clics al link de entradas del evento publicado. Solo en /users/me/event-submissions y para quien lo
+	// mandó como organizador; nil (sin la clave) en el resto.
+	TicketClicks *int `json:"ticketClicks,omitempty"`
 }
 
 // AdminEventSubmission agrega lo que necesita quien revisa: el contacto y quién lo mandó.

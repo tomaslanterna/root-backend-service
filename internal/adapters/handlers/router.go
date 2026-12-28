@@ -50,6 +50,8 @@ type RouterConfig struct {
 	// Link de entradas de cada RRPP oficial (/v1/rrpp/me/ticket-links, /v1/events/{id}/rrpps/{userId}/ticket-url).
 	// Opcional: sin él no se montan sus rutas.
 	RRPPTicketLinkHandler *RRPPTicketLinkHandler
+	// Clics al link de entradas (/v1/events/{id}/ticket-clicks). Opcional: sin él no se monta su ruta.
+	TicketClickHandler *TicketClickHandler
 	// EventVisibility oculta los eventos de prueba a quien no es tester en las rutas /events/{id}/... (404). Sin él
 	// esas rutas no filtran: main.go siempre lo configura.
 	EventVisibility ports.EventVisibilityChecker
@@ -397,6 +399,10 @@ func NewRouter(cfg RouterConfig) http.Handler {
 			r.With(AuthMiddleware).Post("/rrpp/referrals", cfg.RRPPReferralHandler.Claim)
 			r.With(AuthMiddleware).Get("/rrpp/me", cfg.RRPPReferralHandler.Panel)
 			r.With(AuthMiddleware, visible).Get("/events/{id}/rrpp-ranking", cfg.RRPPReferralHandler.EventRanking)
+		}
+		if cfg.TicketClickHandler != nil {
+			// Sin sesión: lo llama la ruta /r/<evento> de la web al salir a la ticketera.
+			r.Post("/events/{id}/ticket-clicks", cfg.TicketClickHandler.Click)
 		}
 		if cfg.RRPPTicketLinkHandler != nil {
 			r.With(AuthMiddleware).Get("/rrpp/me/ticket-links", cfg.RRPPTicketLinkHandler.MyTicketLinks)

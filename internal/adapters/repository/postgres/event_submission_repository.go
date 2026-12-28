@@ -134,7 +134,10 @@ func (r *EventSubmissionRepository) Create(ctx context.Context, userID string, i
 }
 
 func (r *EventSubmissionRepository) ListMine(ctx context.Context, userID string) ([]domain.EventSubmission, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT `+submissionColumns+` FROM event_submissions s
+	rows, err := r.db.QueryContext(ctx, `SELECT `+submissionColumns+`,
+ CASE WHEN s.submitter_role = 'organizer' AND s.status = 'published' AND s.published_event_id IS NOT NULL
+  THEN (SELECT COUNT(*) FROM event_ticket_clicks c WHERE c.event_id = s.published_event_id) END
+ FROM event_submissions s
  WHERE s.submitter_user_id = $1::uuid ORDER BY s.created_at DESC, s.id LIMIT 100`, userID)
 	if err != nil {
 		return nil, fmt.Errorf("listing my event submissions: %w", err)
@@ -142,9 +145,14 @@ func (r *EventSubmissionRepository) ListMine(ctx context.Context, userID string)
 	defer rows.Close()
 	out := make([]domain.EventSubmission, 0)
 	for rows.Next() {
-		item, err := scanSubmission(rows.Scan)
+		var clicks sql.NullInt64
+		item, err := scanSubmission(rows.Scan, &clicks)
 		if err != nil {
 			return nil, fmt.Errorf("scanning event submission: %w", err)
+		}
+		if clicks.Valid {
+			n := int(clicks.Int64)
+			item.TicketClicks = &n
 		}
 		out = append(out, item)
 	}
