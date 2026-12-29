@@ -54,6 +54,7 @@ type Place struct {
 	Lat, Lng   float64
 	City       string
 	Department string
+	VenueID    string // the verified venue (table venues) it comes from, if any
 }
 
 // Window is the date range being searched, in local time.
@@ -97,8 +98,10 @@ type Existing struct {
 	HasPoint bool
 }
 
-// KnownVenue is a venue we already have coordinates for.
+// KnownVenue is a venue we already have coordinates for: a row of venues whose
+// point was confirmed by a person (ID set), or just another event held there.
 type KnownVenue struct {
+	ID         string
 	Lat, Lng   float64
 	City       string
 	Department string

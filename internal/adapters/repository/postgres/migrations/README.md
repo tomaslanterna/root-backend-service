@@ -24,7 +24,8 @@ espera y después no encuentra nada pendiente.
 | 21 | `sql/00021_bio_del_perfil.sql` | Bio del perfil: `users.bio` (nullable, hasta 150 caracteres con un CHECK `NOT VALID`). Solo agrega. |
 | 22 | `sql/00022_crews_sin_consentimiento.sql` | `crew_finder_auto_share_optout.added_by_other`: una crew donde te sumó alguien que no seguís queda fuera de "compartir con todas mis crews". Solo agrega. |
 | 23 | `sql/00023_clics_a_entradas.sql` | Tabla `event_ticket_clicks`: cada clic al link de entradas (evento, RRPP si vino por uno, fecha y hora; nunca quién). Solo agrega. |
-| 24 | `sql/00024_aviso_de_eventos_enviados.sql` | `event_submissions.team_notified_at`: qué eventos enviados ya se avisaron por mail al equipo. Los que estaban en revisión se avisan al desplegar. Solo agrega. |
+| 25 | `sql/00025_lugares.sql` | Lugares: `venues` y `venue_aliases`, `events.venue_id` y los triggers que copian los datos de un lugar verificado a sus eventos. Carga Cipriani. Ver `VENUES.md`. |
+| 26 | `sql/00026_aviso_de_eventos_enviados.sql` | `event_submissions.team_notified_at`: qué eventos enviados ya se avisaron por mail al equipo. Los que estaban en revisión se avisan al desplegar. Solo agrega. |
 
 Las tablas base (`users`, `events`, `squads`, `chats`, `messages`, `posts`, `communities`, …) se crearon
 a mano antes de que el esquema viviera en el código, así que el baseline asume que existen. Para poder
