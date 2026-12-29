@@ -15,6 +15,8 @@ import (
 type ReportNotifier struct {
 	sender    *Transactional
 	recipient string
+	// submissionsURL: pantalla de revisión de eventos enviados (ver SetPanelURL).
+	submissionsURL string
 }
 
 // NewReportNotifier devuelve nil (sin avisos) si no hay proveedor de email o destinatario configurado.

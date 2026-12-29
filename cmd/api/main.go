@@ -212,15 +212,20 @@ func main() {
 	var reportNotifier ports.ReportNotifier
 	// Las disputas de transferencias (B10) también se avisan a SUPPORT_EMAIL.
 	var disputeNotifier coreServices.TransferDisputeNotifier
+	// Y cada evento nuevo de "Publicar evento", para que un ADMIN lo revise.
+	var submissionNotifier ports.EventSubmissionNotifier
 	if notifier, err := emailadapter.NewReportNotifier(emailSender, os.Getenv("SUPPORT_EMAIL")); err != nil {
 		log.Fatalf("Could not configure report notifications: %v", err)
 	} else if notifier != nil {
 		reportNotifier = notifier
 		disputeNotifier = notifier
+		notifier.SetPanelURL(os.Getenv("FRONTEND_URL"))
+		submissionNotifier = notifier
 	} else {
-		log.Println("Report emails disabled; configure SUPPORT_EMAIL and an email provider to receive them")
+		log.Println("Report and event submission emails disabled; configure SUPPORT_EMAIL and an email provider to receive them")
 	}
 	reportService := coreServices.NewReportService(moderationRepo, reportNotifier)
+	submissionNotices := coreServices.NewEventSubmissionNotices(eventSubmissionRepo, submissionNotifier)
 	// El borrado de archivos de cuentas eliminadas usa S3; sin S3 la purga queda pendiente y se reintenta.
 	accountFiles, filesErr := s3service.NewS3Service(context.Background())
 	if filesErr != nil {
@@ -312,6 +317,11 @@ func main() {
 				safely("report notifications", func() {
 					if err := reportService.ProcessNotifications(pushCtx); err != nil && pushCtx.Err() == nil {
 						log.Printf("report notifications: %v", err)
+					}
+				})
+				safely("event submission notices", func() {
+					if err := submissionNotices.Process(pushCtx); err != nil && pushCtx.Err() == nil {
+						log.Printf("event submission notices: %v", err)
 					}
 				})
 			case <-pruneTicker.C:

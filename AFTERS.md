@@ -205,6 +205,7 @@ EventSubmission = { id, name, startsAt, venueName, venueAddress, flyerUrl, ticke
 - Body: `{name(1-120), startsAt, venueName(1-120), venueAddress(1-200), country?(UY o AR), flyerKey, ticketUrl?(https), lineup?(≤300, texto o lista de textos), genres[](≤5), submitterRole, contact(1-120), rightsConfirmed: true}`.
 - `startsAt` puede ir desde una hora atrás hasta un año adelante.
 - `flyerKey` tiene que estar bajo `event-submissions/<tu userId>/`.
+- Cada envío nuevo se avisa por mail a `SUPPORT_EMAIL` (un worker, cada minuto) con los datos, el contacto y el link a `/settings/event-submissions`.
 
 ADMIN (`users.role = 'ADMIN'`, con el middleware `RequireAdmin` más el servicio; si no, `403 forbidden`):
 
@@ -285,7 +286,7 @@ Las crean `AfterRepository.InitSchema` y `EventSubmissionRepository.InitSchema` 
 | `afters` | `id` uuid pk, `host_user_id` → users (cascade), `event_id` → events (set null), `name`, `zone`, `address`, `access` (check), `price_text`, `ticket_url`, `capacity` (2-500), `genres` text[], `lineup`, `rules`, `cover_key`, `notice`, `notice_updated_at`, `starts_at`, `ends_at` (> `starts_at`), `status` (active/hidden/removed), `reviewed_at`, `reviewed_by` → users, `created_at`, `updated_at` | `(event_id, starts_at) WHERE status='active'`, `(starts_at) WHERE status='active'`, `(host_user_id)`, `(event_id) WHERE NOT NULL` (FK), `(reviewed_by) WHERE NOT NULL` (FK), `(status, updated_at DESC) WHERE status<>'active'` (moderación) |
 | `after_attendees` | pk `(after_id, user_id)`, `status` (requested/accepted/rejected/going/cancelled), `message`, `created_at`, `updated_at` | `(after_id, status)`, `(user_id)` (FK) |
 | `after_reports` | pk `(after_id, user_id)`, `reason`, `created_at` | `(user_id)` (FK) |
-| `event_submissions` | `id`, `submitter_user_id` → users, `name`, `starts_at`, `venue_name`, `venue_address`, `flyer_key`, `ticket_url`, `lineup`, `genres`, `submitter_role` (check), `contact`, `rights_confirmed` (check true), `status` (check), `reject_reason`, `published_event_id` → events, `reviewed_by` → users, `reviewed_at`, `created_at` | `(submitter_user_id, created_at DESC)`, `(status, created_at)`, `(published_event_id)` y `(reviewed_by)` parciales (FK) |
+| `event_submissions` | `id`, `submitter_user_id` → users, `name`, `starts_at`, `venue_name`, `venue_address`, `flyer_key`, `ticket_url`, `lineup`, `genres`, `submitter_role` (check), `contact`, `rights_confirmed` (check true), `status` (check), `reject_reason`, `published_event_id` → events, `reviewed_by` → users, `reviewed_at`, `team_notified_at` (mail al equipo), `created_at` | `(submitter_user_id, created_at DESC)`, `(status, created_at)`, `(published_event_id)` y `(reviewed_by)` parciales (FK) |
 
 `afters.reviewed_at` y `reviewed_by` no estaban en la spec. Se agregaron para que el restore reinicie la cuenta de denuncias.
 

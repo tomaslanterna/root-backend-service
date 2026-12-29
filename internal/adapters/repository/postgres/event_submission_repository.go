@@ -19,6 +19,7 @@ import (
 type EventSubmissionRepository struct{ db *sql.DB }
 
 var _ ports.EventSubmissionRepository = (*EventSubmissionRepository)(nil)
+var _ ports.EventSubmissionNoticeRepository = (*EventSubmissionRepository)(nil)
 
 func NewEventSubmissionRepository(db *sql.DB) *EventSubmissionRepository {
 	return &EventSubmissionRepository{db: db}
@@ -160,10 +161,27 @@ func (r *EventSubmissionRepository) ListMine(ctx context.Context, userID string)
 }
 
 func (r *EventSubmissionRepository) AdminList(ctx context.Context, status string, limit, offset int) ([]domain.AdminEventSubmission, error) {
+	return r.queryForReview(ctx, `s.status = $1 ORDER BY s.created_at ASC, s.id LIMIT $2 OFFSET $3`, status, limit, offset)
+}
+
+// PendingTeamNotices: envíos en revisión que todavía no se avisaron al equipo por mail.
+func (r *EventSubmissionRepository) PendingTeamNotices(ctx context.Context, limit int) ([]domain.AdminEventSubmission, error) {
+	return r.queryForReview(ctx, `s.status = 'pending' AND s.team_notified_at IS NULL ORDER BY s.created_at ASC, s.id LIMIT $1`, limit)
+}
+
+func (r *EventSubmissionRepository) MarkTeamNotified(ctx context.Context, submissionID string) error {
+	if _, err := r.db.ExecContext(ctx, `UPDATE event_submissions SET team_notified_at = NOW() WHERE id = $1::uuid`, submissionID); err != nil {
+		return fmt.Errorf("marking event submission as notified: %w", err)
+	}
+	return nil
+}
+
+// queryForReview lee los envíos con el contacto y quién los mandó. where nunca lleva datos de afuera.
+func (r *EventSubmissionRepository) queryForReview(ctx context.Context, where string, args ...interface{}) ([]domain.AdminEventSubmission, error) {
 	rows, err := r.db.QueryContext(ctx, `SELECT `+submissionColumns+`, s.contact, u.id, COALESCE(u.name, ''), COALESCE(u.username, ''),
  NULLIF(u.avatar_url, '')
  FROM event_submissions s JOIN users u ON u.id = s.submitter_user_id
- WHERE s.status = $1 ORDER BY s.created_at ASC, s.id LIMIT $2 OFFSET $3`, status, limit, offset)
+ WHERE `+where, args...)
 	if err != nil {
 		return nil, fmt.Errorf("listing event submissions for review: %w", err)
 	}

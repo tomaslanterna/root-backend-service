@@ -173,7 +173,7 @@ var newSchemaObjects = []string{
 	"rrpp_event_referrals", "rrpp_signup_referrals", "event_ticket_clicks",
 	"venues", "venue_aliases", "events.venue_id", "events_venue", "events_set_venue",
 	"transfers.", "transfers_", "payment_accounts", "payments", "refunds", "payment_webhook_events", "transfer_disputes",
-	"users.bio", "users_bio_check", "event_submissions.country", "event_submissions_country_check",
+	"users.bio", "users_bio_check", "event_submissions.country", "event_submissions_country_check", "event_submissions.team_notified_at", "event_submissions_team_pending_idx",
 	"dance_sessions_event_idx", "event_attendance_event_idx", "post_comments_target_time_idx",
 	"posts_global_feed_idx", "posts_author_profile_idx", "chat_participants_user_idx", "user_blocks_blocked_idx",
 }
