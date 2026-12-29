@@ -31,7 +31,8 @@ func testDSN(t *testing.T) string {
 // esquema viviera en el código. Solo tienen las columnas que el baseline necesita.
 var legacyTables = []string{
 	`CREATE TABLE users(id UUID PRIMARY KEY DEFAULT gen_random_uuid(), email TEXT, name TEXT, username TEXT UNIQUE)`,
-	`CREATE TABLE events(id UUID PRIMARY KEY DEFAULT gen_random_uuid(), title TEXT NOT NULL DEFAULT 'x', date TIMESTAMP NOT NULL DEFAULT now(), created_at TIMESTAMP DEFAULT now())`,
+	`CREATE TABLE events(id UUID PRIMARY KEY DEFAULT gen_random_uuid(), title TEXT NOT NULL DEFAULT 'x', date TIMESTAMP NOT NULL DEFAULT now(), created_at TIMESTAMP DEFAULT now(),
+	 location TEXT NOT NULL DEFAULT 'x', latitude NUMERIC(10,8), longitude NUMERIC(11,8), geofence_radius_meters INTEGER DEFAULT 700)`,
 	`CREATE TABLE event_rsvps(user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE, event_id UUID NOT NULL REFERENCES events(id) ON DELETE CASCADE,
 	 status VARCHAR, created_at TIMESTAMP DEFAULT now())`,
 	`CREATE TABLE event_swipes(id UUID PRIMARY KEY DEFAULT gen_random_uuid(), event_id UUID REFERENCES events(id), user_id UUID REFERENCES users(id),
@@ -170,6 +171,7 @@ var newSchemaObjects = []string{
 	"event_testers", "events.test_only", "events_test_only_date_idx",
 	"crew_finder_locations", "crew_finder_uwb_tokens", "crew_finder_auto_share",
 	"rrpp_event_referrals", "rrpp_signup_referrals", "event_ticket_clicks",
+	"venues", "venue_aliases", "events.venue_id", "events_venue", "events_set_venue",
 	"transfers.", "transfers_", "payment_accounts", "payments", "refunds", "payment_webhook_events", "transfer_disputes",
 	"users.bio", "users_bio_check", "event_submissions.country", "event_submissions_country_check",
 	"dance_sessions_event_idx", "event_attendance_event_idx", "post_comments_target_time_idx",

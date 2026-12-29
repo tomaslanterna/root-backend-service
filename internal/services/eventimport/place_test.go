@@ -118,6 +118,31 @@ func TestLocate(t *testing.T) {
 		}
 	})
 
+	t.Run("a verified venue wins over the coordinates of the site", func(t *testing.T) {
+		imp := &Importer{Geocoder: &placeGeocoder{}}
+		cipriani := KnownVenue{ID: "venue-1", Lat: -34.9429949, Lng: -54.9168433, City: "Punta del Este", Department: "Punta del Este"}
+		venues := map[string]KnownVenue{venueKey("UY", "Cipriani"): cipriani}
+		site := &Place{Lat: -34.9311, Lng: -54.9203, City: "Punta del Este", Department: "Maldonado"}
+		ev := Event{Title: "ANOTR", VenueName: "CIPRIANI", City: "Punta del Este", Country: "UY"}
+		if got := imp.locate(ctx, ev, site, venues, CountryUY); got == nil || got.Lat != cipriani.Lat || got.VenueID != "venue-1" {
+			t.Fatalf("%+v", got)
+		}
+		// Un lugar conocido solo por otro evento no le gana a la página.
+		cipriani.ID = ""
+		venues[venueKey("UY", "Cipriani")] = cipriani
+		if got := imp.locate(ctx, ev, site, venues, CountryUY); got == nil || got.Lat != site.Lat || got.VenueID != "" {
+			t.Fatalf("%+v", got)
+		}
+		// Ni un verificado que se llama igual en otra zona.
+		cipriani.ID = "venue-1"
+		venues[venueKey("UY", "Cipriani")] = cipriani
+		ev.City = "Montevideo"
+		mvd := &Place{Lat: -34.91, Lng: -56.17, City: "Montevideo", Department: "Montevideo"}
+		if got := imp.locate(ctx, ev, mvd, venues, CountryUY); got == nil || got.Lat != mvd.Lat || got.VenueID != "" {
+			t.Fatalf("%+v", got)
+		}
+	})
+
 	t.Run("a point without zone is completed by reverse geocoding", func(t *testing.T) {
 		g := &placeGeocoder{reverse: &Place{City: "Fernández Oro", Department: "Neuquén y Alto Valle"}}
 		imp := &Importer{Geocoder: g}

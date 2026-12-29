@@ -290,8 +290,9 @@ func (i *Importer) electronic(ctx context.Context, queue []*item) (keep []*item,
 	return keep, discarded
 }
 
-// locate finds where an event is, trying in order the site's own coordinates,
-// the venue of that name we already have in the country, and OpenStreetMap
+// locate finds where an event is, trying in order the verified venue of that
+// name (table venues), the site's own coordinates, another event at a venue of
+// that name in the country, and OpenStreetMap
 // asked with the city, the department or province and the country (an
 // Argentine venue looked up without them lands on a namesake street in another
 // city). A point outside the country, or far from the city or region the
@@ -314,15 +315,25 @@ func (i *Importer) locate(ctx context.Context, ev Event, site *Place, venues map
 		return true
 	}
 	var place *Place
-	if site != nil && fits(*site, "la página") {
+	names := venueNames(ev.VenueName)
+	for _, name := range names {
+		// A person confirmed this point: it wins over whatever the ticket seller says.
+		if known, ok := venues[venueKey(country.Code, name)]; ok && known.ID != "" {
+			p := Place{Lat: known.Lat, Lng: known.Lng, City: known.City, Department: known.Department, VenueID: known.ID}
+			if fits(p, "el lugar verificado "+name) {
+				place = &p
+				break
+			}
+		}
+	}
+	if place == nil && site != nil && fits(*site, "la página") {
 		place = site
 	}
-	names := venueNames(ev.VenueName)
 	for _, name := range names {
 		if place != nil {
 			break
 		}
-		if known, ok := venues[venueKey(country.Code, name)]; ok {
+		if known, ok := venues[venueKey(country.Code, name)]; ok && known.ID == "" {
 			p := Place{Lat: known.Lat, Lng: known.Lng, City: known.City, Department: known.Department}
 			if fits(p, "otro evento en "+name) {
 				place = &p

@@ -29,7 +29,7 @@ var fullSchemaBase = []string{
 	`CREATE TABLE kyc_sessions(id TEXT PRIMARY KEY, user_id UUID NOT NULL REFERENCES users(id), status VARCHAR NOT NULL, document_type TEXT, document_country TEXT, extracted_data JSONB, failure_reason TEXT,
 	 doc_front_url TEXT, doc_back_url TEXT, face_url TEXT, match_score NUMERIC, gemini_response JSONB, created_at TIMESTAMP DEFAULT now(), updated_at TIMESTAMP DEFAULT now(), expires_at TIMESTAMP)`,
 	`CREATE TABLE events(id UUID PRIMARY KEY DEFAULT gen_random_uuid(), title TEXT NOT NULL DEFAULT 'x', date TIMESTAMP NOT NULL DEFAULT now(), location TEXT,
-	 cinematic_banner_url TEXT, producer_id UUID, latitude DOUBLE PRECISION, longitude DOUBLE PRECISION, description TEXT, lineup TEXT[], genre TEXT, price NUMERIC, is_featured BOOLEAN, created_at TIMESTAMP DEFAULT now())`,
+	 cinematic_banner_url TEXT, producer_id UUID, latitude NUMERIC(10,8), longitude NUMERIC(11,8), geofence_radius_meters INTEGER DEFAULT 700, description TEXT, lineup TEXT[], genre TEXT, price NUMERIC, is_featured BOOLEAN, created_at TIMESTAMP DEFAULT now())`,
 	`CREATE TABLE event_rsvps(user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE, event_id UUID NOT NULL REFERENCES events(id) ON DELETE CASCADE,
 	 status VARCHAR, created_at TIMESTAMP DEFAULT now(), PRIMARY KEY(user_id, event_id))`,
 	`CREATE TABLE event_swipes(id UUID PRIMARY KEY DEFAULT gen_random_uuid(), event_id UUID REFERENCES events(id), user_id UUID REFERENCES users(id),
