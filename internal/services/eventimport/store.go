@@ -69,7 +69,9 @@ func (s *SQLStore) Upcoming(ctx context.Context, from, to time.Time) ([]Existing
 }
 
 // Venues returns the coordinates already stored for each venue, keyed by
-// venueKey (country and name). Events with no country are Uruguayan. Test
+// venueKey (country and name): the verified venues under each of their aliases
+// (root_venue_key in SQL is normalize here) and, for the rest, the last event
+// held there. Events with no country are Uruguayan. Test
 // events (events.test_only) are left out: their point can be someone's home.
 func (s *SQLStore) Venues(ctx context.Context) (map[string]KnownVenue, error) {
 	rows, err := s.DB.QueryContext(ctx, `
@@ -92,7 +94,26 @@ func (s *SQLStore) Venues(ctx context.Context) (map[string]KnownVenue, error) {
 			out[venueKey(c.Code, name)] = v
 		}
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	verified, err := s.DB.QueryContext(ctx, `
+		SELECT v.id::text, a.country, a.alias, v.latitude::float8, v.longitude::float8, COALESCE(v.city, ''), COALESCE(v.department, '')
+		FROM venue_aliases a JOIN venues v ON v.id = a.venue_id WHERE v.verified_at IS NOT NULL`)
+	if err != nil {
+		return nil, fmt.Errorf("leyendo lugares verificados: %w", err)
+	}
+	defer verified.Close()
+	for verified.Next() {
+		var country, alias string
+		var v KnownVenue
+		if err := verified.Scan(&v.ID, &country, &alias, &v.Lat, &v.Lng, &v.City, &v.Department); err != nil {
+			return nil, err
+		}
+		out[venueKey(country, alias)] = v
+	}
+	return out, verified.Err()
 }
 
 // KnownArtists returns the normalized names of the artists already linked to
@@ -146,8 +167,9 @@ func (s *SQLStore) Insert(ctx context.Context, ev NewEvent) (string, error) {
 		tiers = string(raw)
 		price = fromPrice(ev.Tiers)
 	}
-	var lat, lng, dept, city any
+	var lat, lng, dept, city, venueID any
 	if ev.HasPlace {
+		venueID = nullIfEmpty(ev.Place.VenueID)
 		lat, lng = ev.Place.Lat, ev.Place.Lng
 		dept, city = nullIfEmpty(storedDepartment(ev.Place.Department)), nullIfEmpty(firstNonEmpty(ev.Place.City, ev.City))
 	} else {
@@ -162,14 +184,14 @@ func (s *SQLStore) Insert(ctx context.Context, ev NewEvent) (string, error) {
 	err = tx.QueryRowContext(ctx, `
 		INSERT INTO events (title, date, end_date, location, department, country, city, latitude, longitude,
 			cinematic_banner_url, description, lineup, genre, price, is_featured,
-			ticket_tiers, ticket_source, ticket_url, ticket_info_fetched_at, source_url)
+			ticket_tiers, ticket_source, ticket_url, ticket_info_fetched_at, source_url, venue_id)
 		VALUES ($1, $2::timestamp, $3, $4, $5, $19, $6, $7, $8, $9, $10, $11, $12, $13, false,
-			NULLIF($14, '')::jsonb, $15, $16, $17, $18)
+			NULLIF($14, '')::jsonb, $15, $16, $17, $18, $20::uuid)
 		RETURNING id::text`,
 		ev.Title, ev.StartsAt.Format("2006-01-02 15:04:05"), ev.EndsAt, ev.VenueName, dept, city, lat, lng,
 		nullIfEmpty(ev.BannerKey), ev.Description, pq.Array(nonNil(ev.Lineup)), nullIfEmpty(ev.Genre), price,
 		tiers, nullIfEmpty(ev.TicketSource), nullIfEmpty(ev.TicketURL), fetched, nullIfEmpty(ev.SourceURL),
-		countryOrDefault(ev.Country).Code,
+		countryOrDefault(ev.Country).Code, venueID,
 	).Scan(&id)
 	if err != nil {
 		return "", fmt.Errorf("insertando evento %q: %w", ev.Title, err)
