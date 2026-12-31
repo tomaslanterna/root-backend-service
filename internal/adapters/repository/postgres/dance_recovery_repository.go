@@ -87,7 +87,7 @@ func (r *danceRepository) ReportArrival(ctx context.Context, userID string, req 
 }
 
 // ListPendingCatchUps devuelve las fiestas que terminaron hace menos de maxAge en las que tenés asistencia, con desde
-// cuándo cuentan tus pasos y los que ya tiene guardados el backend. Como mucho 10, la más reciente primero. Solo las
+// cuándo cuentan tus pasos y los que ya tiene guardados el backend. Como mucho 30, la más reciente primero. Solo las
 // que ya cerraron el sync en vivo (fin + ports.DanceCatchUpOpensAfterEnd): así ni las apps que esperan menos piden
 // una puesta al día antes de tiempo.
 func (r *danceRepository) ListPendingCatchUps(ctx context.Context, userID string, maxAge time.Duration) ([]ports.DanceCatchUp, error) {
@@ -105,7 +105,7 @@ func (r *danceRepository) ListPendingCatchUps(ctx context.Context, userID string
 		  -- Una asistencia cargada a mano después de la fiesta no tiene ventana de pasos.
 		  AND `+danceCatchUpStartSQL+` < `+danceEventEndSQL+`
 		ORDER BY 4 DESC
-		LIMIT 10`,
+		LIMIT 30`,
 		uuidArg(userID), intervalArg(maxAge), intervalArg(ports.DanceCatchUpOpensAfterEnd),
 	)
 	if err != nil {

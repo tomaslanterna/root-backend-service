@@ -244,9 +244,10 @@ const DanceArrivalMaxFutureSkew = 2 * time.Minute
 // DanceArrivalMaxAccuracyMeters: una lectura con más error que esto no prueba que estabas adentro.
 const DanceArrivalMaxAccuracyMeters = 250
 
-// DanceCatchUpMaxAge: hasta cuánto después del fin de la fiesta se acepta la puesta al día. HealthKit y Health Connect
-// guardan al menos un mes (CMPedometer, solo 7 días): 30 días cubren a quien abre la app recién para la fiesta siguiente.
-const DanceCatchUpMaxAge = 30 * 24 * time.Hour
+// DanceCatchUpMaxAge: hasta cuánto después del fin de la fiesta se acepta la puesta al día. HealthKit guarda
+// todo el historial; Health Connect deja leer desde 30 días antes de que se dio el permiso, y CMPedometer, 7 días. La web
+// usa el mismo valor (CATCH_UP_MAX_AGE_MS).
+const DanceCatchUpMaxAge = 90 * 24 * time.Hour
 
 // DanceStepReportMaxAge: cuánto se guarda lo que leyó cada teléfono en la puesta al día (dance_step_reports).
 const DanceStepReportMaxAge = 90 * 24 * time.Hour

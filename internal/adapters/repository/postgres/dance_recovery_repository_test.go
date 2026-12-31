@@ -336,11 +336,11 @@ func TestDanceRecoveryPostgresIntegration(t *testing.T) {
 		}
 	})
 
-	t.Run("hasta 30 días después", func(t *testing.T) {
+	t.Run("hasta 90 días después", func(t *testing.T) {
 		const day = 24 * time.Hour
 		user := uuid.NewString()
-		recent, old := newEvent(20*day+8*time.Hour, -20*day), newEvent(31*day+8*time.Hour, -31*day)
-		for event, at := range map[string]time.Time{recent: now.Add(-20*day - 4*time.Hour), old: now.Add(-31*day - 4*time.Hour)} {
+		recent, old := newEvent(80*day+8*time.Hour, -80*day), newEvent(91*day+8*time.Hour, -91*day)
+		for event, at := range map[string]time.Time{recent: now.Add(-80*day - 4*time.Hour), old: now.Add(-91*day - 4*time.Hour)} {
 			going(user, event)
 			if err := arrive(user, event, at, lat, lng); err != nil {
 				t.Fatal(err)
@@ -348,10 +348,10 @@ func TestDanceRecoveryPostgresIntegration(t *testing.T) {
 		}
 		pending, err := repo.ListPendingCatchUps(ctx, user, ports.DanceCatchUpMaxAge)
 		if err != nil || len(pending) != 1 || pending[0].EventID != recent {
-			t.Fatalf("pending = %+v, %v; want only the one from 20 days ago", pending, err)
+			t.Fatalf("pending = %+v, %v; want only the one from 80 days ago", pending, err)
 		}
 		if _, err := repo.CatchUpSteps(ctx, user, ports.DanceCatchUpRequest{EventID: old, TotalSteps: 100}, ports.DanceCatchUpMaxAge); !errors.Is(err, ports.ErrDanceCatchUpNotAllowed) {
-			t.Fatalf("31 days: err = %v, want ErrDanceCatchUpNotAllowed", err)
+			t.Fatalf("91 days: err = %v, want ErrDanceCatchUpNotAllowed", err)
 		}
 	})
 }
