@@ -221,6 +221,8 @@ type DanceRecoveryRepository interface {
 	ListPendingCatchUps(ctx context.Context, userID string, maxAge time.Duration) ([]DanceCatchUp, error)
 	// CatchUpSteps: ErrDanceCatchUpNotAllowed si no hay asistencia, la fiesta sigue o pasó maxAge desde el fin.
 	CatchUpSteps(ctx context.Context, userID string, req DanceCatchUpRequest, maxAge time.Duration) (int, error)
+	// PruneStepReports borra lo leído hace más de maxAge (dance_step_reports).
+	PruneStepReports(ctx context.Context, maxAge time.Duration) error
 }
 
 type DanceRepository interface {

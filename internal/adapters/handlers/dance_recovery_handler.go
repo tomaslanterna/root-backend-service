@@ -52,7 +52,7 @@ func (h *DanceHandler) PendingCatchUps(w http.ResponseWriter, r *http.Request) {
 	respondWithJSON(w, http.StatusOK, map[string]interface{}{"data": items})
 }
 
-// CatchUpSteps: {"eventId","totalSteps","to"?} → {"eventId","steps"}.
+// CatchUpSteps: {"eventId","totalSteps","to"?,"from"?,"healthSteps"?,"sensorSteps"?,"platform"?} → {"eventId","steps"}.
 func (h *DanceHandler) CatchUpSteps(w http.ResponseWriter, r *http.Request) {
 	userID, ok := r.Context().Value(UserIDKey).(string)
 	if !ok || userID == "" {

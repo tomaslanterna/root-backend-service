@@ -34,6 +34,8 @@ func (f *fakeRecoveryRepo) CatchUpSteps(ctx context.Context, userID string, req 
 	return req.TotalSteps, nil
 }
 
+func (f *fakeRecoveryRepo) PruneStepReports(context.Context, time.Duration) error { return nil }
+
 func TestReportArrivalValidation(t *testing.T) {
 	now := time.Date(2026, 12, 13, 4, 0, 0, 0, time.UTC)
 	danceNow = func() time.Time { return now }
@@ -86,6 +88,21 @@ func TestCatchUpStepsValidation(t *testing.T) {
 	steps, err := svc.CatchUpSteps(context.Background(), "u", ports.DanceCatchUpRequest{EventID: " ev ", TotalSteps: 900})
 	if err != nil || steps != 900 || repo.catchUp.EventID != "ev" || repo.maxAge != ports.DanceCatchUpMaxAge {
 		t.Fatalf("catch-up = %d, %v, %+v, %v", steps, err, repo.catchUp, repo.maxAge)
+	}
+}
+
+// El detalle de la lectura es informativo: un valor imposible se descarta y los pasos se guardan igual.
+func TestCatchUpStepsDropsImpossibleDetails(t *testing.T) {
+	repo := &fakeRecoveryRepo{}
+	svc := NewDanceService(repo, nil)
+	negative, fine, future := -1, 1200, time.Now().Add(time.Hour)
+	if _, err := svc.CatchUpSteps(context.Background(), "u", ports.DanceCatchUpRequest{EventID: "ev", TotalSteps: 1200,
+		HealthSteps: &negative, SensorSteps: &fine, From: &future, Platform: "windows"}); err != nil {
+		t.Fatal(err)
+	}
+	got := repo.catchUp
+	if got.HealthSteps != nil || got.SensorSteps == nil || *got.SensorSteps != 1200 || got.From != nil || got.Platform != "" {
+		t.Fatalf("details = %+v", got)
 	}
 }
 

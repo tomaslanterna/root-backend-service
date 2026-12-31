@@ -332,6 +332,11 @@ func main() {
 					if err := notificationService.Prune(pushCtx); err != nil && pushCtx.Err() == nil {
 						log.Printf("notification cleanup: %v", err)
 					}
+					if recovery, ok := danceRepo.(ports.DanceRecoveryRepository); ok {
+						if err := recovery.PruneStepReports(pushCtx, ports.DanceStepReportMaxAge); err != nil && pushCtx.Err() == nil {
+							log.Printf("dance step reports cleanup: %v", err)
+						}
+					}
 				})
 			}
 		}

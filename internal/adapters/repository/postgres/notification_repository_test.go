@@ -77,7 +77,7 @@ func TestNotificationPostgresIntegration(t *testing.T) {
 		// Como en producción: date es la hora local sin zona; end_date, la hora local guardada como UTC.
 		`CREATE TABLE events(id UUID PRIMARY KEY,title TEXT,date TIMESTAMP,end_date TIMESTAMPTZ,location TEXT,producer_id UUID)`,
 		`CREATE TABLE event_rsvps(user_id UUID,event_id UUID,status TEXT,PRIMARY KEY(user_id,event_id))`,
-		`CREATE TABLE event_attendance(user_id UUID,event_id UUID,departed_at TIMESTAMPTZ,confirmed_at TIMESTAMPTZ,PRIMARY KEY(user_id,event_id))`,
+		`CREATE TABLE event_attendance(user_id UUID,event_id UUID,departed_at TIMESTAMPTZ,confirmed_at TIMESTAMPTZ,source TEXT NOT NULL DEFAULT 'geofence',PRIMARY KEY(user_id,event_id))`,
 		`CREATE TABLE posts(id UUID PRIMARY KEY,author_id UUID,title TEXT)`,
 		`CREATE TABLE communities(id UUID PRIMARY KEY,name TEXT)`,
 		`CREATE TABLE community_members(community_id UUID,user_id UUID,PRIMARY KEY(community_id,user_id))`,
@@ -207,6 +207,28 @@ func TestNotificationPostgresIntegration(t *testing.T) {
 		FROM notifications n JOIN events e ON e.id::text=$2 WHERE n.user_id=$1 AND n.type='event.review' AND n.data->>'event_id'=$2`, recipient, ended).Scan(&reviewAt, &wantReviewAt); err != nil ||
 		!reviewAt.Equal(wantReviewAt) || reviewAt.Before(time.Now().Add(8*time.Hour)) {
 		t.Fatalf("survey scheduled at %v, want %v (10 h after the end) err=%v", reviewAt, wantReviewAt, err)
+	}
+
+	// Pasos de la fiesta: uno solo, 2 h 5 min después del fin (repartido en 10 min) y nunca antes de las 10:00. A quien
+	// tiene la asistencia cargada a mano, o con la fiesta en curso, no.
+	byHand := uuid.NewString()
+	if _, err := db.ExecContext(ctx, `INSERT INTO users VALUES($1,'Otra','otra_test')`, byHand); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO event_attendance(user_id,event_id,source) VALUES($1,$2,'manual')`, byHand, ended); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.ScheduleEventReminders(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var stepsCount int
+	var onTime bool
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*),COALESCE(bool_and(n.user_id=$1 AND n.data->>'event_id'=$2
+		 AND n.scheduled_at-(CASE WHEN r.ready::time<TIME '10:00' THEN r.ready::date+TIME '10:00' ELSE r.ready END AT TIME ZONE 'America/Montevideo')
+		  BETWEEN INTERVAL '0' AND INTERVAL '10 minutes'),FALSE)
+		FROM notifications n CROSS JOIN (SELECT (end_date AT TIME ZONE 'UTC')+INTERVAL '125 minutes' AS ready FROM events WHERE id::text=$2) r
+		WHERE n.type='event.steps_ready'`, recipient, ended).Scan(&stepsCount, &onTime); err != nil || stepsCount != 1 || !onTime {
+		t.Fatalf("steps notice: count=%d on time=%v err=%v; want one", stepsCount, onTime, err)
 	}
 
 	// Cuenta regresiva: un evento en 3 días (de Montevideo) recibe "Faltan 3 días", una sola vez.

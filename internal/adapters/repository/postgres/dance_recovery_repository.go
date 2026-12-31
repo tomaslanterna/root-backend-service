@@ -87,12 +87,12 @@ func (r *danceRepository) ReportArrival(ctx context.Context, userID string, req 
 }
 
 // ListPendingCatchUps devuelve las fiestas que terminaron hace menos de maxAge en las que tenés asistencia, con desde
-// cuándo cuentan tus pasos y los que ya tiene guardados el backend. Como mucho 5, la más reciente primero. Solo las
+// cuándo cuentan tus pasos y los que ya tiene guardados el backend. Como mucho 10, la más reciente primero. Solo las
 // que ya cerraron el sync en vivo (fin + ports.DanceCatchUpOpensAfterEnd): así ni las apps que esperan menos piden
 // una puesta al día antes de tiempo.
 func (r *danceRepository) ListPendingCatchUps(ctx context.Context, userID string, maxAge time.Duration) ([]ports.DanceCatchUp, error) {
 	rows, err := r.db.QueryContext(ctx, `
-		SELECT e.id, COALESCE(e.title, ''), COALESCE(ds.start_time, `+danceCountingStartSQL+`), `+danceEventEndSQL+`,
+		SELECT e.id, COALESCE(e.title, ''), `+danceCatchUpStartSQL+`, `+danceEventEndSQL+`,
 			COALESCE(ds.steps_count, 0)
 		FROM event_attendance a
 		JOIN events e ON e.id = a.event_id
@@ -102,8 +102,10 @@ func (r *danceRepository) ListPendingCatchUps(ctx context.Context, userID string
 		  AND a.confirmed_at >= NOW() - $2::interval - INTERVAL '2 days'
 		  AND NOW() > `+danceEventEndSQL+` + $3::interval
 		  AND NOW() <= `+danceEventEndSQL+` + $2::interval
+		  -- Una asistencia cargada a mano después de la fiesta no tiene ventana de pasos.
+		  AND `+danceCatchUpStartSQL+` < `+danceEventEndSQL+`
 		ORDER BY 4 DESC
-		LIMIT 5`,
+		LIMIT 10`,
 		uuidArg(userID), intervalArg(maxAge), intervalArg(ports.DanceCatchUpOpensAfterEnd),
 	)
 	if err != nil {
@@ -125,8 +127,8 @@ func (r *danceRepository) ListPendingCatchUps(ctx context.Context, userID string
 }
 
 // CatchUpSteps guarda el total de pasos de una fiesta ya terminada: el mayor entre lo que había y el total recibido,
-// con el tope por minuto contado desde el inicio de la sesión hasta `To` (o el fin de la fiesta) y el tope por
-// sesión. Como guarda un total y no suma, reintentar no duplica. Solo con asistencia y entre el cierre del sync en
+// con el tope por minuto contado desde danceCatchUpStartSQL hasta `To` (o el fin de la fiesta) y el tope por sesión.
+// No toca start_time (los rankings de una crew lo comparan con cuándo entraste a ella). Como guarda un total y no suma, reintentar no duplica. Solo con asistencia y entre el cierre del sync en
 // vivo (fin + ports.DanceCatchUpOpensAfterEnd) y fin + maxAge: antes, el sync todavía suma deltas y uno que llegara
 // después de este total se contaría dos veces (ports.ErrDanceCatchUpTooEarly, la app reintenta más tarde).
 func (r *danceRepository) CatchUpSteps(ctx context.Context, userID string, req ports.DanceCatchUpRequest, maxAge time.Duration) (int, error) {
@@ -172,14 +174,16 @@ func (r *danceRepository) CatchUpSteps(ctx context.Context, userID string, req p
 	if req.To != nil {
 		to = *req.To
 	}
-	var steps int
+	var steps, before int
+	var from, until time.Time
 	err = tx.QueryRowContext(ctx, `
 		WITH s AS (
-			SELECT ds.id, COALESCE(ds.start_time, ds.created_at) AS start_at, `+danceEventEndSQL+` AS end_at
+			SELECT ds.id, ds.steps_count AS before, `+danceCatchUpStartSQL+` AS start_at, `+danceEventEndSQL+` AS end_at
 			FROM dance_sessions ds
 			JOIN events e ON e.id = ds.event_id
 			JOIN event_attendance a ON a.user_id = ds.user_id AND a.event_id = ds.event_id
 			WHERE ds.user_id = $1::uuid AND ds.event_id = $2::uuid
+			FOR UPDATE OF ds
 		)
 		UPDATE dance_sessions ds SET
 			steps_count = GREATEST(ds.steps_count, LEAST($3::int, $4::int,
@@ -188,20 +192,43 @@ func (r *danceRepository) CatchUpSteps(ctx context.Context, userID string, req p
 			is_validated = true
 		FROM s
 		WHERE ds.id = s.id AND NOW() > s.end_at + $8::interval AND NOW() <= s.end_at + $7::interval
-		RETURNING ds.steps_count`,
+		RETURNING ds.steps_count, s.before, s.start_at, LEAST(COALESCE($5::timestamptz, s.end_at), s.end_at)`,
 		uuidArg(userID), uuidArg(req.EventID), req.TotalSteps, ports.MaxDanceStepsPerSession, to,
 		ports.MaxDanceStepsPerMinute, intervalArg(maxAge), intervalArg(ports.DanceCatchUpOpensAfterEnd),
-	).Scan(&steps)
+	).Scan(&steps, &before, &from, &until)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, ports.ErrDanceCatchUpNotAllowed
 	}
 	if err != nil {
 		return 0, fmt.Errorf("saving dance catch-up: %w", err)
 	}
+
+	// Qué leyó el teléfono, para entender los casos en que faltan pasos.
+	if req.From != nil {
+		from = *req.From
+	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO dance_step_reports (user_id, event_id, window_from, window_to, total_steps, health_steps, sensor_steps,
+			steps_before, steps_after, platform)
+		SELECT $1::uuid, $2::uuid, $3::timestamptz, $4::timestamptz, $5::int, $6::int, $7::int, $8::int, $9::int, NULLIF($10::text, '')
+		WHERE (SELECT COUNT(*) FROM dance_step_reports WHERE user_id = $1::uuid AND event_id = $2::uuid) < $11::int`,
+		uuidArg(userID), uuidArg(req.EventID), from, until, req.TotalSteps, req.HealthSteps, req.SensorSteps,
+		before, steps, req.Platform, ports.MaxDanceStepReportsPerParty,
+	); err != nil {
+		return 0, fmt.Errorf("saving dance step report: %w", err)
+	}
 	if err := tx.Commit(); err != nil {
 		return 0, fmt.Errorf("commit dance catch-up: %w", err)
 	}
 	return steps, nil
+}
+
+// PruneStepReports borra las lecturas de la puesta al día más viejas que maxAge.
+func (r *danceRepository) PruneStepReports(ctx context.Context, maxAge time.Duration) error {
+	if _, err := r.db.ExecContext(ctx, `DELETE FROM dance_step_reports WHERE created_at < NOW() - $1::interval`, intervalArg(maxAge)); err != nil {
+		return fmt.Errorf("pruning dance step reports: %w", err)
+	}
+	return nil
 }
 
 // intervalArg pasa una duración como interval de PostgreSQL.

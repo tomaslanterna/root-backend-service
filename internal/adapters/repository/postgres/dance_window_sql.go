@@ -20,6 +20,21 @@ const danceEventStartSQL = `(CASE WHEN current_schema() LIKE 'badges_test_%' THE
 var danceCountingStartSQL = `GREATEST(` + danceEventStartSQL + `, COALESCE(a.confirmed_at - INTERVAL '` +
 	strconv.Itoa(int(ports.DanceArrivalLookback.Seconds())) + ` seconds', '-infinity'::timestamptz))`
 
+// danceCatchUpStartSQL es desde cuándo cuentan los pasos en la puesta al día de después de la fiesta: el inicio de la
+// fiesta. En vivo hay que estimar a qué hora llegaste (danceCountingStartSQL); acá ya se sabe que estuviste, y quien
+// abrió la app recién a mitad de la noche perdía todo lo de más de una hora antes. Sigue valiendo la llegada menos
+// ports.DanceArrivalLookback en dos casos: si antes llegaste a otra fiesta esa misma jornada (los mismos pasos contarían
+// en las dos) y si la asistencia se cargó a mano (nadie te vio ahí). Espera `event_attendance` con alias `a`.
+var danceCatchUpStartSQL = `(CASE
+	WHEN a.source <> 'geofence' OR EXISTS (
+		SELECT 1 FROM event_attendance prev
+		WHERE prev.user_id = a.user_id AND prev.event_id <> a.event_id AND prev.source = 'geofence'
+		  AND prev.confirmed_at < a.confirmed_at
+		  AND prev.confirmed_at >= ` + danceEventStartSQL + ` - INTERVAL '12 hours')
+	THEN ` + danceCountingStartSQL + `
+	ELSE ` + danceEventStartSQL + `
+END)`
+
 // eventDefaultEndSQL: un evento sin end_date termina 7 h después de empezar (domain.EventDefaultDuration; el test
 // TestEventDefaultEndSQLMatchesDomain los mantiene iguales). Lo usan live-status, pasos, listado, crews temporales,
 // avisos y afters. Es una constante (no hoursInterval) porque se concatena en otras constantes.

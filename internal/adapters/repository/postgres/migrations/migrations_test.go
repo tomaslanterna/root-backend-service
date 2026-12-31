@@ -170,7 +170,7 @@ var newSchemaObjects = []string{
 	"event_rrpps", "post_likes", "email_verified_at",
 	"event_testers", "events.test_only", "events_test_only_date_idx",
 	"crew_finder_locations", "crew_finder_uwb_tokens", "crew_finder_auto_share",
-	"rrpp_event_referrals", "rrpp_signup_referrals", "event_ticket_clicks",
+	"rrpp_event_referrals", "rrpp_signup_referrals", "event_ticket_clicks", "dance_step_reports",
 	"venues", "venue_aliases", "events.venue_id", "events_venue", "events_set_venue",
 	"transfers.", "transfers_", "payment_accounts", "payments", "refunds", "payment_webhook_events", "transfer_disputes",
 	"users.bio", "users_bio_check", "event_submissions.country", "event_submissions_country_check", "event_submissions.team_notified_at", "event_submissions_team_pending_idx",
