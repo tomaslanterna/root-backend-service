@@ -65,7 +65,23 @@ func (s *danceService) CatchUpSteps(ctx context.Context, userID string, req port
 	if req.EventID == "" || req.TotalSteps < 0 || req.TotalSteps > ports.MaxDanceStepsPerSession {
 		return 0, ports.ErrInvalidDanceSync
 	}
+	req.HealthSteps = reportedSteps(req.HealthSteps)
+	req.SensorSteps = reportedSteps(req.SensorSteps)
+	if req.Platform != "ios" && req.Platform != "android" {
+		req.Platform = ""
+	}
+	if now := danceNow(); req.From != nil && (req.From.After(now) || req.From.Before(now.Add(-2*ports.DanceCatchUpMaxAge))) {
+		req.From = nil
+	}
 	return repo.CatchUpSteps(ctx, userID, req, ports.DanceCatchUpMaxAge)
+}
+
+// reportedSteps descarta una lectura informativa imposible (no hace fallar la puesta al día).
+func reportedSteps(steps *int) *int {
+	if steps == nil || *steps < 0 || *steps > 10*ports.MaxDanceStepsPerSession {
+		return nil
+	}
+	return steps
 }
 
 func validCoordinates(lat, lng float64) bool {

@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"root-backend-service/internal/core/domain"
+	"root-backend-service/internal/core/ports"
+	"strconv"
 	"time"
 
 	"github.com/google/uuid"
@@ -246,6 +248,9 @@ const (
 	montevideoDay  = `(NOW() AT TIME ZONE 'America/Montevideo')::date`
 )
 
+// stepsReadyDelay: cuánto después del fin de la fiesta se avisa que se pueden completar los pasos.
+var stepsReadyDelay = strconv.Itoa(int((ports.DanceCatchUpOpensAfterEnd + 5*time.Minute).Seconds())) + " seconds"
+
 func (r *NotificationRepository) ScheduleEventReminders(ctx context.Context) error {
 	// events.date es la hora de Montevideo sin zona (TIMESTAMP) y end_date esa misma hora etiquetada como UTC.
 	// Todo se pasa a instantes con eventStartsAt/eventEndsAt y a días con e.date::date, así no depende de la zona
@@ -291,6 +296,20 @@ func (r *NotificationRepository) ScheduleEventReminders(ctx context.Context) err
  WHERE r.status='going' AND ` + eventStartsAt + `<=NOW()-INTERVAL '60 minutes'
  AND ` + eventStartsAt + `>NOW()-INTERVAL '3 hours' AND ` + eventEndsAt + `>NOW()
  AND NOT EXISTS (SELECT 1 FROM event_attendance a WHERE a.user_id=r.user_id AND a.event_id=e.id)
+ ON CONFLICT DO NOTHING`,
+		// "Mirá tus pasos de la fiesta": a quien llegó por geocerca, cuando ya se puede hacer la puesta al día (fin +
+		// ports.DanceCatchUpOpensAfterEnd + 5 min, lo mismo que esperan las apps). Abrir la app hace que lea Salud y sume
+		// lo que falte. Nunca antes de las 10:00 de Montevideo: la mayoría termina a las 6 o 7 y a las 8 están durmiendo.
+		// Una por fiesta (dedupe) y repartida en 10 minutos.
+		`INSERT INTO notifications(id,user_id,type,category,title,body,data,dedupe_key,scheduled_at)
+ SELECT gen_random_uuid(),s.user_id,'event.steps_ready','events','Mirá tus pasos de la fiesta',
+  'Abrí root para sumar los que falten de '||left(s.title,200)||'.',
+  jsonb_build_object('event_id',s.event_id::text),'event.steps:'||s.event_id::text,
+  (CASE WHEN s.ready::time<TIME '10:00' THEN s.ready::date+TIME '10:00' ELSE s.ready END) AT TIME ZONE 'America/Montevideo'
+   +random()*INTERVAL '10 minutes'
+ FROM (SELECT a.user_id,e.id AS event_id,e.title,` + eventEndsLocal + `+INTERVAL '` + stepsReadyDelay + `' AS ready
+  FROM event_attendance a JOIN events e ON e.id=a.event_id
+  WHERE a.source='geofence' AND ` + eventEndsAt + `<=NOW() AND ` + eventEndsAt + `>NOW()-INTERVAL '12 hours') s
  ON CONFLICT DO NOTHING`,
 		// Encuesta para quien estuvo: 10 h después de que terminó el evento (nunca mientras está en curso).
 		`INSERT INTO notifications(id,user_id,type,category,title,body,data,dedupe_key,scheduled_at)

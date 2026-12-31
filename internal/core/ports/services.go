@@ -244,9 +244,16 @@ const DanceArrivalMaxFutureSkew = 2 * time.Minute
 // DanceArrivalMaxAccuracyMeters: una lectura con más error que esto no prueba que estabas adentro.
 const DanceArrivalMaxAccuracyMeters = 250
 
-// DanceCatchUpMaxAge: hasta cuánto después del fin de la fiesta se acepta la puesta al día (iOS guarda 7 días de
-// historial en CMPedometer; Health Connect y HealthKit, más).
-const DanceCatchUpMaxAge = 7 * 24 * time.Hour
+// DanceCatchUpMaxAge: hasta cuánto después del fin de la fiesta se acepta la puesta al día. HealthKit y Health Connect
+// guardan al menos un mes (CMPedometer, solo 7 días): 30 días cubren a quien abre la app recién para la fiesta siguiente.
+const DanceCatchUpMaxAge = 30 * 24 * time.Hour
+
+// DanceStepReportMaxAge: cuánto se guarda lo que leyó cada teléfono en la puesta al día (dance_step_reports).
+const DanceStepReportMaxAge = 90 * 24 * time.Hour
+
+// MaxDanceStepReportsPerParty: tope de filas por persona y fiesta en dance_step_reports (el botón "Volver a leer" se
+// puede tocar muchas veces). Pasado el tope los pasos se guardan igual; solo no se anota la lectura.
+const MaxDanceStepReportsPerParty = 20
 
 // ErrDanceArrivalRejected: la lectura no te pone en la fiesta (sin RSVP "voy", fuera de horario o de la geocerca).
 var ErrDanceArrivalRejected = errors.New("dance arrival rejected")
@@ -277,14 +284,23 @@ type ReportDanceArrivalRequest struct {
 
 // DanceCatchUpRequest: TotalSteps son todos los pasos del sensor desde que cuentan (countFrom) hasta To (o el fin de
 // la fiesta si To no viene o es posterior). El backend guarda el mayor entre lo que ya tenía y ese total, con topes.
+//
+// HealthSteps (HealthKit / Health Connect), SensorSteps (podómetro del teléfono), From y Platform son solo para saber
+// después qué leyó cada teléfono (dance_step_reports): no cambian lo que se guarda y las apps viejas no los mandan. Un
+// valor imposible se descarta, no hace fallar el pedido.
 type DanceCatchUpRequest struct {
-	EventID    string     `json:"eventId"`
-	TotalSteps int        `json:"totalSteps"`
-	To         *time.Time `json:"to,omitempty"`
+	EventID     string     `json:"eventId"`
+	TotalSteps  int        `json:"totalSteps"`
+	To          *time.Time `json:"to,omitempty"`
+	From        *time.Time `json:"from,omitempty"`
+	HealthSteps *int       `json:"healthSteps,omitempty"`
+	SensorSteps *int       `json:"sensorSteps,omitempty"`
+	Platform    string     `json:"platform,omitempty"`
 }
 
 // DanceCatchUp es una fiesta terminada (hace menos de DanceCatchUpMaxAge) en la que estuviste: la app lee el sensor
-// entre CountFrom y EndsAt y manda el total.
+// entre CountFrom y EndsAt y manda el total. Con llegada por geocerca, CountFrom es el INICIO de la fiesta (el margen de
+// DanceArrivalLookback es solo para el conteo en vivo): después de la fiesta se sabe que estuviste y Salud tiene todo.
 type DanceCatchUp struct {
 	EventID   string    `json:"eventId"`
 	Title     string    `json:"title"`

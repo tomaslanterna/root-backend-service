@@ -381,6 +381,7 @@ func (r *ModerationRepository) DeleteAccount(ctx context.Context, userID string,
 		{`DELETE FROM user_blocks WHERE blocker_id = $1 OR blocked_id = $1`, []any{userID}},
 		{`DELETE FROM push_devices WHERE user_id = $1`, []any{userID}},
 		{`DELETE FROM notifications WHERE user_id = $1`, []any{userID}},
+		{`DELETE FROM dance_step_reports WHERE user_id = $1`, []any{userID}},
 		{`DELETE FROM crew_join_requests WHERE user_id = $1 AND status = 'pending'`, []any{userID}},
 		// Libera su lugar en los afters: el cupo cuenta 'accepted'/'going' y una cuenta eliminada lo ocupaba para siempre.
 		{`UPDATE after_attendees SET status = 'cancelled', updated_at = NOW()

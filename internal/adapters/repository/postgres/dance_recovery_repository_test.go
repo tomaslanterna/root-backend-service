@@ -65,6 +65,10 @@ func TestDanceRecoveryPostgresIntegration(t *testing.T) {
 		`CREATE TABLE dance_sessions (id UUID PRIMARY KEY, user_id UUID NOT NULL, event_id UUID NOT NULL REFERENCES events(id),
 			steps_count INTEGER NOT NULL DEFAULT 0, start_time TIMESTAMPTZ, end_time TIMESTAMPTZ, is_validated BOOLEAN DEFAULT false,
 			created_at TIMESTAMPTZ DEFAULT NOW(), UNIQUE (user_id, event_id))`,
+		`CREATE TABLE dance_step_reports (id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, user_id UUID NOT NULL, event_id UUID NOT NULL,
+			window_from TIMESTAMPTZ NOT NULL, window_to TIMESTAMPTZ NOT NULL, total_steps INTEGER NOT NULL, health_steps INTEGER,
+			sensor_steps INTEGER, steps_before INTEGER NOT NULL, steps_after INTEGER NOT NULL, platform TEXT,
+			created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`,
 	} {
 		if _, err := db.ExecContext(ctx, stmt); err != nil {
 			t.Fatal(err)
@@ -217,11 +221,8 @@ func TestDanceRecoveryPostgresIntegration(t *testing.T) {
 		if steps, err := catchUp(ended, 500, nil); err != nil || steps != 12000 {
 			t.Fatalf("smaller total = %d, %v; want 12000", steps, err)
 		}
-		// Tope por minuto hasta `to`: 10 minutos después del inicio de la sesión son 2400 como mucho.
-		var start time.Time
-		if err := db.QueryRowContext(ctx, `SELECT start_time FROM dance_sessions WHERE user_id = $1 AND event_id = $2`, user, ended).Scan(&start); err != nil {
-			t.Fatal(err)
-		}
+		// Tope por minuto hasta `to`: 10 minutos después del inicio de la fiesta (hace 12 h) son 2400 como mucho.
+		start := now.Add(-12 * time.Hour)
 		other := uuid.NewString()
 		going(other, ended)
 		if _, err := repo.ReportArrival(ctx, other, ports.ReportDanceArrivalRequest{EventID: ended, Lat: lat, Lng: lng, ObservedAt: now.Add(-8 * time.Hour)}); err != nil {
@@ -229,8 +230,9 @@ func TestDanceRecoveryPostgresIntegration(t *testing.T) {
 		}
 		to := start.Add(10 * time.Minute)
 		capped, err := repo.CatchUpSteps(ctx, other, ports.DanceCatchUpRequest{EventID: ended, TotalSteps: 50000, To: &to}, ports.DanceCatchUpMaxAge)
-		if err != nil || capped != 10*ports.MaxDanceStepsPerMinute {
-			t.Fatalf("capped catch-up = %d, %v; want %d", capped, err, 10*ports.MaxDanceStepsPerMinute)
+		// El inicio del evento se guarda un instante después que `now`: puede faltar un segundo de los 10 minutos.
+		if want := 10 * ports.MaxDanceStepsPerMinute; err != nil || capped > want || capped < want-20 {
+			t.Fatalf("capped catch-up = %d, %v; want about %d", capped, err, want)
 		}
 		// Sin asistencia no hay puesta al día.
 		stranger := uuid.NewString()
@@ -243,6 +245,113 @@ func TestDanceRecoveryPostgresIntegration(t *testing.T) {
 		}
 		if _, err := repo.CatchUpSteps(ctx, user, ports.DanceCatchUpRequest{EventID: ended, TotalSteps: 14000}, 30*time.Minute); !errors.Is(err, ports.ErrDanceCatchUpNotAllowed) {
 			t.Fatalf("expired: err = %v, want ErrDanceCatchUpNotAllowed", err)
+		}
+	})
+
+	near := func(got, want time.Time) bool { return got.Sub(want).Abs() < 2*time.Second }
+
+	// Caso Solomun: abrió la app a mitad de la noche y root contaba recién desde una hora antes.
+	t.Run("la puesta al día cuenta desde el inicio de la fiesta", func(t *testing.T) {
+		user, event := uuid.NewString(), newEvent(12*time.Hour, -4*time.Hour)
+		going(user, event)
+		if err := arrive(user, event, now.Add(-6*time.Hour), lat, lng); err != nil {
+			t.Fatal(err)
+		}
+		pending, err := repo.ListPendingCatchUps(ctx, user, ports.DanceCatchUpMaxAge)
+		if err != nil || len(pending) != 1 {
+			t.Fatalf("pending = %+v, %v", pending, err)
+		}
+		if !near(pending[0].CountFrom, now.Add(-12*time.Hour)) {
+			t.Fatalf("countFrom = %v, want the start of the party", pending[0].CountFrom)
+		}
+		health, sensor, from := 19000, 15000, pending[0].CountFrom
+		steps, err := repo.CatchUpSteps(ctx, user, ports.DanceCatchUpRequest{EventID: event, TotalSteps: 19000, From: &from,
+			HealthSteps: &health, SensorSteps: &sensor, Platform: "ios"}, ports.DanceCatchUpMaxAge)
+		if err != nil || steps != 19000 {
+			t.Fatalf("catch-up = %d, %v; want 19000", steps, err)
+		}
+		// El inicio de la sesión no se mueve: los rankings de una crew lo comparan con cuándo entraste a ella.
+		var start time.Time
+		if err := db.QueryRowContext(ctx, `SELECT start_time FROM dance_sessions WHERE user_id = $1`, user).Scan(&start); err != nil || !near(start, now.Add(-7*time.Hour)) {
+			t.Fatalf("start_time = %v, %v; want an hour before the arrival", start, err)
+		}
+		var total, h, s, before, after int
+		var platform string
+		if err := db.QueryRowContext(ctx, `SELECT total_steps, health_steps, sensor_steps, steps_before, steps_after, platform
+			FROM dance_step_reports WHERE user_id = $1`, user).Scan(&total, &h, &s, &before, &after, &platform); err != nil {
+			t.Fatal(err)
+		}
+		if total != 19000 || h != 19000 || s != 15000 || before != 0 || after != 19000 || platform != "ios" {
+			t.Fatalf("report = %d %d %d %d %d %s", total, h, s, before, after, platform)
+		}
+		// Una app vieja no manda el detalle; y pasado el tope de lecturas los pasos se guardan igual.
+		for i := 1; i <= ports.MaxDanceStepReportsPerParty+3; i++ {
+			if steps, err := repo.CatchUpSteps(ctx, user, ports.DanceCatchUpRequest{EventID: event, TotalSteps: 19000 + i}, ports.DanceCatchUpMaxAge); err != nil || steps != 19000+i {
+				t.Fatalf("catch-up %d = %d, %v", i, steps, err)
+			}
+		}
+		var reports int
+		if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM dance_step_reports WHERE user_id = $1`, user).Scan(&reports); err != nil || reports != ports.MaxDanceStepReportsPerParty {
+			t.Fatalf("reports = %d, %v; want the cap %d", reports, err, ports.MaxDanceStepReportsPerParty)
+		}
+		if _, err := db.ExecContext(ctx, `UPDATE dance_step_reports SET created_at = NOW() - INTERVAL '91 days' WHERE platform = 'ios'`); err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.PruneStepReports(ctx, ports.DanceStepReportMaxAge); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM dance_step_reports WHERE user_id = $1`, user).Scan(&reports); err != nil || reports != ports.MaxDanceStepReportsPerParty-1 {
+			t.Fatalf("reports after prune = %d, %v", reports, err)
+		}
+	})
+
+	t.Run("dos fiestas en la misma jornada no cuentan los mismos pasos desde el inicio", func(t *testing.T) {
+		user := uuid.NewString()
+		first, second := newEvent(14*time.Hour, -5*time.Hour), newEvent(13*time.Hour, -4*time.Hour)
+		going(user, first)
+		going(user, second)
+		if err := arrive(user, first, now.Add(-13*time.Hour), lat, lng); err != nil {
+			t.Fatal(err)
+		}
+		if err := arrive(user, second, now.Add(-8*time.Hour), lat, lng); err != nil {
+			t.Fatal(err)
+		}
+		pending, err := repo.ListPendingCatchUps(ctx, user, ports.DanceCatchUpMaxAge)
+		if err != nil || len(pending) != 2 || pending[0].EventID != second {
+			t.Fatalf("pending = %+v, %v", pending, err)
+		}
+		if !near(pending[0].CountFrom, now.Add(-9*time.Hour)) || !near(pending[1].CountFrom, now.Add(-14*time.Hour)) {
+			t.Fatalf("countFrom = %v and %v; want an hour before the second arrival and the start of the first party",
+				pending[0].CountFrom, pending[1].CountFrom)
+		}
+	})
+
+	t.Run("una asistencia cargada a mano después de la fiesta no tiene ventana", func(t *testing.T) {
+		user, event := uuid.NewString(), newEvent(12*time.Hour, -4*time.Hour)
+		if _, err := db.ExecContext(ctx, `INSERT INTO event_attendance (user_id, event_id, source) VALUES ($1, $2, 'manual')`, user, event); err != nil {
+			t.Fatal(err)
+		}
+		if pending, err := repo.ListPendingCatchUps(ctx, user, ports.DanceCatchUpMaxAge); err != nil || len(pending) != 0 {
+			t.Fatalf("pending = %+v, %v; want none", pending, err)
+		}
+	})
+
+	t.Run("hasta 30 días después", func(t *testing.T) {
+		const day = 24 * time.Hour
+		user := uuid.NewString()
+		recent, old := newEvent(20*day+8*time.Hour, -20*day), newEvent(31*day+8*time.Hour, -31*day)
+		for event, at := range map[string]time.Time{recent: now.Add(-20*day - 4*time.Hour), old: now.Add(-31*day - 4*time.Hour)} {
+			going(user, event)
+			if err := arrive(user, event, at, lat, lng); err != nil {
+				t.Fatal(err)
+			}
+		}
+		pending, err := repo.ListPendingCatchUps(ctx, user, ports.DanceCatchUpMaxAge)
+		if err != nil || len(pending) != 1 || pending[0].EventID != recent {
+			t.Fatalf("pending = %+v, %v; want only the one from 20 days ago", pending, err)
+		}
+		if _, err := repo.CatchUpSteps(ctx, user, ports.DanceCatchUpRequest{EventID: old, TotalSteps: 100}, ports.DanceCatchUpMaxAge); !errors.Is(err, ports.ErrDanceCatchUpNotAllowed) {
+			t.Fatalf("31 days: err = %v, want ErrDanceCatchUpNotAllowed", err)
 		}
 	})
 }
